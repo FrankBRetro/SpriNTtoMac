@@ -1,0 +1,48 @@
+/*
+ * host.h - the machine behind the window: what a front end needs
+ *
+ * SpriNTtoMac. Copyright (C) 2026 Francis C Bullen
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * Nothing in here knows about macOS: the Mac's window (mac/main.m) and the
+ * test program without a window (test/headless.c) both use it.
+ */
+#ifndef HOST_H
+#define HOST_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+/* start the machine; settings are "name=value" pairs, ended by NULL:
+ *   system=<folder with tos.img>   drive=<folder that becomes C:>
+ *   and every option of the engine: hatari_memory_size=14336 ...
+ */
+bool host_init(const char *const *settings);
+void host_frame(void);                  /* run until the next picture */
+void host_exit(void);
+
+/* the same, on a thread of its own and at the right speed */
+bool host_start(void);
+void host_stop(void);
+void host_pause(bool pause);
+void host_reset(void);
+
+/* the picture: copies it if it is newer than *serial. 0xffRRGGBB */
+bool host_picture(uint32_t **buf, int *cap, int *w, int *h, uint32_t *serial);
+double host_rate(void);                 /* pictures per second */
+
+/* input, from any thread */
+void host_key(int stcode, bool down);   /* Atari scan code */
+void host_keys_up(void);                /* let go of everything (focus lost) */
+void host_button(int which, bool down); /* 0 left, 1 right */
+void host_mouse_at(double x, double y); /* 0..1 of the picture */
+void host_mouse_move(int dx, int dy);   /* captured mouse */
+
+/* sound: fills n stereo samples, silence where there is none */
+void host_sound(int16_t *out, int n);
+int host_sound_rate(void);
+
+/* what the last seconds looked like, for the title and the log */
+void host_speed(double *fps, double *busy);
+
+#endif

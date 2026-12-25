@@ -1,0 +1,571 @@
+/*
+ * host.c - the machine behind the window
+ *
+ * SpriNTtoMac. Copyright (C) 2026 Francis C Bullen
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * Hatari's engine is used through the libretro interface: it asks for its
+ * settings, hands over pictures and sound, and asks for the mouse. The keys
+ * go in as the Atari's own scan codes.
+ */
+#include <pthread.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <libretro.h>
+#include "host.h"
+#include "atari.h"
+
+#define MAXSET   64
+#define MAXEV    512            /* a power of two */
+#define SNDLEN   16384          /* stereo samples, a power of two */
+
+enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET };
+typedef struct { int type, a, b; double x, y; } EVENT;
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t thread;
+static bool running, stopping, paused;
+
+static char *setting[MAXSET];
+static int settings;
+static char *drivepath;
+static uint32_t linea;
+static int verbose;
+
+static uint32_t *picture;
+static int pic_w, pic_h, pic_cap;
+static uint32_t pic_serial;
+static double rate = 60.0;
+
+static EVENT ev[MAXEV];
+static unsigned ev_in, ev_out;
+
+static int16_t snd[SNDLEN][2];
+static unsigned snd_in, snd_out;
+static int sndrate = 44100;
+
+static double speed_fps, speed_busy;
+
+/* the mouse, on the machine's thread */
+static bool absolute;           /* it follows the host's pointer */
+static double at_x, at_y;
+static int est_x, est_y, quiet;
+static int rel_x, rel_y;
+static bool button[2];
+static int give_x, give_y;      /* what the engine gets this time */
+
+static double now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static const char *get_setting(const char *name)
+{
+	size_t n = strlen(name);
+	int i;
+
+	for (i = settings - 1; i >= 0; i--)
+	{
+		if (!strncmp(setting[i], name, n) && setting[i][n] == '=')
+			return setting[i] + n + 1;
+	}
+	return NULL;
+}
+
+/* ---- what the engine calls ------------------------------------------- */
+
+static void RETRO_CALLCONV cb_log(enum retro_log_level level, const char *fmt, ...)
+{
+	va_list ap;
+
+	if (level < RETRO_LOG_WARN && !verbose)
+		return;
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+}
+
+static bool RETRO_CALLCONV cb_environment(unsigned cmd, void *data)
+{
+	switch (cmd)
+	{
+	case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+	case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+		return true;
+	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+		((struct retro_log_callback *)data)->log = cb_log;
+		return true;
+	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+		*(const char **)data = get_setting("system");
+		return *(const char **)data != NULL;
+	case RETRO_ENVIRONMENT_GET_VARIABLE:
+	{
+		struct retro_variable *v = data;
+
+		v->value = get_setting(v->key);
+		return v->value != NULL;
+	}
+	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+		*(bool *)data = false;
+		return true;
+	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+	{
+		const struct retro_system_av_info *i = data;
+
+		pthread_mutex_lock(&lock);
+		if (i->timing.fps > 10 && i->timing.fps < 200)
+			rate = i->timing.fps;
+		sndrate = (int)i->timing.sample_rate;
+		pthread_mutex_unlock(&lock);
+		return true;
+	}
+	case RETRO_ENVIRONMENT_SET_GEOMETRY:
+		return true;
+	case RETRO_ENVIRONMENT_SET_MESSAGE:
+		fprintf(stderr, "%s\n", ((const struct retro_message *)data)->msg);
+		return true;
+	}
+	return false;
+}
+
+static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+	const uint8_t *src = data;
+	size_t i, n = (size_t)w * h;
+	unsigned y;
+
+	if (!data || !w || !h)
+		return;
+	pthread_mutex_lock(&lock);
+	if ((int)n > pic_cap)
+	{
+		free(picture);
+		picture = malloc(n * 4);
+		pic_cap = picture ? (int)n : 0;
+	}
+	if (picture)
+	{
+		for (y = 0; y < h; y++)
+			memcpy(picture + (size_t)y * w, src + y * pitch, w * 4);
+		for (i = 0; i < n; i++)
+			picture[i] |= 0xff000000u;
+		pic_w = (int)w;
+		pic_h = (int)h;
+		pic_serial++;
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+static size_t RETRO_CALLCONV cb_sound(const int16_t *data, size_t n)
+{
+	size_t i;
+
+	pthread_mutex_lock(&lock);
+	for (i = 0; i < n && snd_in - snd_out < SNDLEN; i++, snd_in++)
+	{
+		snd[snd_in % SNDLEN][0] = data[i * 2];
+		snd[snd_in % SNDLEN][1] = data[i * 2 + 1];
+	}
+	pthread_mutex_unlock(&lock);
+	return n;
+}
+
+static void RETRO_CALLCONV cb_sample(int16_t l, int16_t r)
+{
+	int16_t s[2] = { l, r };
+
+	cb_sound(s, 1);
+}
+
+static void RETRO_CALLCONV cb_poll(void)
+{
+}
+
+static int clamp(int v, int max)
+{
+	return v < -max ? -max : v > max ? max : v;
+}
+
+/* how far the mouse has to go now, in the Atari's pixels */
+static void mouse_step(void)
+{
+	int x, y, w, h, tx, ty, zx, zy;
+
+	give_x = clamp(rel_x, 100);
+	give_y = clamp(rel_y, 100);
+	rel_x -= give_x;
+	rel_y -= give_y;
+
+	if (absolute && atari_mouse(linea, &x, &y, &w, &h))
+	{
+		tx = (int)(at_x * w);
+		ty = (int)(at_y * h);
+		tx = tx < 0 ? 0 : tx >= w ? w - 1 : tx;
+		ty = ty < 0 ? 0 : ty >= h ? h - 1 : ty;
+		/* our own idea of where it is goes ahead of the Atari's, which
+		 * is a few pictures late; when it has settled, the Atari's counts */
+		if (tx == est_x && ty == est_y)
+		{
+			if (++quiet >= 6)
+			{
+				est_x = x;
+				est_y = y;
+				quiet = 0;
+			}
+		}
+		else
+		{
+			quiet = 0;
+		}
+		give_x = clamp(tx - est_x, 100);
+		give_y = clamp(ty - est_y, 100);
+		est_x += give_x;
+		est_y += give_y;
+	}
+	atari_zoom(&zx, &zy);
+	give_x *= zx;
+	give_y *= zy;
+}
+
+static int16_t RETRO_CALLCONV cb_input(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+	(void)index;
+	if (port != 0 || device != RETRO_DEVICE_MOUSE)
+		return 0;
+	switch (id)
+	{
+	case RETRO_DEVICE_ID_MOUSE_X:
+		mouse_step();           /* it is asked for first, then y */
+		return (int16_t)give_x;
+	case RETRO_DEVICE_ID_MOUSE_Y:
+		return (int16_t)give_y;
+	case RETRO_DEVICE_ID_MOUSE_LEFT:
+		return button[0];
+	case RETRO_DEVICE_ID_MOUSE_RIGHT:
+		return button[1];
+	}
+	return 0;
+}
+
+/* ---- events: put in by any thread, taken out by the machine's ---------- */
+
+static void put(int type, int a, int b, double x, double y)
+{
+	pthread_mutex_lock(&lock);
+	if (type == EV_AT && ev_in != ev_out && ev[(ev_in - 1) % MAXEV].type == EV_AT)
+		ev_in--;                /* only the last place counts */
+	if (ev_in - ev_out < MAXEV)
+	{
+		EVENT *e = &ev[ev_in++ % MAXEV];
+
+		e->type = type;
+		e->a = a;
+		e->b = b;
+		e->x = x;
+		e->y = y;
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+static void take_events(void)
+{
+	static int wait;
+	EVENT e;
+	int i;
+
+	/* a button waits until the mouse is where it was pressed */
+	for (;;)
+	{
+		pthread_mutex_lock(&lock);
+		if (ev_in == ev_out)
+		{
+			pthread_mutex_unlock(&lock);
+			return;
+		}
+		e = ev[ev_out % MAXEV];
+		if (e.type == EV_BUTTON && absolute && wait < 8)
+		{
+			int x, y, w, h;
+
+			if (atari_mouse(linea, &x, &y, &w, &h)
+			    && (abs((int)(at_x * w) - x) > 1 || abs((int)(at_y * h) - y) > 1))
+			{
+				wait++;
+				pthread_mutex_unlock(&lock);
+				return;
+			}
+		}
+		ev_out++;
+		pthread_mutex_unlock(&lock);
+
+		switch (e.type)
+		{
+		case EV_KEY:
+			atari_key(e.a, e.b);
+			break;
+		case EV_KEYS_UP:
+			for (i = 1; i < 128; i++)
+				atari_key(i, false);
+			button[0] = button[1] = false;
+			break;
+		case EV_BUTTON:
+			wait = 0;
+			button[e.a & 1] = e.b;
+			return;         /* one a picture, or a quick click gets lost */
+		case EV_AT:
+			if (!absolute)
+				quiet = 5;
+			absolute = true;
+			at_x = e.x;
+			at_y = e.y;
+			break;
+		case EV_MOVE:
+			absolute = false;
+			rel_x += e.a;
+			rel_y += e.b;
+			break;
+		case EV_RESET:
+			retro_reset();
+			break;
+		}
+	}
+}
+
+/* ---- the front end's side ---------------------------------------------- */
+
+bool host_init(const char *const *list)
+{
+	struct retro_game_info game;
+	struct retro_system_av_info info;
+	char *path;
+	const char *s;
+
+	for (settings = 0; list[settings] && settings < MAXSET; settings++)
+		setting[settings] = strdup(list[settings]);
+	verbose = get_setting("verbose") != NULL;
+	s = get_setting("linea");
+	linea = s ? (uint32_t)strtoul(s, NULL, 0) : 0;
+
+	retro_set_environment(cb_environment);
+	retro_set_video_refresh(cb_video);
+	retro_set_audio_sample(cb_sample);
+	retro_set_audio_sample_batch(cb_sound);
+	retro_set_input_poll(cb_poll);
+	retro_set_input_state(cb_input);
+	retro_init();
+
+	s = get_setting("drive");
+	if (s)
+	{
+		/* the engine takes a folder as a "game" with .gem behind its name */
+		path = malloc(strlen(s) + 5);
+		if (!path)
+			return false;
+		strcpy(path, s);
+		strcat(path, ".gem");
+		drivepath = path;
+		memset(&game, 0, sizeof(game));
+		game.path = path;
+		if (!retro_load_game(&game))
+			return false;
+	}
+	else if (!retro_load_game(NULL))
+	{
+		return false;
+	}
+	retro_get_system_av_info(&info);
+	cb_environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info);
+	return true;
+}
+
+void host_frame(void)
+{
+	take_events();
+	retro_run();
+}
+
+void host_exit(void)
+{
+	int i;
+
+	retro_unload_game();
+	retro_deinit();
+	for (i = 0; i < settings; i++)
+		free(setting[i]);
+	settings = 0;
+	free(drivepath);
+	drivepath = NULL;
+}
+
+static void *machine(void *arg)
+{
+	double next = now(), t, t0, second = next, work = 0;
+	int frames = 0;
+	struct timespec ts;
+
+	(void)arg;
+	while (!stopping)
+	{
+		if (paused)
+		{
+			ts.tv_sec = 0;
+			ts.tv_nsec = 20000000;
+			nanosleep(&ts, NULL);
+			next = now();
+			continue;
+		}
+		t0 = now();
+		host_frame();
+		t = now();
+		work += t - t0;
+		frames++;
+		next += 1.0 / host_rate();
+		if (next < t - 0.1)
+			next = t;       /* too slow, or the Mac slept: don't catch up */
+		if (next > t)
+		{
+			ts.tv_sec = 0;
+			ts.tv_nsec = (long)((next - t) * 1e9);
+			nanosleep(&ts, NULL);
+		}
+		t = now();
+		if (t - second >= 1.0)
+		{
+			pthread_mutex_lock(&lock);
+			speed_fps = frames / (t - second);
+			speed_busy = work / (t - second);
+			pthread_mutex_unlock(&lock);
+			second = t;
+			work = 0;
+			frames = 0;
+		}
+	}
+	return NULL;
+}
+
+bool host_start(void)
+{
+	pthread_attr_t a;
+
+	stopping = false;
+	pthread_attr_init(&a);
+	pthread_attr_setstacksize(&a, 8 << 20);
+#ifdef __APPLE__
+	pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+	running = pthread_create(&thread, &a, machine, NULL) == 0;
+	pthread_attr_destroy(&a);
+	return running;
+}
+
+void host_stop(void)
+{
+	if (!running)
+		return;
+	stopping = true;
+	pthread_join(thread, NULL);
+	running = false;
+}
+
+void host_pause(bool p)
+{
+	paused = p;
+}
+
+void host_reset(void)
+{
+	put(EV_RESET, 0, 0, 0, 0);
+}
+
+bool host_picture(uint32_t **buf, int *cap, int *w, int *h, uint32_t *serial)
+{
+	bool is_new = false;
+	int n;
+
+	pthread_mutex_lock(&lock);
+	if (picture && pic_serial != *serial)
+	{
+		n = pic_w * pic_h;
+		if (n > *cap)
+		{
+			free(*buf);
+			*buf = malloc((size_t)n * 4);
+			*cap = *buf ? n : 0;
+		}
+		if (*buf)
+		{
+			memcpy(*buf, picture, (size_t)n * 4);
+			*w = pic_w;
+			*h = pic_h;
+			*serial = pic_serial;
+			is_new = true;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return is_new;
+}
+
+double host_rate(void)
+{
+	double r;
+
+	pthread_mutex_lock(&lock);
+	r = rate;
+	pthread_mutex_unlock(&lock);
+	return r;
+}
+
+void host_key(int stcode, bool down)      { put(EV_KEY, stcode, down, 0, 0); }
+void host_keys_up(void)                   { put(EV_KEYS_UP, 0, 0, 0, 0); }
+void host_button(int which, bool down)    { put(EV_BUTTON, which, down, 0, 0); }
+void host_mouse_at(double x, double y)    { put(EV_AT, 0, 0, x, y); }
+void host_mouse_move(int dx, int dy)      { put(EV_MOVE, dx, dy, 0, 0); }
+
+void host_sound(int16_t *out, int n)
+{
+	static bool filling = true;
+	int i;
+
+	pthread_mutex_lock(&lock);
+	/* start with a little in hand, and don't fall far behind */
+	if (filling && snd_in - snd_out >= 1536)
+		filling = false;
+	if (snd_in - snd_out > 6144)
+		snd_out = snd_in - 1536;
+	for (i = 0; i < n; i++)
+	{
+		if (filling || snd_in == snd_out)
+		{
+			filling = true;
+			out[i * 2] = out[i * 2 + 1] = 0;
+			continue;
+		}
+		out[i * 2] = snd[snd_out % SNDLEN][0];
+		out[i * 2 + 1] = snd[snd_out % SNDLEN][1];
+		snd_out++;
+	}
+	pthread_mutex_unlock(&lock);
+}
+
+int host_sound_rate(void)
+{
+	return sndrate;
+}
+
+void host_speed(double *fps, double *busy)
+{
+	pthread_mutex_lock(&lock);
+	*fps = speed_fps;
+	*busy = speed_busy;
+	pthread_mutex_unlock(&lock);
+}

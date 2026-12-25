@@ -1,0 +1,20 @@
+# machine.cnf - the machine SpriNTtoMac runs. The names are the engine's.
+hatari_machinetype=falcon
+hatari_monitor_type=vga
+hatari_cpu_level=3
+hatari_cpu_clock=32
+hatari_cpu_compatible=disabled
+hatari_cpu_cycle_exact=disabled
+hatari_cpu_data_cache=disabled
+hatari_cpu_addr24=disabled
+hatari_fpu_type=68882
+hatari_mmu=disabled
+hatari_dsp_type=none
+hatari_blitter=enabled
+hatari_memory_size=14336
+hatari_ttram_size=0
+hatari_fastboot=enabled
+hatari_patch_tos=enabled
+hatari_drive_b_enable=disabled
+# where the VDI keeps the mouse in our EmuTOS (line_a_vars in emutos.map)
+linea=0x244a
