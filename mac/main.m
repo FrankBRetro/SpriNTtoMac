@@ -24,6 +24,8 @@
 	NSTrackingArea *area;
 	NSEventModifierFlags flags;
 	BOOL held[128], sure[128];      /* keys that are down; seen down by the Mac, too */
+	int gone[128];                  /* so many looks in a row not down */
+	BOOL asked;                     /* the Mac does say which keys are down */
 	double fracX, fracY;
 }
 @property (nonatomic) BOOL captured;
@@ -194,7 +196,8 @@
 /*
  * Now and then the Mac doesn't say that a key went up (a system shortcut, a
  * menu, a slow moment), and the Atari would repeat it.  So ask how the keys
- * are; but believe "up" only for a key that was seen down.
+ * are; but believe "up" only for a key that was seen down, or after a quarter
+ * of a second if the Mac has ever said that a key is down.
  */
 - (void)checkKeys
 {
@@ -206,9 +209,10 @@
 			continue;
 		if (CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, (CGKeyCode)k))
 		{
-			sure[k] = YES;
+			sure[k] = asked = YES;
+			gone[k] = 0;
 		}
-		else if (sure[k])
+		else if (sure[k] || (asked && ++gone[k] > 30))
 		{
 			held[k] = NO;
 			host_key(st_key[k], false);
@@ -225,6 +229,7 @@
 	{
 		held[e.keyCode] = YES;
 		sure[e.keyCode] = NO;
+		gone[e.keyCode] = 0;
 		host_key(c, true);
 	}
 }
