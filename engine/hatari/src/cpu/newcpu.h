@@ -306,6 +306,14 @@ struct regstruct
 	evt_t ce020_tail_cycles;
 	int memory_waitstate_cycles;
 
+#ifdef SPRINT_JIT
+	/* see jit/compemu_arm.h */
+	uae_u32 scratchregs[3];
+	uae_u32 jit_exception;
+	uae_u32 *raw_cputbl_count;
+	uintptr_t mem_banks;
+	uintptr_t cache_tags;
+#endif
 #ifdef CPU_AARCH64
 #ifdef JIT
 	/* store scratch regs also in this struct to avoid load of mem pointer */
@@ -388,7 +396,7 @@ extern void safe_interrupt_set(int, int, bool);
 #define SPCFLAG_ACTION_REPLAY	0x000800
 #define SPCFLAG_TRAP		0x001000 /* enforcer-hack */
 #define SPCFLAG_MODE_CHANGE	0x002000
-#ifdef JIT
+#if defined(JIT) || defined(SPRINT_JIT)
 #define SPCFLAG_END_COMPILE	0x004000
 #endif
 #define SPCFLAG_CHECK		0x008000
@@ -950,6 +958,11 @@ extern cpuop_func *cpufunctbl[65536] ASM_SYM_FOR_FUNC("cpufunctbl");
 #ifdef JIT
 extern void (*flush_icache)(int);
 extern void compemu_reset(void);
+#elif defined(SPRINT_JIT)
+extern void (*flush_icache)(int);
+#ifndef __cplusplus
+#define flush_icache_hard(int) do {} while (0)
+#endif
 #else
 #define flush_icache(int) do {} while (0)
 #define flush_icache_hard(int) do {} while (0)

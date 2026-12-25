@@ -401,6 +401,8 @@ bool host_init(const char *const *list)
 		s = get_setting("speed");
 		cpu_speed = s ? atoi(s) : 0;
 		atari_speed(cpu_speed);
+		s = get_setting("jit");
+		atari_jit(s ? atoi(s) : 1);
 		/* fast RAM: what the user wants, and the memory for screens */
 		s = get_setting("fastram");
 		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 256) + 32);

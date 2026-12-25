@@ -66,6 +66,10 @@
 #endif
 
 
+#ifdef SPRINT_JIT
+#include "jit/jit_engine.h"
+#endif
+
 #ifdef JIT
 #include "jit/compemu.h"
 #include <signal.h>
@@ -187,7 +191,9 @@ int quit_program = 0;			/* from main.cpp */
 #endif
 
 
+#ifndef SPRINT_JIT
 void (*flush_icache)(int);
+#endif
 
 #if COUNT_INSTRS
 static unsigned long int instrcount[65536];
@@ -1916,6 +1922,10 @@ void set_cpu_caches (bool flush)
 	cachedtag04060mask = ~((cachedsets04060 << 4) - 1);
 	cache_lastline = 0;
 
+#ifdef SPRINT_JIT
+	if (regs.cacr & 0x0c)		/* cleared, all of it or an entry */
+		jit_flush();
+#endif
 #ifdef JIT
 	if (currprefs.cachesize) {
 		if (currprefs.cpu_model < 68040) {
@@ -2153,6 +2163,12 @@ static void build_cpufunctbl (void)
 	write_log(_T("JIT: &countdown =  %p\n"), &countdown);
 	write_log(_T("JIT: &build_comp = %p\n"), &build_comp);
 	build_comp ();
+#endif
+
+#ifdef SPRINT_JIT
+	jit_on = SprintHost_Jit && currprefs.cpu_model == 68030 && !currprefs.mmu_model
+		&& !currprefs.cpu_compatible && !currprefs.address_space_24;
+	jit_init();
 #endif
 
 	write_log(_T("CPU=%d, FPU=%d%s, MMU=%d, JIT%s=%d."),
@@ -2663,6 +2679,10 @@ static void MakeFromSR_x(int t0trace)
 	if (currprefs.cachesize && (oldt0 != regs.t0 || oldt1 != regs.t1 || oldm != regs.m)) {
 		set_special(SPCFLAG_END_COMPILE);
 	}
+#endif
+#ifdef SPRINT_JIT
+	if (jit_on && (oldt0 != regs.t0 || oldt1 != regs.t1 || oldm != regs.m))
+		set_special(SPCFLAG_END_COMPILE);
 #endif
 
 	if (regs.t1 || regs.t0) {
@@ -3254,6 +3274,10 @@ kludge_me_do:
 		set_special(SPCFLAG_END_COMPILE);
 	}
 #endif
+#ifdef SPRINT_JIT
+	if (jit_on)
+		set_special(SPCFLAG_END_COMPILE);
+#endif
 	exception_check_trace(nr);
 
 //fprintf ( stderr , "ex out %d %ld\n" , nr , currcycle );
@@ -3609,6 +3633,10 @@ static void Exception_normal (int nr)
 							set_special(SPCFLAG_END_COMPILE);
 						}
 #endif
+#ifdef SPRINT_JIT
+	if (jit_on)
+		set_special(SPCFLAG_END_COMPILE);
+#endif
 						exception_check_trace (nr);
 						return;
 
@@ -3790,6 +3818,10 @@ kludge_me_do:
 	if (currprefs.cachesize) {
 		set_special(SPCFLAG_END_COMPILE);
 	}
+#endif
+#ifdef SPRINT_JIT
+	if (jit_on)
+		set_special(SPCFLAG_END_COMPILE);
 #endif
 #ifdef DEBUGGER
 	branch_stack_push(currpc, nextpc);
@@ -5217,7 +5249,7 @@ static int do_specialties (int cycles)
 	}
 #endif
 
-#ifdef JIT
+#if defined(JIT) || defined(SPRINT_JIT)
 	if (spcflags & SPCFLAG_END_COMPILE) {
 		unset_special(SPCFLAG_END_COMPILE);
 	}
@@ -7551,7 +7583,9 @@ static void m68k_run_2_000(void)
  * Otherwise so many instructions in the time of one.
  */
 int SprintHost_Speed = 1;
+int SprintHost_Jit = 1;		/* compile the program, on a 64-bit ARM */
 static uint64_t host_time;		/* in ns */
+static int host_left;			/* so many instructions until the next look at it */
 
 static uint64_t Host_Clock(void)
 {
@@ -7574,7 +7608,7 @@ void SprintHost_Resume(void)
 /* after an instruction: true if nobody else has to be looked at */
 static inline bool SprintHost_Cycles(void)
 {
-	static int saved, left;
+	static int saved;
 	static bool was_stopped;
 	int n;
 
@@ -7603,9 +7637,9 @@ static inline bool SprintHost_Cycles(void)
 	{
 		int64_t late;
 
-		if (--left > 0 && !regs.spcflags && !MFP_UpdateNeeded)
+		if (--host_left > 0 && !regs.spcflags && !MFP_UpdateNeeded)
 			return true;
-		left = 200;
+		host_left = 200;
 		late = Host_Clock() - host_time;
 		if (late > 100000000)		/* the host was busy with something else */
 		{
@@ -7615,7 +7649,7 @@ static inline bool SprintHost_Cycles(void)
 		if (late > 12000)		/* less than a line of the screen: none may be jumped over */
 		{
 			late = 12000;
-			left = 8;
+			host_left = 8;
 		}
 		/* 32 cycles in 1000 ns, and 3% more so that a picture is ready in time */
 		n = late > 0 ? (int)(late * 33 / 1000) & ~3 : 0;
@@ -7723,6 +7757,59 @@ static void m68k_run_2_020(void)
 }
 
 
+#ifdef SPRINT_JIT
+/*
+ * SpriNTtoMac: like m68k_run_2_020(), but most of the program is compiled.
+ * Compiled code comes back when jit_countdown is below 0 or regs.spcflags is
+ * not 0.  What stops, is traced or shall run at a steady speed is interpreted.
+ */
+static void m68k_run_sprint_jit(void)
+{
+	bool exit = false;
+
+	while (!exit)
+	{
+		TRY(prb)
+		{
+			while (!exit)
+			{
+				if (jit_on && !SprintHost_Speed && !regs.stopped && !regs.t0 && !regs.t1)
+				{
+					jit_run();
+					if (jit_countdown >= 0 && !regs.spcflags && !MFP_UpdateNeeded)
+						continue;
+					host_left = 0;
+					SprintHost_Cycles();
+					jit_countdown = host_left <= 8 ? 100 : 2000;
+				}
+				else
+				{
+					regs.instruction_pc = m68k_getpc();
+					regs.opcode = x_get_iword(0);
+					cpu_cycles = (*cpufunctbl[regs.opcode])(regs.opcode) >> 16;
+					cpu_cycles = adjust_cycles(cpu_cycles);
+					do_cycles(cpu_cycles);
+					if (SprintHost_Cycles())
+						continue;
+				}
+				CycInt_Process_stop(regs.spcflags & SPCFLAG_STOP);
+				if (MFP_UpdateNeeded)
+					MFP_UpdateIRQ_All(0);
+				if (regs.spcflags && do_specialties(cpu_cycles))
+					exit = true;
+			}
+		}
+		CATCH(prb)
+		{
+			bus_error();
+			if (regs.spcflags && do_specialties(cpu_cycles))
+				exit = true;
+		}
+		ENDTRY
+	}
+}
+#endif
+
 /* fake MMU 68k  */
 #if 0
 static void m68k_run_mmu (void)
@@ -7808,6 +7895,10 @@ void m68k_run(void)
 
 		currprefs.cpu_model < 68020 ? m68k_run_2_000 : m68k_run_2_020;
 
+#ifdef SPRINT_JIT
+	if (run_func == m68k_run_2_020 && currprefs.cpu_model == 68030)
+		run_func = m68k_run_sprint_jit;
+#endif
 	run_func();
 
 #ifdef WITH_THREADED_CPU

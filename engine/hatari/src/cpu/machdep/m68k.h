@@ -37,22 +37,31 @@ extern struct flag_struct regflags;
  * SZxxxxxC  xxxxVxxx xxxxxxxxx xxxxxxxxx
  */
 
+#ifdef SPRINT_JIT
+/* SpriNTtoMac: as in the flags of a 64-bit ARM, where the JIT keeps them */
+#define FLAGBIT_N	31
+#define FLAGBIT_Z	30
+#define FLAGBIT_C	29
+#define FLAGBIT_V	28
+#define FLAGBIT_X	0
+#else
 #define FLAGBIT_N	7
 #define FLAGBIT_Z	6
 #define FLAGBIT_C	0
 #define FLAGBIT_V	11
 #define FLAGBIT_X	0
+#endif
 
-#define FLAGVAL_N	(1 << FLAGBIT_N)
+#define FLAGVAL_N	(1u << FLAGBIT_N)
 #define FLAGVAL_Z   (1 << FLAGBIT_Z)
 #define FLAGVAL_C	(1 << FLAGBIT_C)
 #define FLAGVAL_V	(1 << FLAGBIT_V)
 #define FLAGVAL_X	(1 << FLAGBIT_X)
 
-#define SET_ZFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_Z) | (((y) & 1) << FLAGBIT_Z))
-#define SET_CFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_C) | (((y) & 1) << FLAGBIT_C))
-#define SET_VFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_V) | (((y) & 1) << FLAGBIT_V))
-#define SET_NFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_N) | (((y) & 1) << FLAGBIT_N))
+#define SET_ZFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_Z) | ((uae_u32)((y) & 1) << FLAGBIT_Z))
+#define SET_CFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_C) | ((uae_u32)((y) & 1) << FLAGBIT_C))
+#define SET_VFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_V) | ((uae_u32)((y) & 1) << FLAGBIT_V))
+#define SET_NFLG(y)		(regflags.cznv = (regflags.cznv & ~FLAGVAL_N) | ((uae_u32)((y) & 1) << FLAGBIT_N))
 #define SET_XFLG(y)		(regflags.x    = ((y) & 1) << FLAGBIT_X)
 
 #define GET_ZFLG()		((regflags.cznv >> FLAGBIT_Z) & 1)
@@ -66,7 +75,11 @@ extern struct flag_struct regflags;
 #define IOR_CZNV(X)		(regflags.cznv |= (X))
 #define SET_CZNV(X)		(regflags.cznv  = (X))
 
+#ifdef SPRINT_JIT
+#define COPY_CARRY() 	(regflags.x = GET_CFLG())
+#else
 #define COPY_CARRY() 	(regflags.x = regflags.cznv >> (FLAGBIT_C - FLAGBIT_X))
+#endif
 
 #else /* !SAHF_SETO_PROFITABLE */
 
@@ -106,10 +119,10 @@ extern struct flag_struct regflags;
 #define FLAGVAL_V   (1 << FLAGBIT_V)
 #define FLAGVAL_X   (1 << FLAGBIT_X)
 
-#define SET_ZFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_Z) | (((y) & 1) << FLAGBIT_Z))
-#define SET_CFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_C) | (((y) & 1) << FLAGBIT_C))
-#define SET_VFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_V) | (((y) & 1) << FLAGBIT_V))
-#define SET_NFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_N) | (((y) & 1) << FLAGBIT_N))
+#define SET_ZFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_Z) | ((uae_u32)((y) & 1) << FLAGBIT_Z))
+#define SET_CFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_C) | ((uae_u32)((y) & 1) << FLAGBIT_C))
+#define SET_VFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_V) | ((uae_u32)((y) & 1) << FLAGBIT_V))
+#define SET_NFLG(y) (regflags.cznv = (((uae_u32)regflags.cznv) & ~FLAGVAL_N) | ((uae_u32)((y) & 1) << FLAGBIT_N))
 #define SET_XFLG(y) (regflags.x    = ((y) & 1) << FLAGBIT_X)
 
 #define GET_ZFLG()	((regflags.cznv >> FLAGBIT_Z) & 1)

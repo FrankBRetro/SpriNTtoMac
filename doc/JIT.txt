@@ -1,25 +1,33 @@
-The JIT for Apple Silicon: where it comes from
-==============================================
+The JIT for Apple Silicon
+=========================
 
-Looked at on 25 December 2026.
+Since 25 December 2026 SpriNTtoMac compiles the 68030's programs for the Mac's
+own processor. jit=0 in machine.cnf switches it off, to compare. With speed=1
+to 64 and while a program is traced it is off too.
 
-ARAnyM (https://github.com/aranym/aranym, src/uae_cpu/compiler/arm64) has a
-JIT for the 680x0 on 64-bit ARM, with macOS's rules for memory that is written
-and then run (MAP_JIT). It came there from Amiberry, which is GPL version 3 as
-a whole; the notices in the files themselves are GPL version 2 or later, and
-ARAnyM lists it so. ARAnyM calls it experimental.
+Where it comes from
+- ARAnyM (https://github.com/aranym/aranym, src/uae_cpu/compiler/arm64, commit
+  c0c6372), which has it from Amiberry. The notices in the files are GPL
+  version 2 or later, and ARAnyM gives all of it as that.
+- ours: engine/hatari/src/cpu/jit/jit_*, see the README.md there
 
-It fits: the processor in our engine comes from the same family (UAE), and the
-JIT asks for the machine's memory through a small layer of ARAnyM's own
-(aranym_arm64.cpp and .h, GPL 2 or later) that we replace with ours.
+What is different here
+- the 68k's 4 GB are one piece of the Mac's address space. Before each access
+  compiled code looks into a map with a byte for 64 KB: RAM and ROM it uses
+  itself, everything else (hardware, the first 64 KB, nothing) goes to the
+  engine with the registers written back, so that bus errors are right
+- the clock is real time, as without the JIT
+- two errors corrected, which ARAnyM and Amiberry have too: BFINS with a field
+  that goes past the end of a register, EXT.W of a known value
 
-To do
-- jit_trap_policy.h and some generated files have no licence notice of their
-  own: write our own list of instructions, generate the others again
-- ARAnyM runs a 68040 with it, we have a 68030: instructions and stack frames
-- the clock: SprintHost_Cycles() at the end of blocks, STOP as it is now
-- instructions and flags in the state of our engine, not ARAnyM's
-- every compiled test program also with the interpreter, and compare; ARAnyM
-  has such tests (tests/jit-guest)
-- memory protection: this JIT does not go together with an emulated MMU. See
-  what the Mac itself can protect.
+How it was tested
+- test/jit: 12,800 random programs, each with 24 different inputs, give the same
+  as the interpreter
+- SpIDE's compiler and assembler write the same files, byte for byte
+- AESCONF and AESMT of the AES pass
+
+Still to do
+- the FPU is not compiled: calls of the interpreter
+- memory protection: this JIT does not go together with an emulated MMU; the map
+  of the memory may do instead
+- several processors: see SEVERAL-PROCESSORS.txt

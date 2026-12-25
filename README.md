@@ -36,7 +36,7 @@ mouse for games, Command-1 and -2 set the size, Control-Command-F is full screen
 
 With `speed=0` in `machine.cnf` the processor is as fast as the Mac can make it, and only the clock,
 the picture and the sound keep an Atari's time. When nothing runs, SpriNT stops the processor and the
-Mac's sleeps too. `speed=1` to `64` is so many times 32 MHz, for programs that need a steady speed.
+Mac's sleeps too. A JIT compiles the 68030's programs for Apple Silicon, see `doc/JIT.txt`. `speed=1` to `64` is so many times 32 MHz, for programs that need a steady speed.
 
 ## Screen
 

@@ -5,6 +5,8 @@ hatari_cpu_level=3
 hatari_cpu_clock=32
 # 0: the processor is as fast as the Mac can make it. Or so many times 32 MHz, 1 to 64
 speed=0
+# compile the programs for the Mac's processor (0: no, only to compare)
+jit=1
 hatari_cpu_compatible=disabled
 hatari_cpu_cycle_exact=disabled
 hatari_cpu_data_cache=disabled

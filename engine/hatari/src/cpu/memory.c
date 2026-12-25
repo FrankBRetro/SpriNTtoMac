@@ -29,6 +29,9 @@ const char Memory_fileid[] = "Hatari memory.c";
 #include "video.h"
 
 #include "newcpu.h"
+#ifdef SPRINT_JIT
+#include "jit/jit_engine.h"
+#endif
 
 
 /* Set illegal_mem to 1 for debug output: */
@@ -1680,7 +1683,15 @@ void memory_init(uae_u32 NewSTMemSize, uae_u32 NewTTMemSize, uae_u32 NewRomMemSt
 	else
 		alloc_size += 0x400000;
 
+#ifdef SPRINT_JIT
+	/* everything where the 68k has it, for the JIT; the rest stays unused */
+	alloc_size = 0x1000000 + NUM_VISIBLE_LINE_PIXELS * NUM_VISIBLE_LINES / 2;
+	STmemory = jit_memory();
+	if (STmemory && TTmem_size > 0)
+		alloc_size = 0x1000000;		/* the fast RAM is next */
+#else
 	STmemory = malloc(alloc_size);
+#endif
 	if (!STmemory)
 	{
 		Main_ErrorExit("Virtual memory exhausted (STmemory)", NULL, 1);
@@ -1754,7 +1765,11 @@ void memory_init(uae_u32 NewSTMemSize, uae_u32 NewTTMemSize, uae_u32 NewRomMemSt
 
 		if (TTmem_size > 0)
 		{
+#ifdef SPRINT_JIT
+			TTmemory = STmemory + TTmem_start;
+#else
 			TTmemory = (uae_u8 *)malloc ( TTmem_size );
+#endif
 
 			if (TTmemory != NULL)
 			{
@@ -1863,6 +1878,11 @@ void memory_init(uae_u32 NewSTMemSize, uae_u32 NewTTMemSize, uae_u32 NewRomMemSt
  */
 void memory_uninit (void)
 {
+#ifdef SPRINT_JIT
+	/* the JIT's memory stays reserved */
+	TTmemory = STmemory = ROMmemory = NULL;
+	return;
+#endif
 	/* Here, we free allocated memory from memory_init */
 	if (TTmemory) {
 		free(TTmemory);
@@ -1880,6 +1900,20 @@ void memory_uninit (void)
 	ROMmemory = NULL;
 }
 
+
+#ifdef SPRINT_JIT
+/* what compiled code may use itself; not what only the supervisor may, or hardware */
+static void sprint_map(uaecptr addr, addrbank *bank)
+{
+	bool ram = (bank == &STmem_bank && addr < STmem_size)
+		|| (bank == &TTmem_bank && addr - TTmem_start < TTmem_size);
+
+	jit_map(addr, ram || (bank == &ROMmem_bank && addr >= 0xe00000), ram);
+}
+#define SPRINT_MAP(addr, bank) sprint_map(addr, bank)
+#else
+#define SPRINT_MAP(addr, bank) do {} while (0)
+#endif
 
 static void map_banks2 (addrbank *bank, int start, int size, int realsize, int quick)
 {
@@ -1937,6 +1971,7 @@ static void map_banks2 (addrbank *bank, int start, int size, int realsize, int q
 #endif
 			}
 			put_mem_bank (bnr << 16, bank, realstart << 16);
+			SPRINT_MAP(bnr << 16, bank);
 			real_left--;
 		}
 #ifndef WINUAE_FOR_HATARI
@@ -1963,6 +1998,7 @@ static void map_banks2 (addrbank *bank, int start, int size, int realsize, int q
 #endif
 			}
 			put_mem_bank ((bnr + hioffs) << 16, bank, realstart << 16);
+			SPRINT_MAP((bnr + hioffs) << 16, bank);
 
 	  		/* Copy the CE parameters for bank/start */
 			ce_banktype[ (bnr + hioffs) ] = ce_banktype[ start ];

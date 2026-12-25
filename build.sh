@@ -10,12 +10,18 @@ TOP=$(pwd); B=$TOP/build; E=$TOP/engine/hatari
 command -v cmake >/dev/null || { echo "cmake is missing: brew install cmake"; exit 1; }
 MAC=
 [ "$(uname)" = Darwin ] && MAC="-DCMAKE_OSX_ARCHITECTURES=$(uname -m) -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0"
+# cmake also links the engine by itself, which we do not use; the JIT is only
+# added at the end, so macOS must not ask for it there
+[ -n "$MAC" ] && MAC="$MAC -DCMAKE_MODULE_LINKER_FLAGS=-Wl,-undefined,dynamic_lookup"
 [ -n "$MAC" ] && export MACOSX_DEPLOYMENT_TARGET=12.0
 CC=${CC:-cc}; N=$(getconf _NPROCESSORS_ONLN)
 mkdir -p "$B/engine" "$B/obj"
+READY=
+[ -f "$B/engine/Makefile" ] && READY=1
+[ -n "$MAC" ] && { grep -q "undefined,dynamic_lookup" "$B/engine/CMakeCache.txt" 2>/dev/null || READY=; }
 
 echo "== engine (the first time takes a few minutes)"
-(cd "$B/engine" && [ -f Makefile ] || cmake "$E" $MAC -DCMAKE_BUILD_TYPE=Release \
+[ -n "$READY" ] || (cd "$B/engine" && cmake "$E" $MAC -DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_C_FLAGS="-DSPRINT_HOST=1" -DLIBRETRO_INCLUDE_DIR="$TOP/engine/libretro" \
 	-DENABLE_LIBRETRO=ON -DENABLE_HATARI=OFF -DENABLE_TOOLS=OFF -DENABLE_DSP_EMU=OFF \
 	-DENABLE_OSX_BUNDLE=OFF -DENABLE_TRACING=OFF \
@@ -35,9 +41,22 @@ $CC -O2 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug"
 $CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
 	-c host/macvdi.c -o "$B/obj/macvdi.o"
 $CC $F -c test/headless.c -o "$B/obj/headless.o"
+# the JIT, on a 64-bit ARM (every new Mac)
+JIT=
+if [ "$(uname -m)" = arm64 ] || [ "$(uname -m)" = aarch64 ]; then
+	J=$E/src/cpu/jit; CXX=${CXX:-c++}
+	for f in jit_host compstbl_arm compemu_arm; do
+		O=$B/obj/$f.o; JIT="$JIT $O"
+		[ -n "$(find "$J" "$E/src/cpu" -maxdepth 1 -newer "$O" -name '*.[ch]*' 2>/dev/null)" ] || [ ! -f "$O" ] || continue
+		$CXX -std=gnu++17 -O2 -w -DSPRINT_HOST=1 -I"$J" -I"$E/src/cpu" -I"$E/src" -I"$E/src/includes" \
+			-I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu/softfloat" -I"$B/engine" -I"$E" -c "$J/$f.cpp" -o "$O"
+	done
+	OBJ="$OBJ $JIT"; CC_LINK=$CXX
+fi
+CC_LINK=${CC_LINK:-$CC}
 LIBS="-lz -lm -lpthread"
 [ "$(uname)" = Darwin ] && LIBS="$LIBS -framework Cocoa"
-$CC -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" $OBJ $LIBS
+$CC_LINK -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" $OBJ $LIBS
 
 [ "$(uname)" = Darwin ] || { echo "built $B/headless"; exit 0; }
 sh mac/bundle.sh "$B" "$OBJ"

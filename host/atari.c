@@ -51,6 +51,11 @@ void atari_speed(int times)
 	SprintHost_Speed = times < 0 ? 0 : times > 64 ? 64 : times;
 }
 
+void atari_jit(int on)
+{
+	SprintHost_Jit = on;
+}
+
 void atari_resume(void)
 {
 	SprintHost_Resume();

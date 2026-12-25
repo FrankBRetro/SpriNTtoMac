@@ -449,6 +449,7 @@ extern void M68000_MMU_Info(FILE *fp, uint32_t flags);
 #if SPRINT_HOST
 extern int SprintHost_Speed;	/* SpriNTtoMac: the CPU is so many times faster, 0: as fast as it can be */
 extern void SprintHost_Resume(void);
+extern int SprintHost_Jit;	/* 0: the CPU is only interpreted; before the start */
 #endif
 
 #endif

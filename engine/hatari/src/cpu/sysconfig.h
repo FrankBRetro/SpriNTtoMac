@@ -43,6 +43,10 @@
 #ifndef UAE_MINI
 
 //#define JIT /* JIT compiler support */
+/* SpriNTtoMac: ARAnyM's JIT, see jit/README.md */
+#if SPRINT_HOST && (defined(__aarch64__) || defined(SPRINT_JIT_CHECK))
+#define SPRINT_JIT 1
+#endif
 //#define USE_JIT_FPU
 
 #define DEBUGGER
