@@ -11,9 +11,12 @@
 #include <stdbool.h>
 
 void atari_key(int stcode, bool down);
-/* where the Atari's mouse is, and the size of its screen; false before the VDI is up */
-bool atari_mouse(uint32_t linea, int *x, int *y, int *w, int *h);
+/* where the Atari's mouse is; false before the VDI is up */
+bool atari_mouse(uint32_t linea, int *x, int *y);
 uint32_t atari_long(uint32_t addr);     /* for tests */
+uint32_t atari_pc(void);
+void atari_own_picture(bool (*picture)(void));
+void atari_speed(int times);        /* how much faster than 32 MHz the CPU is */
 void atari_zoom(int *zx, int *zy);
 
 #endif

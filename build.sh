@@ -32,10 +32,12 @@ F="-O2 -Wall -Wextra -I$TOP/engine/libretro -I$TOP/host"
 $CC $F -c host/host.c -o "$B/obj/host.o"
 $CC -O2 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
 	-c host/atari.c -o "$B/obj/atari.o"
+$CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
+	-c host/macvdi.c -o "$B/obj/macvdi.o"
 $CC $F -c test/headless.c -o "$B/obj/headless.o"
 LIBS="-lz -lm -lpthread"
 [ "$(uname)" = Darwin ] && LIBS="$LIBS -framework Cocoa"
-$CC -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" $OBJ $LIBS
+$CC -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" $OBJ $LIBS
 
 [ "$(uname)" = Darwin ] || { echo "built $B/headless"; exit 0; }
 sh mac/bundle.sh "$B" "$OBJ"

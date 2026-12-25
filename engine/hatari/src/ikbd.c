@@ -921,7 +921,13 @@ static void	IKBD_Check_New_TDR ( void )
 //  fprintf(stderr , "check new tdr %d %d\n", Keyboard.BufferHead , Keyboard.BufferTail );
 
 	if ( ( Keyboard.NbBytesInOutputBuffer > 0 )
-	  && ( Keyboard.PauseOutput == false ) )
+	  && ( Keyboard.PauseOutput == false )
+#if SPRINT_HOST
+	  /* SpriNTtoMac: wait until the last byte has been read, so that none is
+	   * ever lost: without its key-up a key repeats for ever */
+	  && ( ( pACIA_IKBD->SR & 0x01 ) == 0 )
+#endif
+	  )
 	{
 		pIKBD->TDR = Keyboard.Buffer[ Keyboard.BufferHead++ ];
 		Keyboard.BufferHead &= KEYBOARD_BUFFER_MASK;

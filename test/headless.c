@@ -11,6 +11,8 @@
  *   K<hex>      hold a key            U<hex>      let go of it
  *   p<hex>      show the long at an address
  *   t<n>        n seconds on a thread, at the right speed
+ *   j<n>        n pictures while the mouse circles and a key is tapped
+ *   P           where the processor is, 12 times
  *   R           reset                 v<dx>,<dy>  move the captured mouse
  */
 #include <stdio.h>
@@ -124,6 +126,23 @@ int main(int argc, char **argv)
 			printf("%.1f pictures a second, busy %.0f%%\n", f, b * 100);
 			break;
 		}
+		case 'j':
+			for (k = 0; k < atoi(a + 1); k++)
+			{
+				host_mouse_at(0.6 + (k % 20) / 100.0, 0.6 + (k % 13) / 80.0);
+				if (k % 8 == 0 || k % 8 == 5)
+					host_key(k / 8 % 10 + 0x10, k % 8 == 0);
+				run(1);
+			}
+			break;
+		case 'P':
+			for (k = 0; k < 12; k++)
+			{
+				run(1);
+				printf("%06x ", atari_pc());
+			}
+			printf("\n");
+			break;
 		case 'R': host_reset(); run(2); break;
 		}
 	}

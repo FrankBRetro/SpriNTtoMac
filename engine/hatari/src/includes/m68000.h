@@ -446,4 +446,8 @@ extern void M68000_SetSR ( uint16_t v );
 extern void M68000_SetPC ( uaecptr v );
 extern void M68000_MMU_Info(FILE *fp, uint32_t flags);
 
+#if SPRINT_HOST
+extern int SprintHost_Speed;	/* SpriNTtoMac: the CPU is so many times faster */
+#endif
+
 #endif

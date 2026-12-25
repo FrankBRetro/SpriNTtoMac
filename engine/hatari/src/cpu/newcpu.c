@@ -7541,6 +7541,10 @@ static void m68k_run_2_000(void)
 	}
 }
 
+#if SPRINT_HOST
+int SprintHost_Speed = 1;
+#endif
+
 static void m68k_run_2_020(void)
 {
 #ifdef WITH_THREADED_CPU
@@ -7586,6 +7590,27 @@ static void m68k_run_2_020(void)
 				do_cycles(cpu_cycles);
 #ifdef WINUAE_FOR_HATARI
 //fprintf ( stderr , "cyc_2 %d\n" , cpu_cycles );
+#if SPRINT_HOST
+				/* SpriNTtoMac: 'SprintHost_Speed' instructions in the time of one.
+				 * The other chips only need to be looked at when time has passed */
+				{
+					static int saved;
+					int n;
+
+					saved += ((cpu_cycles * 2 / CYCLE_UNIT) + 3 + WaitStateCycles) & ~3;
+					WaitStateCycles = 0;
+					n = (saved / SprintHost_Speed) & ~3;
+					if (n)
+					{
+						saved -= n * SprintHost_Speed;
+						M68000_AddCycles(n);
+					}
+					else if (!r->spcflags && !MFP_UpdateNeeded)
+					{
+						continue;
+					}
+				}
+#else
 				M68000_AddCyclesWithPairing(cpu_cycles * 2 / CYCLE_UNIT);
 
 				if ( WaitStateCycles ) {
@@ -7593,6 +7618,7 @@ static void m68k_run_2_020(void)
 					M68000_AddCycles(WaitStateCycles);
 					WaitStateCycles = 0;
 				}
+#endif
 
 				/* We can have several interrupts at the same time before the next CPU instruction */
 				/* We must check for pending interrupt and call do_specialties() only */

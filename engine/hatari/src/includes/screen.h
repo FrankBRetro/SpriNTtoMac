@@ -41,4 +41,8 @@ void Screen_MinimizeWindow(void);
 uint32_t Screen_GetMouseState(int *mx, int *my);
 bool Screen_ShowCursor(bool show);
 
+#if SPRINT_HOST
+extern bool (*SprintHost_Picture)(void);	/* SpriNTtoMac, see host/host.c */
+#endif
+
 #endif  /* ifndef HATARI_SCREEN_H */

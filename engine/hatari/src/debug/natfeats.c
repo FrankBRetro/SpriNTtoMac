@@ -289,11 +289,26 @@ static bool nf_command(uint32_t stack, uint32_t subid, uint32_t *retval)
 
 #define FEATNAME_MAX 16
 
+#if SPRINT_HOST
+bool (*SprintHost_NatFeat)(uint32_t stack, uint32_t subid, uint32_t *retval);
+
+static bool nf_sprint(uint32_t stack, uint32_t subid, uint32_t *retval)
+{
+	if (SprintHost_NatFeat)
+		return SprintHost_NatFeat(stack, subid, retval);
+	*retval = 0;
+	return true;
+}
+#endif
+
 static const struct {
 	const char *name;	/* feature name */
 	bool super;		/* should be called only in supervisor mode */
 	bool (*cb)(uint32_t stack, uint32_t subid, uint32_t *retval);
 } features[] = {
+#if SPRINT_HOST
+	{ "SPRINTTOMAC", false, nf_sprint },
+#endif
 #if NF_COMMAND
 	{ "NF_COMMAND",  false, nf_command },
 #endif

@@ -20,6 +20,7 @@
 #include <libretro.h>
 #include "host.h"
 #include "atari.h"
+#include "macvdi.h"
 
 #define MAXSET   64
 #define MAXEV    512            /* a power of two */
@@ -41,6 +42,7 @@ static int verbose;
 static uint32_t *picture;
 static int pic_w, pic_h, pic_cap;
 static uint32_t pic_serial;
+static bool own_picture;        /* it is the 16 or 32-bit screen */
 static double rate = 60.0;
 
 static EVENT ev[MAXEV];
@@ -51,6 +53,7 @@ static unsigned snd_in, snd_out;
 static int sndrate = 44100;
 
 static double speed_fps, speed_busy;
+static int cpu_speed = 1;       /* the machine's thread changes it */
 
 /* the mouse, on the machine's thread */
 static bool absolute;           /* it follows the host's pointer */
@@ -166,6 +169,19 @@ static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, si
 	pthread_mutex_unlock(&lock);
 }
 
+/* the 16 or 32-bit screen, if the machine shows that */
+bool host_own_picture(void)
+{
+	uint32_t *p;
+	int w, h;
+
+	own_picture = macvdi_picture(&p, &w, &h);
+	if (!own_picture)
+		return false;
+	cb_video(p, (unsigned)w, (unsigned)h, (size_t)w * 4);
+	return true;
+}
+
 static size_t RETRO_CALLCONV cb_sound(const int16_t *data, size_t n)
 {
 	size_t i;
@@ -196,6 +212,22 @@ static int clamp(int v, int max)
 	return v < -max ? -max : v > max ? max : v;
 }
 
+/*
+ * The place comes from the Atari, but not the size of its screen: with
+ * workspaces the VDI's variables may be those of one that is not shown.
+ */
+static bool where_is_mouse(int *x, int *y, int *w, int *h)
+{
+	int zx, zy;
+
+	if (!linea || !pic_w || !pic_h)
+		return false;
+	atari_zoom(&zx, &zy);
+	*w = own_picture ? pic_w : pic_w / zx;
+	*h = own_picture ? pic_h : pic_h / zy;
+	return atari_mouse(linea, x, y);
+}
+
 /* how far the mouse has to go now, in the Atari's pixels */
 static void mouse_step(void)
 {
@@ -206,7 +238,7 @@ static void mouse_step(void)
 	rel_x -= give_x;
 	rel_y -= give_y;
 
-	if (absolute && atari_mouse(linea, &x, &y, &w, &h))
+	if (absolute && where_is_mouse(&x, &y, &w, &h))
 	{
 		tx = (int)(at_x * w);
 		ty = (int)(at_y * h);
@@ -297,7 +329,7 @@ static void take_events(void)
 		{
 			int x, y, w, h;
 
-			if (atari_mouse(linea, &x, &y, &w, &h)
+			if (where_is_mouse(&x, &y, &w, &h)
 			    && (abs((int)(at_x * w) - x) > 1 || abs((int)(at_y * h) - y) > 1))
 			{
 				wait++;
@@ -350,12 +382,30 @@ bool host_init(const char *const *list)
 	char *path;
 	const char *s;
 
-	for (settings = 0; list[settings] && settings < MAXSET; settings++)
+	for (settings = 0; list[settings] && settings < MAXSET - 1; settings++)
 		setting[settings] = strdup(list[settings]);
 	verbose = get_setting("verbose") != NULL;
 	s = get_setting("linea");
 	linea = s ? (uint32_t)strtoul(s, NULL, 0) : 0;
 
+	{
+		int w = 1024, h = 768, planes = 32;
+		static char ram[40];
+
+		/* screen=<width>x<height>x<bits>, or anything else for VIDEL's */
+		s = get_setting("screen");
+		if (s && sscanf(s, "%dx%dx%d", &w, &h, &planes) != 3)
+			planes = 0;
+		macvdi_init(w, h, planes);
+		atari_own_picture(host_own_picture);
+		s = get_setting("speed");
+		cpu_speed = s ? atoi(s) : 16;
+		atari_speed(cpu_speed);
+		/* fast RAM: what the user wants, and the memory for screens */
+		s = get_setting("fastram");
+		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 256) + 32);
+		setting[settings++] = strdup(ram);
+	}
 	retro_set_environment(cb_environment);
 	retro_set_video_refresh(cb_video);
 	retro_set_audio_sample(cb_sample);
@@ -445,6 +495,9 @@ static void *machine(void *arg)
 			speed_fps = frames / (t - second);
 			speed_busy = work / (t - second);
 			pthread_mutex_unlock(&lock);
+			/* too much for this Mac? then a slower CPU, but real time */
+			if (work / (t - second) > 0.85 && cpu_speed > 1)
+				atari_speed(cpu_speed /= 2);
 			second = t;
 			work = 0;
 			frames = 0;

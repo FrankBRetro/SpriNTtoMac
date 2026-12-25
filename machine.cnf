@@ -3,6 +3,8 @@ hatari_machinetype=falcon
 hatari_monitor_type=vga
 hatari_cpu_level=3
 hatari_cpu_clock=32
+# so many times faster than that, at most: it goes down if the Mac cannot keep up
+speed=16
 hatari_cpu_compatible=disabled
 hatari_cpu_cycle_exact=disabled
 hatari_cpu_data_cache=disabled
@@ -12,7 +14,11 @@ hatari_mmu=disabled
 hatari_dsp_type=none
 hatari_blitter=enabled
 hatari_memory_size=14336
-hatari_ttram_size=0
+# fast RAM in MB, 0 to 992 (the menu Machine > Fast RAM has the last word)
+fastram=256
+# the screen: width x height x 16 or 32 bits, or "falcon" to start with the Falcon's
+# own (the menu Machine > Screen has the last word)
+screen=1024x768x32
 hatari_fastboot=enabled
 hatari_patch_tos=enabled
 hatari_drive_b_enable=disabled

@@ -783,6 +783,9 @@ void Core_ApplyBootOptions(void)
 	/* --- ROM --- */
 	ConfigureParams.Rom.bPatchTos = Core_VarBool("hatari_patch_tos", true);
  
+#if SPRINT_HOST
+	ConfigureParams.Log.bNatFeats = true;
+#endif
 	/* --- Memory --- */
 	ConfigureParams.Memory.STRamSize_KB = Core_VarInt("hatari_memory_size", 1024);
 	ConfigureParams.Memory.TTRamSize_KB = Core_VarInt("hatari_ttram_size", 0) * 1024;

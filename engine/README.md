@@ -8,6 +8,10 @@ the JIT compiler.
 
 Changed for SpriNTtoMac on 25 December 2026:
 
+- `src/cpu/newcpu.c`, `src/includes/m68000.h`: `SprintHost_Speed`, a faster CPU without cycle emulation
+- `src/debug/natfeats.c`: the native feature `SPRINTTOMAC` (see `../host/macvdi.c`); natfeats always on
+- `src/retro/screen.c`: the host's own picture instead of VIDEL's
+- `src/ikbd.c`: with `SPRINT_HOST` the keyboard waits until its last byte has been read
 - `CMakeLists.txt`: no doc, tests, python-ui, share
 - `src/main.c`: with `SPRINT_HOST` the settings of an installed Hatari are not read
 

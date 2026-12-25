@@ -45,6 +45,10 @@ const char Screen_fileid[] = "Hatari screen.c";
 bool bGrabMouse = false;      /* Grab the mouse cursor in the window */
 bool bInFullScreen = false;   /* true if in full screen */
 
+#if SPRINT_HOST
+bool (*SprintHost_Picture)(void);
+#endif
+
 static uint32_t *framebuffer;
 static int screen_width, screen_height;
 
@@ -242,6 +246,12 @@ bool Screen_Draw(bool bForceFlip)
 {
 	bool screen_changed;
 
+#if SPRINT_HOST
+	/* SpriNTtoMac: the machine shows a screen of the host */
+	if (SprintHost_Picture && SprintHost_Picture())
+		return true;
+#endif
+
 	/* And draw (if screen contents changed) */
 	screen_changed = ConvST_DrawFrame();
 
@@ -257,6 +267,10 @@ bool Screen_Draw(bool bForceFlip)
 
 void Screen_GenConvUpdate(bool update_statusbar)
 {
+#if SPRINT_HOST
+	if (SprintHost_Picture && SprintHost_Picture())
+		return;
+#endif
 	video_refresh_cb(framebuffer, screen_width, screen_height,
 	                 screen_width * 4);
 }

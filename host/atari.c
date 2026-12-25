@@ -11,6 +11,7 @@
 #include "screen.h"
 #include "conv_st.h"
 #include "stMemory.h"
+#include "m68000.h"
 #include "atari.h"
 
 void atari_key(int stcode, bool down)
@@ -21,16 +22,12 @@ void atari_key(int stcode, bool down)
 	IKBD_PressSTKey((uint8_t)stcode, down);
 }
 
-bool atari_mouse(uint32_t linea, int *x, int *y, int *w, int *h)
+bool atari_mouse(uint32_t linea, int *x, int *y)
 {
-	if (!linea)
-		return false;
-	*w = STMemory_ReadWord(linea - 0x0c);           /* V_REZ_HZ */
-	*h = STMemory_ReadWord(linea - 0x04);           /* V_REZ_VT */
 	*x = (int16_t)STMemory_ReadWord(linea - 0x25a); /* GCURX */
 	*y = (int16_t)STMemory_ReadWord(linea - 0x258); /* GCURY */
-	return *w >= 320 && *w <= 4096 && *h >= 200 && *h <= 4096
-	       && *x >= 0 && *x < *w && *y >= 0 && *y < *h;
+	/* the VDI is not up before it knows a screen */
+	return STMemory_ReadWord(linea - 0x0c) != 0 && *x >= 0 && *y >= 0;
 }
 
 void atari_zoom(int *zx, int *zy)
@@ -42,4 +39,19 @@ void atari_zoom(int *zx, int *zy)
 uint32_t atari_long(uint32_t addr)
 {
 	return STMemory_ReadLong(addr);
+}
+
+void atari_own_picture(bool (*picture)(void))
+{
+	SprintHost_Picture = picture;
+}
+
+void atari_speed(int times)
+{
+	SprintHost_Speed = times < 1 ? 1 : times > 64 ? 64 : times;
+}
+
+uint32_t atari_pc(void)
+{
+	return M68000_GetPC();
 }

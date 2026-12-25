@@ -1,0 +1,46 @@
+16 AND 32-BIT SCREENS: A NOTE FOR THE GEM PROGRAMS
+==================================================
+
+SpriNTtoMac's screen has 16 or 32 bits for a pixel, any size, and 256 VDI
+pens.  Whatever is drawn with VDI pens works as it is: lines, bars, text,
+vrt_cpyfm(), objc_draw(), colour icons.  Only programs that build a picture
+themselves and copy it with vro_cpyfm() have to know the format.
+
+1. Ask for it, each time a workstation is opened (another workspace may have
+   another screen):
+
+       vq_extnd(handle, 1, out);
+       planes = out[4];                 1 2 4 8: planes, 16 or 32: pixels
+
+   Not from Getrez(), and don't take "more than 8" to mean 16.
+
+2. The bitmap.  An MFDB for vro_cpyfm() must have the screen's planes:
+
+       fd_wdwidth = (w + 15) / 16
+       size       = fd_wdwidth * 2 * planes * h        in LONG, > 64 KB soon
+
+       planes = 16   a WORD a pixel, RRRRRGGG GG0BBBBB  (the Falcon's)
+       planes = 32   a LONG a pixel, 0x00RRGGBB, so bytes 00 RR GG BB
+
+   Pixels one after the other, line after line; nothing is interleaved.
+
+3. Colours.  Have a table with what a pixel is for each colour of the picture,
+   made once, and use it for the whole picture:
+
+       UWORD v16 = ((r & 0xf8) << 8) | ((g & 0xf8) << 3) | (b >> 3);
+       ULONG v32 = ((ULONG)r << 16) | ((ULONG)g << 8) | b;       r, g, b: 0-255
+
+   A program with its own colours needs no vs_color() here.  vs_color() counts
+   for the caller's workstation only, and for what is drawn afterwards: it does
+   not change pixels that are on the screen (so no palette animation).
+
+4. White is all bits set, black is 0 -- the opposite of the modes with planes.
+   vro_cpyfm() works on these values: to cut something out, AND with a mask
+   that is white outside, then OR a picture that is black outside.
+
+5. vr_trnfm() from the standard form gives, for each pixel, plane 0 in the
+   highest bit.  It does not turn colour numbers into colours.
+
+6. v_get_pixel(): 16 bits in intout[1]; 32 bits in intout[0] (high) and [1].
+
+To try it: SpriNTtoMac, menu Machine > Screen, 32 Bits and 16 Bits.

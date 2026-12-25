@@ -23,6 +23,7 @@
 	NSCursor *noCursor;
 	NSTrackingArea *area;
 	NSEventModifierFlags flags;
+	BOOL held[128], sure[128];      /* keys that are down; seen down by the Mac, too */
 	double fracX, fracY;
 }
 @property (nonatomic) BOOL captured;
@@ -31,6 +32,7 @@
 - (NSSize)shape;
 - (void)capture:(BOOL)on;
 - (void)letGo;
+- (void)checkKeys;
 @end
 
 @implementation ScreenView
@@ -185,7 +187,33 @@
 {
 	[self capture:NO];
 	host_keys_up();
+	memset(held, 0, sizeof(held));
 	flags = 0;
+}
+
+/*
+ * Now and then the Mac doesn't say that a key went up (a system shortcut, a
+ * menu, a slow moment), and the Atari would repeat it.  So ask how the keys
+ * are; but believe "up" only for a key that was seen down.
+ */
+- (void)checkKeys
+{
+	int k;
+
+	for (k = 0; k < 128; k++)
+	{
+		if (!held[k])
+			continue;
+		if (CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, (CGKeyCode)k))
+		{
+			sure[k] = YES;
+		}
+		else if (sure[k])
+		{
+			held[k] = NO;
+			host_key(st_key[k], false);
+		}
+	}
 }
 
 - (void)keyDown:(NSEvent *)e
@@ -194,7 +222,11 @@
 
 	/* the Atari repeats keys by itself; Command belongs to the Mac */
 	if (c && !(e.modifierFlags & NSEventModifierFlagCommand) && !e.isARepeat)
+	{
+		held[e.keyCode] = YES;
+		sure[e.keyCode] = NO;
 		host_key(c, true);
+	}
 }
 
 - (void)keyUp:(NSEvent *)e
@@ -202,7 +234,10 @@
 	int c = e.keyCode < 128 ? st_key[e.keyCode] : 0;
 
 	if (c)
+	{
+		held[e.keyCode] = NO;
 		host_key(c, false);
+	}
 }
 
 - (void)flagsChanged:(NSEvent *)e
@@ -230,7 +265,10 @@
 	}
 	/* with Command down the Mac doesn't tell when another key goes up */
 	if (n & ~flags & NSEventModifierFlagCommand)
+	{
 		host_keys_up();
+		memset(held, 0, sizeof(held));
+	}
 	flags = n;
 }
 
@@ -280,6 +318,9 @@ static void start_sound(void)
 	ScreenView *view;
 	NSTimer *timer;
 	int ticks;
+	NSInteger fastram;              /* MB, from the next start */
+	NSString *screen;               /* 1024x768x32, from the next start */
+	NSMenu *screens;
 	BOOL paused, sized;
 }
 @end
@@ -331,6 +372,21 @@ static void start_sound(void)
 		if (t.length && ![t hasPrefix:@"#"])
 			[s addObject:t];
 	}
+	/* what was chosen in the menu comes after what is in the file */
+	for (NSString *k in @[ @"fastram", @"screen" ])
+	{
+		NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:k];
+
+		if (v.length)
+			[s addObject:[NSString stringWithFormat:@"%@=%@", k, v]];
+	}
+	for (NSString *l in s)
+	{
+		if ([l hasPrefix:@"fastram="])
+			fastram = [l substringFromIndex:8].integerValue;
+		if ([l hasPrefix:@"screen="])
+			screen = [l substringFromIndex:7];
+	}
 	[s addObject:[@"system=" stringByAppendingString:res]];
 	[s addObject:[@"drive=" stringByAppendingString:[self driveFolder]]];
 	for (i = 0; i < s.count && i < 63; i++)
@@ -353,7 +409,9 @@ static void start_sound(void)
 
 - (void)makeMenu
 {
-	NSMenu *bar = [NSMenu new], *m;
+	NSMenu *bar = [NSMenu new], *m, *r;
+	static const int mb[] = { 0, 16, 64, 128, 256, 512, 992 };
+	size_t n;
 	NSMenuItem *i;
 
 	m = [NSMenu new];
@@ -368,6 +426,27 @@ static void start_sound(void)
 	m = [[NSMenu alloc] initWithTitle:@"Machine"];
 	[self add:m title:@"Show Drive C in Finder" action:@selector(showDrive:) key:@"d"];
 	[self add:m title:@"Choose Drive C…" action:@selector(chooseDrive:) key:@""];
+	[m addItem:NSMenuItem.separatorItem];
+	r = [[NSMenu alloc] initWithTitle:@"Fast RAM"];
+	for (n = 0; n < sizeof(mb) / sizeof(mb[0]); n++)
+	{
+		i = [self add:r title:mb[n] ? [NSString stringWithFormat:@"%d MB", mb[n]] : @"None"
+		      action:@selector(setFastRAM:) key:@""];
+		i.tag = mb[n];
+	}
+	i = [self add:m title:@"Fast RAM" action:NULL key:@""];
+	i.submenu = r;
+	screens = [[NSMenu alloc] initWithTitle:@"Screen"];
+	for (NSString *t in @[ @"640x480", @"800x600", @"1024x768", @"1280x800", @"1440x900", @"1680x1050",
+	                       @"1920x1080", @"2560x1440" ])
+		[self add:screens title:t action:@selector(setSize:) key:@""];
+	[screens addItem:NSMenuItem.separatorItem];
+	[self add:screens title:@"32 Bits (Millions of Colours)" action:@selector(setBits:) key:@""].tag = 32;
+	[self add:screens title:@"16 Bits (Thousands of Colours)" action:@selector(setBits:) key:@""].tag = 16;
+	[screens addItem:NSMenuItem.separatorItem];
+	[self add:screens title:@"The Falcon's Own" action:@selector(setFalcon:) key:@""];
+	i = [self add:m title:@"Screen" action:NULL key:@""];
+	i.submenu = screens;
 	[m addItem:NSMenuItem.separatorItem];
 	[self add:m title:@"Pause" action:@selector(pauseMachine:) key:@"p"];
 	[self add:m title:@"Restart" action:@selector(restart:) key:@"r"];
@@ -417,6 +496,7 @@ static void start_sound(void)
 {
 	(void)t;
 	[view tick];
+	[view checkKeys];
 	if (++ticks % 120 == 0)
 	{
 		double fps, busy;
@@ -463,6 +543,59 @@ static void start_sound(void)
 - (void)restart:(id)s { (void)s; host_reset(); }
 - (void)pauseMachine:(id)s { (void)s; paused = !paused; host_pause(paused); }
 
+- (void)setFastRAM:(NSMenuItem *)i
+{
+	NSAlert *a = [NSAlert new];
+
+	if (i.tag == fastram)
+		return;
+	fastram = i.tag;
+	[NSUserDefaults.standardUserDefaults setObject:[NSString stringWithFormat:@"%ld", (long)fastram] forKey:@"fastram"];
+	a.messageText = @"The machine gets this memory when SpriNTtoMac is started again.";
+	[a runModal];
+}
+
+/* the parts of "1024x768x32" */
+- (NSString *)size
+{
+	NSArray *p = [screen componentsSeparatedByString:@"x"];
+
+	return p.count == 3 ? [NSString stringWithFormat:@"%@x%@", p[0], p[1]] : @"";
+}
+
+- (NSInteger)bits
+{
+	NSArray<NSString *> *p = [screen componentsSeparatedByString:@"x"];
+
+	return p.count == 3 ? p[2].integerValue : 0;
+}
+
+- (void)setScreen:(NSString *)s
+{
+	NSAlert *a = [NSAlert new];
+
+	if ([s isEqualToString:screen])
+		return;
+	screen = s;
+	[NSUserDefaults.standardUserDefaults setObject:s forKey:@"screen"];
+	a.messageText = @"The machine gets this screen when SpriNTtoMac is started again.";
+	[a runModal];
+}
+
+- (void)setSize:(NSMenuItem *)i
+{
+	[self setScreen:[NSString stringWithFormat:@"%@x%ld", i.title, (long)([self bits] ?: 32)]];
+}
+
+- (void)setBits:(NSMenuItem *)i
+{
+	NSString *s = [self size];
+
+	[self setScreen:[NSString stringWithFormat:@"%@x%ld", s.length ? s : @"1024x768", (long)i.tag]];
+}
+
+- (void)setFalcon:(id)s { (void)s; [self setScreen:@"falcon"]; }
+
 - (void)showDrive:(id)s
 {
 	(void)s;
@@ -486,6 +619,14 @@ static void start_sound(void)
 {
 	if (i.action == @selector(pauseMachine:))
 		i.state = paused ? NSControlStateValueOn : NSControlStateValueOff;
+	if (i.action == @selector(setFastRAM:))
+		i.state = i.tag == fastram ? NSControlStateValueOn : NSControlStateValueOff;
+	if (i.action == @selector(setSize:))
+		i.state = [i.title isEqualToString:[self size]] ? NSControlStateValueOn : NSControlStateValueOff;
+	if (i.action == @selector(setBits:))
+		i.state = i.tag == [self bits] ? NSControlStateValueOn : NSControlStateValueOff;
+	if (i.action == @selector(setFalcon:))
+		i.state = [self bits] ? NSControlStateValueOff : NSControlStateValueOn;
 	if (i.action == @selector(captureMouse:))
 		i.state = view.captured ? NSControlStateValueOn : NSControlStateValueOff;
 	return YES;

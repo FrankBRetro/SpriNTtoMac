@@ -22,20 +22,29 @@ Drive C comes from `../sprint/drives/distro`, or from the folder in `SPRINT_C`. 
 ## Where things are
 
 - `host/` the machine behind the window: picture, sound, keys, mouse, its own thread
+- `host/macvdi.c` the 16 and 32-bit screen, and the drawing for the VDI in our EmuTOS
 - `mac/` the window; the only part that knows about macOS
 - `test/headless.c` runs steps (clicks, keys) and writes pictures
-- `machine.cnf` which machine it is
+- `machine.cnf` which machine it is: screen, fast RAM, speed of the processor
 
 ## Keys
 
 Option is Alternate; F11 Help, F12 Undo. Command belongs to the Mac: Command-M captures the
 mouse for games, Command-1 and -2 set the size, Control-Command-F is full screen.
 
+## Screen
+
+The menu Machine > Screen has the sizes, with 16 or 32 bits; it counts from the next start. A new
+workspace can have one of the Falcon's or the ST's own resolutions, for older programs.
+
+EmuTOS's VDI works out what to draw, and the Mac's processor draws it (`tests/vdidraw` in fAES
+draws the same with both, to compare). `screen=1024x768x-16` in `machine.cnf` lets EmuTOS draw.
+
 ## Plan
 
-1. it starts (here)
+1. it starts (done)
 2. a Mac folder as a drive with long names, in the background; copy and paste
-3. the VDI draws on the Mac's side: 16 and 32 bits, any size, Retina
+3. the VDI draws on the Mac's side: 16 and 32 bits, any size (done), Retina
 4. Metal: a layer for each window, old programs scaled, draggable screens, a Mac window for each workspace
 5. JIT compiler for Apple Silicon
 6. networking
