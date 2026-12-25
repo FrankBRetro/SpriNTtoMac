@@ -3,8 +3,8 @@ hatari_machinetype=falcon
 hatari_monitor_type=vga
 hatari_cpu_level=3
 hatari_cpu_clock=32
-# so many times faster than that, at most: it goes down if the Mac cannot keep up
-speed=16
+# 0: the processor is as fast as the Mac can make it. Or so many times 32 MHz, 1 to 64
+speed=0
 hatari_cpu_compatible=disabled
 hatari_cpu_cycle_exact=disabled
 hatari_cpu_data_cache=disabled

@@ -22,6 +22,7 @@
 #include "main.h"
 #include "compat.h"
 
+#include <time.h>
 #include "sysconfig.h"
 #include "sysdeps.h"
 
@@ -7542,7 +7543,89 @@ static void m68k_run_2_000(void)
 }
 
 #if SPRINT_HOST
+/*
+ * SpriNTtoMac: how fast the CPU is.
+ *
+ * SprintHost_Speed 0: as fast as the host can.  The time that the other chips
+ * see is real time: the host's clock is looked at every few instructions.
+ * Otherwise so many instructions in the time of one.
+ */
 int SprintHost_Speed = 1;
+static uint64_t host_time;		/* in ns */
+
+static uint64_t Host_Clock(void)
+{
+#ifdef __APPLE__
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+#endif
+}
+
+/* the host has slept: that time does not count */
+void SprintHost_Resume(void)
+{
+	host_time = Host_Clock();
+}
+
+/* after an instruction: true if nobody else has to be looked at */
+static inline bool SprintHost_Cycles(void)
+{
+	static int saved, left;
+	static bool was_stopped;
+	int n;
+
+	if (regs.stopped)
+	{
+		/*
+		 * It waits for an interrupt: no need to wait with it.  The picture is
+		 * ready early then, and the host's own processor can sleep.
+		 */
+		was_stopped = true;
+		n = 128;
+	}
+	else if (was_stopped)
+	{
+		was_stopped = false;
+		host_time = Host_Clock();
+		n = 4;
+	}
+	else if (SprintHost_Speed)
+	{
+		saved += ((cpu_cycles * 2 / CYCLE_UNIT) + 3 + WaitStateCycles) & ~3;
+		n = (saved / SprintHost_Speed) & ~3;
+		saved -= n * SprintHost_Speed;
+	}
+	else
+	{
+		int64_t late;
+
+		if (--left > 0 && !regs.spcflags && !MFP_UpdateNeeded)
+			return true;
+		left = 200;
+		late = Host_Clock() - host_time;
+		if (late > 100000000)		/* the host was busy with something else */
+		{
+			host_time += late - 100000000;
+			late = 100000000;
+		}
+		if (late > 12000)		/* less than a line of the screen: none may be jumped over */
+		{
+			late = 12000;
+			left = 8;
+		}
+		/* 32 cycles in 1000 ns, and 3% more so that a picture is ready in time */
+		n = late > 0 ? (int)(late * 33 / 1000) & ~3 : 0;
+		host_time += n * 1000 / 33;
+	}
+	WaitStateCycles = 0;
+	if (n)
+		M68000_AddCycles(n);
+	return !n && !regs.spcflags && !MFP_UpdateNeeded;
+}
 #endif
 
 static void m68k_run_2_020(void)
@@ -7591,25 +7674,8 @@ static void m68k_run_2_020(void)
 #ifdef WINUAE_FOR_HATARI
 //fprintf ( stderr , "cyc_2 %d\n" , cpu_cycles );
 #if SPRINT_HOST
-				/* SpriNTtoMac: 'SprintHost_Speed' instructions in the time of one.
-				 * The other chips only need to be looked at when time has passed */
-				{
-					static int saved;
-					int n;
-
-					saved += ((cpu_cycles * 2 / CYCLE_UNIT) + 3 + WaitStateCycles) & ~3;
-					WaitStateCycles = 0;
-					n = (saved / SprintHost_Speed) & ~3;
-					if (n)
-					{
-						saved -= n * SprintHost_Speed;
-						M68000_AddCycles(n);
-					}
-					else if (!r->spcflags && !MFP_UpdateNeeded)
-					{
-						continue;
-					}
-				}
+				if (SprintHost_Cycles())
+					continue;
 #else
 				M68000_AddCyclesWithPairing(cpu_cycles * 2 / CYCLE_UNIT);
 

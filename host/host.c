@@ -399,7 +399,7 @@ bool host_init(const char *const *list)
 		macvdi_init(w, h, planes);
 		atari_own_picture(host_own_picture);
 		s = get_setting("speed");
-		cpu_speed = s ? atoi(s) : 16;
+		cpu_speed = s ? atoi(s) : 0;
 		atari_speed(cpu_speed);
 		/* fast RAM: what the user wants, and the memory for screens */
 		s = get_setting("fastram");
@@ -471,6 +471,7 @@ static void *machine(void *arg)
 			ts.tv_sec = 0;
 			ts.tv_nsec = 20000000;
 			nanosleep(&ts, NULL);
+			atari_resume();
 			next = now();
 			continue;
 		}
@@ -487,6 +488,7 @@ static void *machine(void *arg)
 			ts.tv_sec = 0;
 			ts.tv_nsec = (long)((next - t) * 1e9);
 			nanosleep(&ts, NULL);
+			atari_resume();
 		}
 		t = now();
 		if (t - second >= 1.0)

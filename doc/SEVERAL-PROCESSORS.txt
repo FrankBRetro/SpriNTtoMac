@@ -1,0 +1,25 @@
+Several 68030s, on several of the Mac's cores: the plan
+========================================================
+
+Agreed on 25 December 2026. After the JIT, together with memory protection.
+
+1. One big lock around the kernel. Any number of processors run programs in
+   user mode, only the one with the lock is in supervisor mode (GEMDOS, AES,
+   VDI, drivers, interrupts). A processor takes the lock with every exception
+   and gives it back with the RTE to user mode, or when its program sleeps.
+2. Later: kernel threads, and finer locks where the big one is in the way.
+
+The SpriNT for the Mac goes its own way here; the one for the ST stays as it is.
+
+What has to change
+- engine: registers, flags and the JIT's cache for each processor; TAS and CAS
+  atomic between them; one processor can interrupt another
+- raising the interrupt level keeps interrupts out on all processors
+- SpriNT: the running program and the idle loop are per processor
+- signals, Pkill and the end of a time slice stop a program on another processor
+- loading a program clears the JIT's cache of every processor
+
+Which programs
+- on the first processor, unless a program says that it is safe
+- parents and children that share memory (Pexec 4 and 104) stay together
+- shared memory without a lock (Psemaphore, TAS) works on one processor only

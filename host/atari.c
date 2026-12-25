@@ -48,7 +48,12 @@ void atari_own_picture(bool (*picture)(void))
 
 void atari_speed(int times)
 {
-	SprintHost_Speed = times < 1 ? 1 : times > 64 ? 64 : times;
+	SprintHost_Speed = times < 0 ? 0 : times > 64 ? 64 : times;
+}
+
+void atari_resume(void)
+{
+	SprintHost_Resume();
 }
 
 uint32_t atari_pc(void)

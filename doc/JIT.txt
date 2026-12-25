@@ -1,0 +1,25 @@
+The JIT for Apple Silicon: where it comes from
+==============================================
+
+Looked at on 25 December 2026.
+
+ARAnyM (https://github.com/aranym/aranym, src/uae_cpu/compiler/arm64) has a
+JIT for the 680x0 on 64-bit ARM, with macOS's rules for memory that is written
+and then run (MAP_JIT). It came there from Amiberry, which is GPL version 3 as
+a whole; the notices in the files themselves are GPL version 2 or later, and
+ARAnyM lists it so. ARAnyM calls it experimental.
+
+It fits: the processor in our engine comes from the same family (UAE), and the
+JIT asks for the machine's memory through a small layer of ARAnyM's own
+(aranym_arm64.cpp and .h, GPL 2 or later) that we replace with ours.
+
+To do
+- jit_trap_policy.h and some generated files have no licence notice of their
+  own: write our own list of instructions, generate the others again
+- ARAnyM runs a 68040 with it, we have a 68030: instructions and stack frames
+- the clock: SprintHost_Cycles() at the end of blocks, STOP as it is now
+- instructions and flags in the state of our engine, not ARAnyM's
+- every compiled test program also with the interpreter, and compare; ARAnyM
+  has such tests (tests/jit-guest)
+- memory protection: this JIT does not go together with an emulated MMU. See
+  what the Mac itself can protect.

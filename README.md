@@ -32,6 +32,12 @@ Drive C comes from `../sprint/drives/distro`, or from the folder in `SPRINT_C`. 
 Option is Alternate; F11 Help, F12 Undo. Command belongs to the Mac: Command-M captures the
 mouse for games, Command-1 and -2 set the size, Control-Command-F is full screen.
 
+## Speed
+
+With `speed=0` in `machine.cnf` the processor is as fast as the Mac can make it, and only the clock,
+the picture and the sound keep an Atari's time. When nothing runs, SpriNT stops the processor and the
+Mac's sleeps too. `speed=1` to `64` is so many times 32 MHz, for programs that need a steady speed.
+
 ## Screen
 
 The menu Machine > Screen has the sizes, with 16 or 32 bits; it counts from the next start. A new

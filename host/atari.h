@@ -16,7 +16,8 @@ bool atari_mouse(uint32_t linea, int *x, int *y);
 uint32_t atari_long(uint32_t addr);     /* for tests */
 uint32_t atari_pc(void);
 void atari_own_picture(bool (*picture)(void));
-void atari_speed(int times);        /* how much faster than 32 MHz the CPU is */
+void atari_speed(int times);        /* how much faster than 32 MHz the CPU is; 0: as fast as it can be */
+void atari_resume(void);            /* after sleeping: that time does not count */
 void atari_zoom(int *zx, int *zy);
 
 #endif

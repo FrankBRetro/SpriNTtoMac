@@ -25,7 +25,7 @@ enum
 {
 	MV_INFO = 1, MV_SHOW,
 	MV_RECT = 16, MV_LINE, MV_GET, MV_PUT, MV_ENDS, MV_MONO, MV_TEXT,
-	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF
+	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF, MV_POLY
 };
 
 enum { REPLACE, TRANS, XOR, ERASE };
@@ -237,6 +237,70 @@ static void rect(OP *o)
 		p = (p << (o->x1 & 15)) | (p >> (16 - (o->x1 & 15)));
 		pattern_line(d, w, o->planes, o->mode, p, o->fg, o->bg);
 	}
+}
+
+/*
+ * A filled polygon, with the rounding of EmuTOS's own clc_flit(): aux has
+ * 'extra' points, and the first one again. y from y1 to y2, x is cut off at
+ * x1 and x2.  Returns 1 if it was done.
+ */
+static uint32_t polygon(OP *o)
+{
+	static int16_t (*pt)[2];
+	static int *cross, room;
+	int n = o->extra, i, j, k, y, x, xl, xr, count;
+	const uint8_t *p = memory(o->aux, (n + 1) * 4);
+	OP span;
+
+	if (!p || n < 1)
+		return 0;
+	if (n >= room)
+	{
+		free(pt);
+		free(cross);
+		pt = malloc((n + 1) * sizeof *pt);
+		cross = malloc((n + 1) * sizeof *cross);
+		room = pt && cross ? n + 1 : 0;
+		if (!room)
+			return 0;
+	}
+	for (i = 0; i <= n; i++, p += 4)
+	{
+		pt[i][0] = gets16(p);
+		pt[i][1] = gets16(p + 2);
+	}
+	for (y = o->y2; y >= o->y1; y--)
+	{
+		count = 0;
+		for (i = 0; i < n; i++)
+		{
+			int x1 = pt[i][0], y1 = pt[i][1], x2 = pt[i + 1][0], y2 = pt[i + 1][1];
+			int dx = (x2 - x1) * 2, dy = y2 - y1;
+
+			if (!dy || ((y - y1) ^ (y - y2)) >= 0)
+				continue;
+			x = dx < 0 ? (((y - y2) * dx / dy + 1) >> 1) + x2
+			           : (((y - y1) * dx / dy + 1) >> 1) + x1;
+			for (j = 0; j < count && cross[j] <= x; j++)
+				;
+			for (k = count++; k > j; k--)
+				cross[k] = cross[k - 1];
+			cross[j] = x;
+		}
+		for (i = 0; i + 1 < count; i += 2)
+		{
+			xl = cross[i] < o->x1 ? o->x1 : cross[i];
+			xr = cross[i + 1] > o->x2 ? o->x2 : cross[i + 1];
+			if (xl > xr)
+				continue;
+			span = *o;
+			span.x1 = xl;
+			span.x2 = xr;
+			span.y1 = span.y2 = y;
+			rect(&span);
+		}
+	}
+	return 1;
 }
 
 static uint32_t line(OP *o)
@@ -562,6 +626,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	switch (what)
 	{
 	case MV_RECT:  rect(&o); break;
+	case MV_POLY:  *ret = polygon(&o); break;
 	case MV_LINE:  *ret = line(&o); break;
 	case MV_GET:   *ret = get(&o); break;
 	case MV_PUT:   put(&o); break;
