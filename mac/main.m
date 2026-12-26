@@ -531,7 +531,12 @@ static void start_sound(void)
 
 - (void)tick:(NSTimer *)t
 {
-	(void)t;
+	if (host_off())
+	{
+		[t invalidate];
+		[NSApp terminate:nil];
+		return;
+	}
 	[view tick];
 	[view checkKeys];
 	if (++ticks % 120 == 0)

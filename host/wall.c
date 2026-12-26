@@ -36,7 +36,7 @@ enum
 	MV_WALL                 /* number or -1: any, buffer, width, height, planes, how: */
 };                              /* returns 1 + its number, 0: not possible */
 
-enum { FIT_WIDTH, TILE, ALL_OF_IT };
+enum { FIT_WIDTH, TILE, ALL_OF_IT, FILL };     /* FILL: no edge is left free, what is too much is cut off */
 
 #define MOST 500
 
@@ -219,12 +219,13 @@ static int picture(int n, uint32_t addr, int w, int h, int planes, int how)
 		return 0;
 	nw = pw;
 	nh = ph;
-	if (how == FIT_WIDTH || (how == ALL_OF_IT && (int64_t)ph * w <= (int64_t)pw * h))
+	if (how == FIT_WIDTH || (how == ALL_OF_IT && (int64_t)ph * w <= (int64_t)pw * h)
+	    || (how == FILL && (int64_t)ph * w >= (int64_t)pw * h))
 	{
 		nw = w;
 		nh = (int)(((int64_t)ph * w + pw / 2) / pw);
 	}
-	else if (how == ALL_OF_IT)
+	else if (how == ALL_OF_IT || how == FILL)
 	{
 		nh = h;
 		nw = (int)(((int64_t)pw * h + ph / 2) / ph);

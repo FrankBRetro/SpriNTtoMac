@@ -628,6 +628,13 @@ void host_pause(bool p)
 	guest_hold(p);
 }
 
+extern bool Main_WantsQuit;             /* engine/hatari/src/retro/main_retro.c */
+
+bool host_off(void)
+{
+	return Main_WantsQuit;
+}
+
 void host_reset(void)
 {
 	put(EV_RESET, 0, 0, 0, 0);

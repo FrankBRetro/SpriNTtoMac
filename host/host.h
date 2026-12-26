@@ -26,6 +26,7 @@ bool host_start(void);
 void host_stop(void);
 void host_pause(bool pause);
 void host_reset(void);
+bool host_off(void);                    /* has it switched itself off? */
 
 /* the picture: copies it if it is newer than *serial. 0xffRRGGBB */
 bool host_picture(uint32_t **buf, int *cap, int *w, int *h, uint32_t *serial);

@@ -33,6 +33,12 @@ static void run(int n)
 
 	while (n-- > 0)
 	{
+		if (host_off())
+		{
+			printf("switched off\n");
+			host_exit();
+			exit(0);
+		}
 		host_frame();
 		r = (int)(host_sound_rate() / host_rate());
 		host_sound(s, r < 2048 ? r : 2048);

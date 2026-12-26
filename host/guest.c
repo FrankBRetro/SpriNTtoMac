@@ -875,7 +875,7 @@ void guest_main(int argc, const char *const *argv)
 	atomic_store(&g->up, 1);
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	last = ts.tv_sec + ts.tv_nsec / 1e9;
-	while (!atomic_load(&g->quit) && getppid() == parent)
+	while (!atomic_load(&g->quit) && !host_off() && getppid() == parent)
 	{
 		take(g);
 		give_picture(g);

@@ -507,8 +507,12 @@ void Main_ApplyStartupOptions(void)
 	Core_ApplyBootOptions();
 }
 
+/* the machine wants to be switched off (NF_SHUTDOWN): whoever runs it looks here */
+bool Main_WantsQuit;
+
 void Main_RequestQuit(int exitval)
 {
+	Main_WantsQuit = true;
 }
 
 /**

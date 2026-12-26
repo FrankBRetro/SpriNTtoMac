@@ -71,3 +71,13 @@ background...".
 MShell has it if it is built with -DWITH_SPRINT: View, "See-through...", and
 GLASS= (10 to 100) and BLUR= (0 or 1) in MSHELL.INF, for each kind of shell.
 See apps/mshell.
+
+
+WIND_UPDATE
+
+Elsewhere wind_update(BEG_UPDATE) keeps every other program from drawing, and the
+menus from opening, until END_UPDATE: a benchmark or a big picture can hold the
+screen for seconds.  Where windows are layers each program draws in its own, so
+there nobody waits for it, and wind_update(BEG_UPDATE | 0x100) always gets it.
+Don't use it as a lock between programs (Psemaphore() is one).
+BEG_MCTRL is as always for one program at a time.

@@ -2,11 +2,13 @@ PICTURES FOR THE DESKTOP
 ========================
 
 Desktop, View, "Set background...": any picture (another one each time the
-desktop starts, and for each workspace), this one, or none.  "Fit to width"
+desktop starts, and for each workspace), this one, or none.  "Fill the screen"
+makes it as large as it must be to cover all of it, in its own proportions;
+what is too much is cut off at both sides, or above and below.  "Fit to width"
 makes it as wide as the screen; what is too high is cut off, and what is left
 free above and below gets the colour of the picture's edge.  "Tile" puts it
-there in its own size, again and again.  Any picture, fitted, is what one gets
-at first.  "Save desktop" keeps the choice (the line #J in EMUDESK.INF).
+there in its own size, again and again.  Any picture that fills the screen is
+what one gets at first.  "Save desktop" keeps the choice (the line #J in EMUDESK.INF).
 "Colours..." leads to the patterns, which are used if there is no picture.
 
 "Windows solid" is for the desktop's own windows: how much one sees of their
