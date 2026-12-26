@@ -4,5 +4,3 @@ SpriNTtoMac.app/
 .DS_Store
 apps/*/BUILD.*
 apps/*/FORMS.*
-# pictures of your own for the desktop: not for the repository
-/WALLPAPER/
