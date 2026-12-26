@@ -10,6 +10,8 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
 #include "host.h"
+#include "smp.h"
+#include "guest.h"
 #include "keys.h"
 
 /* ---- the picture ------------------------------------------------------- */
@@ -324,6 +326,7 @@ static void start_sound(void)
 	NSTimer *timer;
 	int ticks;
 	NSInteger fastram;              /* MB, from the next start */
+	NSInteger cpus;                 /* the same */
 	NSString *screen;               /* 1024x768x32, from the next start */
 	NSMenu *screens;
 	BOOL paused, sized;
@@ -378,7 +381,7 @@ static void start_sound(void)
 			[s addObject:t];
 	}
 	/* what was chosen in the menu comes after what is in the file */
-	for (NSString *k in @[ @"fastram", @"screen" ])
+	for (NSString *k in @[ @"fastram", @"screen", @"cpus" ])
 	{
 		NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:k];
 
@@ -391,6 +394,8 @@ static void start_sound(void)
 			fastram = [l substringFromIndex:8].integerValue;
 		if ([l hasPrefix:@"screen="])
 			screen = [l substringFromIndex:7];
+		if ([l hasPrefix:@"cpus="])
+			cpus = [l substringFromIndex:5].integerValue;
 	}
 	[s addObject:[@"system=" stringByAppendingString:res]];
 	[s addObject:[@"drive=" stringByAppendingString:[self driveFolder]]];
@@ -415,7 +420,8 @@ static void start_sound(void)
 - (void)makeMenu
 {
 	NSMenu *bar = [NSMenu new], *m, *r;
-	static const int mb[] = { 0, 16, 64, 128, 256, 512, 992 };
+	static const int mb[] = { 0, 16, 64, 128, 256, 512, 1024 };
+	static const int processors[] = { 1, 2, 4, 6, 8, 10, 12, 16 };
 	size_t n;
 	NSMenuItem *i;
 
@@ -440,6 +446,16 @@ static void start_sound(void)
 		i.tag = mb[n];
 	}
 	i = [self add:m title:@"Fast RAM" action:NULL key:@""];
+	i.submenu = r;
+	r = [[NSMenu alloc] initWithTitle:@"Processors"];
+	for (n = 0; n < sizeof(processors) / sizeof(processors[0]); n++)
+	{
+		if (n && processors[n] > (int)NSProcessInfo.processInfo.activeProcessorCount)
+			break;
+		i = [self add:r title:[NSString stringWithFormat:@"%d", processors[n]] action:@selector(setCpus:) key:@""];
+		i.tag = processors[n];
+	}
+	i = [self add:m title:@"Processors" action:NULL key:@""];
 	i.submenu = r;
 	screens = [[NSMenu alloc] initWithTitle:@"Screen"];
 	for (NSString *t in @[ @"640x480", @"800x600", @"1024x768", @"1280x800", @"1440x900", @"1680x1050",
@@ -560,6 +576,19 @@ static void start_sound(void)
 	[a runModal];
 }
 
+- (void)setCpus:(NSMenuItem *)i
+{
+	NSAlert *a = [NSAlert new];
+
+	if (i.tag == cpus)
+		return;
+	cpus = i.tag;
+	[NSUserDefaults.standardUserDefaults setObject:[NSString stringWithFormat:@"%ld", (long)cpus] forKey:@"cpus"];
+	a.messageText = @"The machine gets these processors when SpriNTtoMac is started again.";
+	a.informativeText = @"The control panel's SpriNT page can use fewer of them at any time.";
+	[a runModal];
+}
+
 /* the parts of "1024x768x32" */
 - (NSString *)size
 {
@@ -626,6 +655,8 @@ static void start_sound(void)
 		i.state = paused ? NSControlStateValueOn : NSControlStateValueOff;
 	if (i.action == @selector(setFastRAM:))
 		i.state = i.tag == fastram ? NSControlStateValueOn : NSControlStateValueOff;
+	if (i.action == @selector(setCpus:))
+		i.state = i.tag == cpus ? NSControlStateValueOn : NSControlStateValueOff;
 	if (i.action == @selector(setSize:))
 		i.state = [i.title isEqualToString:[self size]] ? NSControlStateValueOn : NSControlStateValueOff;
 	if (i.action == @selector(setBits:))
@@ -653,8 +684,8 @@ static void start_sound(void)
 
 int main(int argc, const char **argv)
 {
-	(void)argc;
-	(void)argv;
+	smp_main(argc, argv);           /* another processor does not come back, */
+	guest_main(argc, argv);         /* nor does an Atari in a window */
 	@autoreleasepool
 	{
 		static App *app;

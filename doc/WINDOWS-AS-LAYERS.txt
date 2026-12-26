@@ -1,0 +1,60 @@
+WINDOWS AS LAYERS
+=================
+
+On a screen with 32 bits a pixel every window of GEM has a picture of its own
+in SpriNTtoMac, and the host puts them together, 60 times a second.  A program
+draws into its window also where another one is above it, and need not draw
+again when its window is moved or uncovered.  Menus, dialogs, alerts and the
+outlines that are dragged are layers as well.  The desktop and the menu bar
+are the screen itself.
+
+Programs do not know: they call the VDI as always.  What they draw goes to
+
+  1. an open menu or alert of theirs,
+  2. the window whose rectangles they have asked for (WF_FIRSTXYWH), until
+     END_UPDATE or a form_dial(FMD_START),
+  3. their highest window or dialog at that place,
+  4. the screen.
+
+The rectangle list of a window is always one rectangle: all of it that is on
+the screen.  A program that writes to the screen's memory itself does not get
+into its window; what it draws is below all of them.
+
+ON OR OFF
+
+Each workspace has its own setting: "Windows as layers" in the workspace menu
+at the right end of the menu bar, and in the dialog for a new one.  The panel
+"Screens" sets it for all where nothing else was chosen.  A program that writes
+to the screen's memory needs it off.  For programs: shel_write(0x57, 7, ...),
+WSO_LAYERS in aesdefs.h of the AES.
+
+With 16 bits and fewer, and on the ST, all is as it was.
+
+Who does what:  aes/gemlayer.c in the AES tells which windows there are;
+host/layer.c here keeps the pictures; host/macvdi.c draws into them.  The
+kernel says which program is running, and sets the cookie __NF as ARAnyM does.
+
+
+DRAGGING A SCREEN
+
+With two workspaces or more, pull the front one down by a free place in its
+menu bar: behind it is the next one, which goes on working.  A click there
+brings it to the front.  If it has another size it is shown as wide as the one
+in front.  Only for workspaces with 16 or 32 bits, not for those with a mode
+of the ST or the Falcon.
+
+
+SEEING THROUGH A WINDOW
+
+    wind_set(handle, 0x5753, opaque, how, red, green << 8 | blue);
+
+One sees through this one colour of the work area, its background.
+"opaque" is 0 to 100; 100 ends it.  "how" is 1: what is below is blurred,
++ 2: one sees through all colours.  It returns 0 if nothing can be seen of it
+now, as this AES does not know it or the windows are no layers here.  In the
+second case it is kept, and shows as soon as they are.  wind_get() with the
+same number returns the four words.
+
+MShell has it if it is built with -DWITH_SPRINT: View, "See-through...", and
+GLASS= (10 to 100) and BLUR= (0 or 1) in MSHELL.INF, for each kind of shell.
+See apps/mshell.

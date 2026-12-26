@@ -38,6 +38,12 @@ void host_button(int which, bool down); /* 0 left, 1 right */
 void host_mouse_at(double x, double y); /* 0..1 of the picture */
 void host_mouse_move(int dx, int dy);   /* captured mouse */
 
+/* a floppy disk for drive 0 or 1; "": none */
+void host_disk(int drive, const char *path);
+/* the arrow keys and Alternate are the joystick in port 1 */
+void host_joystick_keys(bool on);
+const char *host_setting(const char *name);
+
 /* sound: fills n stereo samples, silence where there is none */
 void host_sound(int16_t *out, int n);
 int host_sound_rate(void);

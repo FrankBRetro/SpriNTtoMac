@@ -13,7 +13,7 @@ extern uae_u8 *jit_writable;
 extern int jit_countdown;       /* how many instructions until the clock is looked at */
 extern bool jit_on;
 
-uae_u8 *jit_memory(void);       /* reserves the 68k's 4 GB, once */
+uae_u8 *jit_memory(uae_u8 *base);       /* the 68k's 4 GB start there */
 void jit_map(uaecptr addr, bool readable, bool writable);
 void jit_init(void);            /* after the tables of the interpreter were built */
 void jit_run(void);             /* until it has to look at regs.spcflags or the clock */

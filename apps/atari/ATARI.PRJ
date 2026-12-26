@@ -1,0 +1,30 @@
+; SpIDE project
+project "Atari"
+version "0.1"
+type mixed
+forms 1
+multitask 1
+file "ATARI.C"
+file "NATIVE.S"
+file "MAIN.FRM"
+file "SETUP.FRM"
+file "ABOUT.FRM"
+menu "File"
+ item "Start a disk or program..." click=disk_start
+ item "Disk in A..." click=disk_a
+ item "Disk in B..." click=disk_b
+ item "Take the disks out" click=disks_out
+ line
+ item "Quit" click=app_quit
+menu "Machine"
+ item "Start with drive C:" click=start_c
+ item "Reset" click=restart
+ item "Pause" click=toggle_pause
+ line
+ item "Settings..." open=setup click=setup_done
+menu "Window"
+ item "Normal size" click=size_1
+ item "Double size" click=size_2
+ line
+ item "Smooth" click=toggle_smooth
+ item "Joystick on the arrow keys" click=toggle_joystick

@@ -450,6 +450,32 @@ extern void M68000_MMU_Info(FILE *fp, uint32_t flags);
 extern int SprintHost_Speed;	/* SpriNTtoMac: the CPU is so many times faster, 0: as fast as it can be */
 extern void SprintHost_Resume(void);
 extern int SprintHost_Jit;	/* 0: the CPU is only interpreted; before the start */
+
+/*
+ * Several processors, see host/smp.c. The first is the whole machine; the others
+ * are processes of their own that share its memory and run programs in user mode.
+ */
+struct sprint_user		/* what a program in user mode has in the processor */
+{
+	uint32_t reg[16];	/* d0 to d7, a0 to a7 */
+	uint32_t pc, sr;
+	uint32_t fpcr, fpsr, fpiar, fpu_state;
+	int exception;		/* why it came back: the vector, or 0: it was stopped */
+	uint8_t fp[8][48];
+};
+extern uint8_t *SprintHost_Memory(void);	/* where the 68k's address 0 is */
+extern bool SprintHost_Poll(bool wait);		/* another processor has done? wait: a little for it */
+extern bool (*SprintHost_OthersBusy)(void);
+extern void SprintHost_OthersStop(void);
+extern void SprintHost_CodeChanged(void);	/* on the first processor */
+extern void SprintHost_NewCode(void);		/* on another one */
+extern void SprintHost_WorkerInit(void);
+extern void SprintHost_WorkerBanks(void);
+extern void SprintHost_RunUser(struct sprint_user *u, volatile int *stop);
+extern void SprintHost_GetFpu(struct sprint_user *u);
+extern void SprintHost_PutFpu(const struct sprint_user *u);
+extern uint32_t SprintHost_Usp(void);
+extern void SprintHost_SetUsp(uint32_t usp);
 #endif
 
 #endif

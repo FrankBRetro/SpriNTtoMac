@@ -13,8 +13,12 @@
 void atari_key(int stcode, bool down);
 /* where the Atari's mouse is; false before the VDI is up */
 bool atari_mouse(uint32_t linea, int *x, int *y);
+/* the variables of the VDI (line-A), in whatever TOS it is; 0: not there yet */
+uint32_t atari_linea(void);
 uint32_t atari_long(uint32_t addr);     /* for tests */
 uint32_t atari_pc(void);
+void atari_autostart(const char *program);           /* before the machine starts: "C:\\GAME.PRG" */
+void atari_disk(int drive, const char *path);   /* "": none */
 void atari_own_picture(bool (*picture)(void));
 void atari_speed(int times);        /* how much faster than 32 MHz the CPU is; 0: as fast as it can be */
 void atari_jit(int on);             /* before the start: may programs be compiled? */

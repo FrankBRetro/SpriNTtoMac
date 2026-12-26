@@ -18,6 +18,10 @@
 #include "natfeats.h"
 #include "stMemory.h"
 #include "macvdi.h"
+#include "smp.h"
+#include "guest.h"
+#include "net.h"
+#include "layer.h"
 
 #define VRAM_MB 32              /* at the end of the fast RAM */
 
@@ -25,7 +29,8 @@ enum
 {
 	MV_INFO = 1, MV_SHOW,
 	MV_RECT = 16, MV_LINE, MV_GET, MV_PUT, MV_ENDS, MV_MONO, MV_TEXT,
-	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF, MV_POLY
+	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF, MV_POLY,
+	MV_DRAG = 38            /* 1, base, width, height, planes: begin; 0: over; 2: mouse behind it? */
 };
 
 enum { REPLACE, TRANS, XOR, ERASE };
@@ -119,6 +124,35 @@ static bool get_op(uint32_t addr, OP *o)
 	return o->planes == 16 || o->planes == 32;
 }
 
+/*
+ * The window that the operation is for, or NULL: it is for the machine's memory. See
+ * layer.c. What is outside of the window is cut off.
+ */
+static LAYER *to;
+
+/* the pixels from x,y, len bytes, h lines */
+static uint8_t *pixels(const OP *o, int x, int y, int h, int len)
+{
+	if (to)
+		return h > 0 && len > 0 ? layer_pixel(to, x, y) : NULL;
+	return lines(o->dst + y * o->dwrap + x * (o->planes / 8), o->dwrap, h, len);
+}
+
+static inline int dwrap(const OP *o) { return to ? to->bw * 4 : o->dwrap; }
+
+/* outlines are drawn twice to vanish; where there is nothing yet, they are only noted */
+static inline void xor_pixel(uint8_t *p)
+{
+	if (p[0] >= L_INVERT)
+	{
+		p[0] ^= L_CLEAR ^ L_INVERT;
+		return;
+	}
+	p[1] ^= 0xff;
+	p[2] ^= 0xff;
+	p[3] ^= 0xff;
+}
+
 /* a value as it is in memory */
 static inline uint32_t mem32(uint32_t v)
 {
@@ -203,38 +237,54 @@ static void colours(OP *o)
 	o->bg = o->planes == 32 ? mem32(o->bg) : mem16(o->bg);
 }
 
-/* the size of the bitmap, as far as it is known: a program may draw without clipping */
-static void limits(const OP *o, int *w, int *h)
+/* where one can draw, as far as it is known: a program may draw without clipping */
+static void limits(const OP *o, int *x1, int *y1, int *x2, int *y2)
 {
-	*w = o->dwrap / (o->planes / 8);
-	*h = o->dst == show.base && o->planes == show.planes ? show.height : 32767;
+	if (to)
+	{
+		*x1 = to->x;
+		*y1 = to->y;
+		*x2 = to->x + to->w - 1;
+		*y2 = to->y + to->h - 1;
+		return;
+	}
+	*x1 = *y1 = 0;
+	*x2 = o->dwrap / (o->planes / 8) - 1;
+	*y2 = o->dst == show.base && o->planes == show.planes ? show.height - 1 : 32766;
 }
 
 static void rect(OP *o)
 {
-	int maxw, maxh, bytes, w, h, y;
+	int minx, miny, maxx, maxy, bytes, w, h, y, x;
 	uint8_t *d;
 	const uint8_t *pat;
 	unsigned p;
 
-	limits(o, &maxw, &maxh);
-	if (o->x1 < 0) o->x1 = 0;
-	if (o->y1 < 0) o->y1 = 0;
-	if (o->x2 >= maxw) o->x2 = maxw - 1;
-	if (o->y2 >= maxh) o->y2 = maxh - 1;
+	limits(o, &minx, &miny, &maxx, &maxy);
+	if (o->x1 < minx) o->x1 = minx;
+	if (o->y1 < miny) o->y1 = miny;
+	if (o->x2 > maxx) o->x2 = maxx;
+	if (o->y2 > maxy) o->y2 = maxy;
 	bytes = o->planes / 8;
 	w = o->x2 - o->x1 + 1;
 	h = o->y2 - o->y1 + 1;
-	d = lines(o->dst + o->y1 * o->dwrap + o->x1 * bytes, o->dwrap, h, w * bytes);
+	d = pixels(o, o->x1, o->y1, h, w * bytes);
 	pat = memory(o->src, (o->mask + 1) * 2);
 
 	if (!d || !pat)
 		return;
 	colours(o);
-	for (y = o->y1; y <= o->y2; y++, d += o->dwrap)
+	for (y = o->y1; y <= o->y2; y++, d += dwrap(o))
 	{
 		p = get16(pat + (y & o->mask) * 2);
 		p = (p << (o->x1 & 15)) | (p >> (16 - (o->x1 & 15)));
+		if (to && o->mode == XOR)
+		{
+			for (x = 0; x < w; x++)
+				if (p & (0x8000 >> (x & 15)))
+					xor_pixel(d + x * 4);
+			continue;
+		}
 		pattern_line(d, w, o->planes, o->mode, p, o->fg, o->bg);
 	}
 }
@@ -305,19 +355,20 @@ static uint32_t polygon(OP *o)
 
 static uint32_t line(OP *o)
 {
-	int bytes = o->planes / 8, dx = o->x2 - o->x1, dy = o->y2 - o->y1, yinc = o->dwrap;
+	int bytes = o->planes / 8, dx = o->x2 - o->x1, dy = o->y2 - o->y1, yinc = dwrap(o);
 	int xinc = bytes, major, minor, eps, n;
 	unsigned mask = o->mask;
 	uint32_t top = o->dst + (dy < 0 ? o->y2 : o->y1) * o->dwrap + (dx < 0 ? o->x2 : o->x1) * bytes;
-	uint8_t *d = memory(top, (int64_t)abs(dy) * o->dwrap + (abs(dx) + 1) * bytes);
+	uint8_t *d = to ? layer_pixel(to, o->x1, o->y1) : memory(top, (int64_t)abs(dy) * o->dwrap + (abs(dx) + 1) * bytes);
 	bool set, steep;
-	int maxw, maxh, x = o->x1, y = o->y1, xs = dx < 0 ? -1 : 1, ys = dy < 0 ? -1 : 1;
+	int minx, miny, maxx, maxy, x = o->x1, y = o->y1, xs = dx < 0 ? -1 : 1, ys = dy < 0 ? -1 : 1;
 
 	if (!d)
 		return mask;
-	limits(o, &maxw, &maxh);
+	limits(o, &minx, &miny, &maxx, &maxy);
 	colours(o);
-	d += (dy < 0 ? -dy * o->dwrap : 0) + (dx < 0 ? -dx * bytes : 0);
+	if (!to)
+		d += (dy < 0 ? -dy * o->dwrap : 0) + (dx < 0 ? -dx * bytes : 0);
 	if (dy < 0) { dy = -dy; yinc = -yinc; }
 	if (dx < 0) { dx = -dx; xinc = -xinc; }
 	steep = dy > dx;
@@ -330,13 +381,15 @@ static uint32_t line(OP *o)
 		set = mask & 1;
 		if (o->mode == ERASE)
 			set = !set;
-		if (x < 0 || x >= maxw || y < 0 || y >= maxh)
+		if (x < minx || x > maxx || y < miny || y > maxy)
 		{
 			;
 		}
 		else if (o->mode == XOR)
 		{
-			if (set && bytes == 4)
+			if (set && to)
+				xor_pixel(d);
+			else if (set && bytes == 4)
 				*(uint32_t *)d ^= mem32(0x00ffffff);
 			else if (set)
 				*(uint16_t *)d ^= 0xffff;
@@ -363,15 +416,27 @@ static uint32_t line(OP *o)
 
 static uint32_t get(OP *o)
 {
-	const uint8_t *p = memory(o->dst + o->y1 * o->dwrap + o->x1 * (o->planes / 8), o->planes / 8);
+	const uint8_t *p;
+	int x1, y1, x2, y2;
 
+	limits(o, &x1, &y1, &x2, &y2);
+	if (to && (o->x1 < x1 || o->x1 > x2 || o->y1 < y1 || o->y1 > y2))
+		return 0;
+	p = pixels(o, o->x1, o->y1, 1, o->planes / 8);
+	if (to && p)
+		return get32(p) & 0x00ffffff;
 	return !p ? 0 : o->planes == 32 ? get32(p) : get16(p);
 }
 
 static void put(OP *o)
 {
-	uint8_t *p = memory(o->dst + o->y1 * o->dwrap + o->x1 * (o->planes / 8), o->planes / 8);
+	uint8_t *p;
+	int x1, y1, x2, y2;
 
+	limits(o, &x1, &y1, &x2, &y2);
+	if (to && (o->x1 < x1 || o->x1 > x2 || o->y1 < y1 || o->y1 > y2))
+		return;
+	p = pixels(o, o->x1, o->y1, 1, o->planes / 8);
 	if (p && o->planes == 32)
 		*(uint32_t *)p = mem32(o->fg);
 	else if (p)
@@ -385,7 +450,20 @@ static uint32_t ends(OP *o, uint32_t addr)
 	uint32_t ignore = o->planes == 32 ? 0xff000000u : 0x0020, colour;
 	int l = o->sx, r = o->sx;
 	uint8_t *op = memory(addr, 44);
-	const uint8_t *row = memory(o->dst + o->y1 * o->dwrap, (o->x2 + 1) * (o->planes / 8));
+	const uint8_t *row;
+
+	if (to)
+	{
+		if (o->y1 < to->y || o->y1 >= to->y + to->h || o->sx < to->x || o->sx >= to->x + to->w)
+			return (uint32_t)o->sx << 16 | (o->sx & 0xffff);
+		if (o->x1 < to->x) o->x1 = to->x;
+		if (o->x2 >= to->x + to->w) o->x2 = to->x + to->w - 1;
+		row = layer_pixel(to, 0, o->y1);
+	}
+	else
+	{
+		row = memory(o->dst + o->y1 * o->dwrap, (o->x2 + 1) * (o->planes / 8));
+	}
 
 	if (!row || !op || o->x1 < 0 || o->sx < o->x1 || o->sx > o->x2)
 		return (uint32_t)o->sx << 16 | (o->sx & 0xffff);
@@ -403,21 +481,45 @@ static uint32_t ends(OP *o, uint32_t addr)
 	return (uint32_t)l << 16 | (r & 0xffff);
 }
 
+static int to_x, to_y;          /* for MV_MONO, which has an address: where that is on the screen */
+
+/* one line of it in a window: only what lies inside */
+static void mono_line(const OP *o, int x, int y, int w, const uint8_t *src, int first)
+{
+	int cut = to->x - x;
+
+	if (y < to->y || y >= to->y + to->h)
+		return;
+	if (cut > 0)
+	{
+		x += cut;
+		first += cut;
+		w -= cut;
+	}
+	if (x + w > to->x + to->w)
+		w = to->x + to->w - x;
+	if (w > 0)
+		bitmap_line(layer_pixel(to, x, y), w, 32, o->mode, src, first, o->fg, o->bg);
+}
+
 /* a bitmap with one plane */
 static void mono(OP *o)
 {
 	int bytes = o->planes / 8, w = o->x2, h = o->y2, n;
-	uint8_t *d = lines(o->dst, o->dwrap, h, w * bytes);
+	uint8_t *d = to ? layer_pixel(to, to_x, to_y) : lines(o->dst, o->dwrap, h, w * bytes);
 	const uint8_t *s = lines(o->src, o->swrap, h, (o->sx + w + 7) / 8);
 	unsigned skew = o->mask;
-	int first = o->sx;
+	int first = o->sx, room = o->extra ? o->x1 : w; /* up to the right edge */
 
 	if (!d || !s)
 		return;
 	colours(o);
-	for (n = h; n > 0; n--, d += o->dwrap, s += o->swrap)
+	for (n = h; n > 0; n--, d += dwrap(o), s += o->swrap)
 	{
-		bitmap_line(d, w, o->planes, o->mode, s, first, o->fg, o->bg);
+		if (to)
+			mono_line(o, to_x + (int)(first - o->sx), to_y + (o->dwrap < 0 ? n - h : h - n), w < room ? w : room, s, first);
+		else if (room > 0)
+			bitmap_line(d, w < room ? w : room, o->planes, o->mode, s, first, o->fg, o->bg);
 		/* slanted text: the box goes to the right on the way up */
 		if (n <= o->extra)
 		{
@@ -425,6 +527,7 @@ static void mono(OP *o)
 			if (skew & 0x8000)
 			{
 				first++;
+				room--;
 				d += bytes;
 			}
 		}
@@ -435,7 +538,7 @@ static void mono(OP *o)
 static void text(OP *o)
 {
 	int bytes = o->planes / 8, n = o->x2, h = o->y2, i, y;
-	uint8_t *d = lines(o->dst + o->y1 * o->dwrap + o->x1 * bytes, o->dwrap, h, n * 8 * bytes);
+	uint8_t *d = pixels(o, o->x1, o->y1, h, n * 8 * bytes);
 	const uint8_t *str = memory(o->aux, n * 2), *s;
 
 	if (!d || !str)
@@ -446,9 +549,20 @@ static void text(OP *o)
 		s = lines(o->src + gets16(str + i * 2), o->swrap, h, 1);
 		if (!s)
 			continue;
-		for (y = 0; y < h; y++)
+		for (y = 0; y < h && to; y++)
+			mono_line(o, o->x1 + i * 8, o->y1 + y, 8, s + y * o->swrap, 0);
+		for (y = 0; y < h && !to; y++)
 			bitmap_line(d + y * o->dwrap, 8, o->planes, o->mode, s + y * o->swrap, 0, o->fg, o->bg);
 	}
+}
+
+static void copy_window(OP *o);
+static bool whole(uint32_t base, uint32_t **pixels, int *width, int *height);
+
+static inline uint8_t logic(int mode, uint8_t s, uint8_t d)
+{
+	/* the four bits of the mode say what becomes of the four cases */
+	return (mode & 1 ? s & d : 0) | (mode & 2 ? s & ~d : 0) | (mode & 4 ? ~s & d : 0) | (mode & 8 ? ~s & ~d : 0);
 }
 
 static void copy(OP *o)
@@ -460,6 +574,11 @@ static void copy(OP *o)
 	static int row_len;
 	bool up;
 
+	if (layer_there(o->dst) || layer_there(o->src))
+	{
+		copy_window(o);
+		return;
+	}
 	if (!d || !s)
 		return;
 	if (len > row_len)
@@ -505,6 +624,103 @@ static void copy(OP *o)
 		}
 #undef ALL
 	}
+}
+
+/*
+ * The same with a window at one end, or at both: scrolling, or a program that keeps
+ * what is on the screen. What it takes from the screen is its own window, if all of
+ * it lies there, else what one sees.
+ */
+static void copy_window(OP *o)
+{
+	int w = o->x2 - o->x1 + 1, h = o->y2 - o->y1 + 1, x, y, k;
+	LAYER *from = NULL;
+	static uint8_t *all;
+	static int size;
+	uint8_t *s, *d, *t;
+
+	if (w <= 0 || h <= 0 || o->planes != 32)
+		return;
+	if (w * h * 4 > size)
+	{
+		free(all);
+		all = malloc(w * h * 4);
+		size = all ? w * h * 4 : 0;
+		if (!all)
+			return;
+	}
+	to = NULL;
+	if (layer_there(o->src))
+	{
+		from = layer_at(o->src, o->sx, o->sy, o->sx + w - 1, o->sy + h - 1);
+		if (from && !from->stray && o->sx >= from->x && o->sy >= from->y
+		    && o->sx + w <= from->x + from->w && o->sy + h <= from->y + from->h)
+		{
+			for (y = 0; y < h; y++)
+				memcpy(all + (size_t)y * w * 4, layer_pixel(from, o->sx, o->sy + y), (size_t)w * 4);
+		}
+		else
+		{
+			uint32_t *seen;
+			int sw, sh;
+
+			if (!whole(o->src, &seen, &sw, &sh))
+				return;
+			t = all;
+			for (y = o->sy; y < o->sy + h; y++)
+			{
+				for (x = o->sx; x < o->sx + w; x++, t += 4)
+				{
+					uint32_t v = x < 0 || y < 0 || x >= sw || y >= sh ? 0 : seen[(size_t)y * sw + x];
+
+					t[0] = 0;
+					t[1] = v >> 16;
+					t[2] = v >> 8;
+					t[3] = v;
+				}
+			}
+		}
+	}
+	else
+	{
+		s = lines(o->src + o->sy * o->swrap + o->sx * 4, o->swrap, h, w * 4);
+		if (!s)
+			return;
+		for (y = 0; y < h; y++)
+			memcpy(all + (size_t)y * w * 4, s + (int64_t)y * o->swrap, (size_t)w * 4);
+	}
+	if (layer_there(o->dst))
+		to = layer_at(o->dst, o->x1, o->y1, o->x2, o->y2);
+	for (y = 0; y < h; y++)
+	{
+		int first = 0, last = w;
+
+		if (to)
+		{
+			if (o->y1 + y < to->y || o->y1 + y >= to->y + to->h)
+				continue;
+			if (o->x1 < to->x)
+				first = to->x - o->x1;
+			if (o->x1 + last > to->x + to->w)
+				last = to->x + to->w - o->x1;
+			if (first >= last)
+				continue;
+		}
+		d = pixels(o, o->x1 + first, o->y1 + y, 1, (last - first) * 4);
+		if (!d)
+			continue;
+		s = all + ((size_t)y * w + first) * 4;
+		if (o->mode == 3)
+			memcpy(d, s, (size_t)(last - first) * 4);
+		else
+			for (k = 0; k < (last - first) * 4; k++)
+				d[k] = logic(o->mode, s[k], d[k]);
+		/* the first byte is ours in a window, whatever a program has there */
+		if (to)
+			for (k = 0; k < (last - first) * 4; k += 4)
+				d[k] = 0;
+	}
+	to = NULL;
 }
 
 /* between planes one after the other and pixels; the first plane is the highest bit */
@@ -597,19 +813,165 @@ static uint32_t info(uint32_t addr)
 	return want_planes == 32 ? 0x0805 : want_planes == 16 ? 0x0804 | (own_vdi ? 0x4000 : 0) : 0;
 }
 
+/* ---- a screen that is dragged ---- */
+
+static struct
+{
+	bool moving;                    /* it goes with the mouse now */
+	int grab;                       /* where in the screen the mouse has it, -1: not known yet */
+	int by;                         /* so far down */
+	uint32_t base;                  /* what is behind it */
+	int width, height, planes;
+	bool behind;                    /* the mouse is there, ... */
+	int x, y;                       /* ... here in the picture */
+} drag;
+
+static void drop_drag(void)
+{
+	memset(&drag, 0, sizeof(drag));
+}
+
+static uint32_t drag_native(uint32_t stack)
+{
+	switch (STMemory_ReadLong(stack))
+	{
+	case 0:
+		drop_drag();
+		return 0;
+	case 1:
+		if (!show.planes)
+			return 0;
+		drag.base = STMemory_ReadLong(stack + 4);
+		drag.width = (int)STMemory_ReadLong(stack + 8);
+		drag.height = (int)STMemory_ReadLong(stack + 12);
+		drag.planes = (int)STMemory_ReadLong(stack + 16);
+		if (drag.width <= 0 || drag.height <= 0 || (drag.planes != 16 && drag.planes != 32)
+		    || !memory(drag.base, (int64_t)drag.width * drag.height * drag.planes / 8))
+		{
+			drop_drag();
+			return 0;
+		}
+		drag.moving = true;
+		drag.grab = -1;
+		return 1;
+	}
+	return drag.by > 0 && drag.behind;
+}
+
+static void drag_to(int by, bool button)
+{
+	int max = show.height - 20;     /* the menu bar can always be seen */
+
+	drag.by = by < 0 ? 0 : by > max ? max : by;
+	if (!button)
+	{
+		drag.moving = false;
+		if (drag.by < 8)
+			drag.by = 0;
+	}
+}
+
+bool macvdi_pointer(int *x, int *y, int at_y, bool button)
+{
+	drag.x = *x;
+	drag.y = *y;
+	if (drag.moving && show.planes)
+	{
+		if (drag.grab < 0)
+			drag.grab = at_y;
+		drag_to(*y - drag.grab, button);
+		drag.behind = false;
+		return false;
+	}
+	drag.behind = drag.by > 0 && *y < drag.by;
+	if (drag.behind)
+		return false;
+	*y -= drag.by;
+	return true;
+}
+
+bool macvdi_pointer_by(int dy, bool button)
+{
+	drag.behind = false;
+	if (!drag.moving)
+		return true;
+	drag.grab = -2;
+	drag_to(drag.by + dy, button);
+	return false;
+}
+
+/* which window is it for? */
+static void aim(uint32_t what, OP *o)
+{
+	uint32_t base;
+	int64_t at;
+	int width, height;
+
+	to = NULL;
+	if (o->planes != 32)
+		return;
+	switch (what)
+	{
+	case MV_RECT:
+	case MV_POLY:
+		if (layer_there(o->dst))
+			to = layer_at(o->dst, o->x1, o->y1, o->x2, o->y2);
+		break;
+	case MV_LINE:
+		if (layer_there(o->dst))
+			to = layer_at(o->dst, o->x1 < o->x2 ? o->x1 : o->x2, o->y1 < o->y2 ? o->y1 : o->y2,
+			              o->x1 > o->x2 ? o->x1 : o->x2, o->y1 > o->y2 ? o->y1 : o->y2);
+		break;
+	case MV_GET:
+	case MV_PUT:
+		if (layer_there(o->dst))
+			to = layer_at(o->dst, o->x1, o->y1, o->x1, o->y1);
+		break;
+	case MV_ENDS:
+		if (layer_there(o->dst))
+			to = layer_at(o->dst, o->sx, o->y1, o->sx, o->y1);
+		break;
+	case MV_TEXT:
+		if (layer_there(o->dst))
+			to = layer_at(o->dst, o->x1, o->y1, o->x1 + o->x2 * 8 - 1, o->y1 + o->y2 - 1);
+		break;
+	case MV_MONO:
+		if (!layer_screen(o->dst, &base, &width, &height) || abs(o->dwrap) != width * 4)
+			break;
+		at = o->dst - base;
+		to_x = (int)(at % (width * 4)) / 4;
+		to_y = (int)(at / (width * 4));
+		/* text is drawn from the bottom up */
+		to = layer_at(base, to_x, o->dwrap < 0 ? to_y - o->y2 + 1 : to_y,
+		              to_x + o->x2 - 1, o->dwrap < 0 ? to_y : to_y + o->y2 - 1);
+		break;
+	}
+}
+
 static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 {
 	uint32_t arg = STMemory_ReadLong(stack);
 	OP o;
 
 	*ret = 0;
+	if (smp_native(what, arg, STMemory_ReadLong(stack + 4), ret))
+		return true;
+	if (guest_native(what, stack, ret) || net_native(what, arg, ret))
+		return true;
 	if (what == MV_INFO)
 	{
 		*ret = info(arg);
 		return true;
 	}
+	if (what == MV_DRAG)
+	{
+		*ret = drag_native(stack);
+		return true;
+	}
 	if (what == MV_SHOW)
 	{
+		if (arg != show.base)
+			drop_drag();
 		show.base = arg;
 		show.width = (int)STMemory_ReadLong(stack + 4);
 		show.height = (int)STMemory_ReadLong(stack + 8);
@@ -621,8 +983,11 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		mouse.on = false;
 		return true;
 	}
+	if (layer_native(what, stack, ret))
+		return true;
 	if (what < MV_RECT || !get_op(arg, &o))
 		return true;
+	aim(what, &o);
 	switch (what)
 	{
 	case MV_RECT:  rect(&o); break;
@@ -637,6 +1002,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	case MV_TRNFM: trnfm(&o); break;
 	case MV_MOUSE: set_mouse(&o); break;
 	}
+	to = NULL;
 	return true;
 }
 
@@ -656,9 +1022,97 @@ void macvdi_init(int width, int height, int planes)
 	SprintHost_NatFeat = native;
 }
 
+static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse);
+
 bool macvdi_picture(uint32_t **pixels, int *width, int *height)
 {
-	int x, y, n = show.width * show.height, wrap = show.width * show.planes / 8;
+	return picture(pixels, width, height, true);
+}
+
+/* a workspace that is not in front */
+static bool other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
+{
+	static uint32_t *behind;
+	static size_t size;
+	const uint8_t *p;
+	size_t i, n = (size_t)w * h;
+
+	p = memory(base, (int64_t)n * planes / 8);
+	if (!p)
+		return false;
+	if (n > size)
+	{
+		free(behind);
+		behind = malloc(n * 4);
+		size = behind ? n : 0;
+		if (!behind)
+			return false;
+	}
+	for (i = 0; i < n; i++, p += planes / 8)
+		behind[i] = planes == 32 ? 0xff000000u | get32(p) : rgb(get16(p), 16);
+	if (planes == 32)
+		layer_compose(base, behind, w, h);
+	*pixels = behind;
+	return true;
+}
+
+/* what one sees of that screen, for a program */
+static bool whole(uint32_t base, uint32_t **pixels, int *width, int *height)
+{
+	if (base == show.base)
+		return picture(pixels, width, height, false);
+	return layer_screen(base, &base, width, height) && other(base, *width, *height, 32, pixels);
+}
+
+static inline uint32_t between(uint32_t a, uint32_t b, int f)
+{
+	uint32_t rb = ((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f) >> 8 & 0xff00ff;
+
+	return rb | (((a & 0x00ff00) * (256 - f) + (b & 0x00ff00) * f) >> 8 & 0x00ff00);
+}
+
+/* the picture goes down, and the workspace behind it can be seen: as wide as the picture */
+static void dragged(uint32_t *d)
+{
+	uint32_t *b, *p, *q;
+	int x, y, sy, step;
+
+	memmove(d + (size_t)drag.by * show.width, d, (size_t)(show.height - drag.by) * show.width * 4);
+	if (!other(drag.base, drag.width, drag.height, drag.planes, &b))
+	{
+		memset(d, 0, (size_t)drag.by * show.width * 4);
+		return;
+	}
+	step = (drag.width << 8) / show.width;
+	for (y = 0; y < drag.by; y++, d += show.width)
+	{
+		int fy = y * step & 255;
+
+		sy = y * step >> 8;
+		if (sy >= drag.height)
+		{
+			memset(d, 0, (size_t)show.width * 4);
+			continue;
+		}
+		p = b + (size_t)sy * drag.width;
+		q = sy + 1 < drag.height ? p + drag.width : p;
+		if (step == 256)
+		{
+			memcpy(d, p, (size_t)show.width * 4);
+			continue;
+		}
+		for (x = 0; x < show.width; x++)
+		{
+			int sx = x * step >> 8, fx = x * step & 255, r = sx + 1 < drag.width;
+
+			d[x] = 0xff000000u | between(between(p[sx], p[sx + r], fx), between(q[sx], q[sx + r], fx), fy);
+		}
+	}
+}
+
+static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
+{
+	int x, y, mx, my, n = show.width * show.height, wrap = show.width * show.planes / 8;
 	const uint8_t *s;
 	uint32_t *d;
 
@@ -686,6 +1140,22 @@ bool macvdi_picture(uint32_t **pixels, int *width, int *height)
 		for (x = 0; x < n; x++, s += 2)
 			d[x] = rgb(get16(s), 16);
 	}
+	if (show.planes == 32)
+		layer_compose(show.base, out, show.width, show.height);
+	*pixels = out;
+	*width = show.width;
+	*height = show.height;
+	if (!with_mouse)
+		return true;
+	if (drag.by > 0)
+		dragged(d);
+	mx = mouse.x;
+	my = mouse.y + drag.by;
+	if (drag.behind || (drag.moving && drag.grab >= 0))
+	{
+		mx = drag.x;            /* the machine's stays where it was */
+		my = drag.y;
+	}
 	/* the VDI hides the mouse for a moment while it draws: nobody has to see that */
 	mouse.off = mouse.on ? 0 : mouse.off + 1;
 	if (mouse.off < 3 && mouse.screen == show.base)
@@ -694,7 +1164,7 @@ bool macvdi_picture(uint32_t **pixels, int *width, int *height)
 		{
 			for (x = 0; x < 16; x++)
 			{
-				int px = mouse.x + x, py = mouse.y + y, bit = 0x8000 >> x;
+				int px = mx + x, py = my + y, bit = 0x8000 >> x;
 
 				if (px < 0 || py < 0 || px >= show.width || py >= show.height)
 					continue;

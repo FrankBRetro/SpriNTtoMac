@@ -21,6 +21,8 @@
 #include <time.h>
 #include "../host/host.h"
 #include "../host/atari.h"
+#include "../host/smp.h"
+#include "../host/guest.h"
 
 static int loudest;
 
@@ -78,6 +80,8 @@ int main(int argc, char **argv)
 	clock_t t = clock();
 	long frames = 0;
 
+	smp_main(argc, (const char *const *)argv);
+	guest_main(argc, (const char *const *)argv);
 	for (i = 1; i < argc && strcmp(argv[i], "--") && n < 63; i++)
 		set[n++] = argv[i];
 	set[n] = NULL;
@@ -116,7 +120,8 @@ int main(int argc, char **argv)
 		case 'p': k = (int)strtol(a + 1, NULL, 16); printf("%06x: %08x\n", k, atari_long(k)); break;
 		case 't':
 		{
-			struct timespec ts = { atoi(a + 1), 0 };
+			double n = atof(a + 1);
+			struct timespec ts = { (time_t)n, (long)((n - (time_t)n) * 1e9) };
 			double f, b;
 
 			host_start();

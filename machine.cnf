@@ -7,6 +7,9 @@ hatari_cpu_clock=32
 speed=0
 # compile the programs for the Mac's processor (0: no, only to compare)
 jit=1
+# how many processors, at most as many as the Mac has. SpriNT gives the others programs
+# that compute; without work they sleep (the menu Machine > Processors has the last word)
+cpus=8
 hatari_cpu_compatible=disabled
 hatari_cpu_cycle_exact=disabled
 hatari_cpu_data_cache=disabled
@@ -16,8 +19,10 @@ hatari_mmu=disabled
 hatari_dsp_type=none
 hatari_blitter=enabled
 hatari_memory_size=14336
-# fast RAM in MB, 0 to 992 (the menu Machine > Fast RAM has the last word)
-fastram=256
+# fast RAM in MB, 0 to 1024 (the menu Machine > Fast RAM has the last word)
+fastram=1024
+# the Mac's network for programs in the machine: 0 is none
+network=1
 # the screen: width x height x 16 or 32 bits, or "falcon" to start with the Falcon's
 # own (the menu Machine > Screen has the last word)
 screen=1024x768x32

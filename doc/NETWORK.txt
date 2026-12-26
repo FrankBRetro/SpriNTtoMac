@@ -1,0 +1,18 @@
+THE NETWORK
+
+Programs in SpriNTtoMac have the Mac's network. There is nothing to set: no address, no
+driver, no name server. (network=0 in machine.cnf turns it off.)
+
+What a program sees are the sockets of FreeMiNT, GEMDOS 0x160 to 0x16e, and U:\DEV\SOCKET
+of the first MiNT-Net. So whatever was made with MiNTLib and uses socket(), select() and
+gethostbyname() runs as it is. IPv4 only; no Unix sockets, no socketpair().
+
+In the kernel: src/net.c of SpriNT has the handles, the waiting and Fselect, and asks a
+provider for the rest, which never waits. Here that is host/net.c, native feature 96:
+behind each socket is one of the Mac's. Names: MiNTLib asks 127.0.0.1, port 53, if there
+is no resolv.conf. host/net.c is that name server and asks the Mac.
+
+On an ST the same calls answer "not implemented" for now. There a TCP/IP stack has to run
+as a process and be the provider, with a driver for the hardware behind it.
+
+tests/nettest.c in SpriNT checks all of it (NETTEST.TOS).

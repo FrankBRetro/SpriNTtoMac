@@ -12,6 +12,8 @@
 #include "conv_st.h"
 #include "stMemory.h"
 #include "m68000.h"
+#include "floppy.h"
+#include "inffile.h"
 #include "atari.h"
 
 void atari_key(int stcode, bool down)
@@ -20,6 +22,27 @@ void atari_key(int stcode, bool down)
 		return;
 	Keyboard.KeyStates[stcode] = down;
 	IKBD_PressSTKey((uint8_t)stcode, down);
+}
+
+uint32_t atari_linea(void)
+{
+	uint32_t a;
+	int w, h, planes, wrap;
+
+	/* they start with the planes and the bytes in a line; the size is before that */
+	for (a = 0x0800; a < 0x10000; a += 2)
+	{
+		planes = STMemory_ReadWord(a);
+		if (planes != 1 && planes != 2 && planes != 4 && planes != 8 && planes != 16)
+			continue;
+		wrap = STMemory_ReadWord(a + 2);
+		w = STMemory_ReadWord(a - 0x0c);
+		h = STMemory_ReadWord(a - 0x04);
+		if (w >= 320 && w <= 4096 && h >= 200 && h <= 4096 && wrap == w * planes / 8
+		    && STMemory_ReadWord(a - 0x02) == wrap)
+			return a;
+	}
+	return 0;
 }
 
 bool atari_mouse(uint32_t linea, int *x, int *y)
@@ -34,6 +57,21 @@ void atari_zoom(int *zx, int *zy)
 {
 	*zx = nScreenZoomX > 0 ? nScreenZoomX : 1;
 	*zy = nScreenZoomY > 0 ? nScreenZoomY : 1;
+}
+
+void atari_autostart(const char *program)
+{
+	INF_SetAutoStart(program, 0);
+}
+
+void atari_disk(int drive, const char *path)
+{
+	Floppy_EjectDiskFromDrive(drive);
+	Floppy_SetDiskFileNameNone(drive);
+	/* not the second disk of a game, too: the program says what it wants */
+	ConfigureParams.DiskImage.bAutoInsertDiskB = false;
+	if (*path && Floppy_SetDiskFileName(drive, path, NULL))
+		Floppy_InsertDiskIntoDrive(drive);
 }
 
 uint32_t atari_long(uint32_t addr)

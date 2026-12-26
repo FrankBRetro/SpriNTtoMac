@@ -1,0 +1,41 @@
+AN ATARI IN A WINDOW
+
+APPS\ATARI\ATARI.PRG shows an ST, STE, TT or Falcon in a window of SpriNTtoMac, for
+programs that use the hardware themselves: games, demos, programs that write to the
+screen. It has nothing to do with the machine that SpriNT runs on: it has its own
+processor, video chips, sound chip and memory, and a program that crashes there takes
+nothing with it.
+
+From the desktop, with a double click:
+
+  a floppy disk image   .ST, .MSA, .STX or .DIM starts an STE with 4 MB and nothing but the
+                        disk: no drive C:, no SpriNT. The second disk of a game is put into
+                        drive B if its name tells: "(Disk 1 of 2)" and "(Disk 2 of 2)",
+                        GAME_A and GAME_B, GAME1 and GAME2.
+  a program             if Options > Install application says "Runs in: Hatari". Its folder is
+                        the drive C: of an STE of its own, where it starts by itself. It
+                        can reach nothing outside of that folder.
+
+The arrow keys and Alternate are the joystick then. The desktop finds ATARI.PRG because it
+is installed for *.ST documents.
+
+In its menu:
+
+  File > Start a disk or program...
+  Machine > Start with drive C:    the folder in the settings; at first the ST's own
+                                   drive with SpriNT on it (sprint/drives/st on the Mac)
+  Machine > Settings...            which Atari, memory, monitor, speed, TOS. With OK what
+                                   was running starts again on that machine.
+
+A folder or file in the settings is C:\..., or, with a slash, the Mac's own: /Users/...,
+~/..., or ../... from the folder that is our C:.  Without a TOS image it is our EmuTOS.
+Some old games only run with the TOS of their time.
+
+When the window is in front it has the whole keyboard, except what is typed with
+Control and Alternate held. Command-M captures the mouse for games that move it for ever.
+"Joystick on the arrow keys" makes them the joystick in port 1, and Alternate the button.
+
+How it works: host/guest.c starts SpriNTtoMac a second time, as a process of the Mac with
+the engine alone. Picture, sound and input go through memory that both have. ATARI.PRG is
+a SpIDE project (apps/atari) and calls the native feature SPRINTTOMAC, 80 to 86. Build it with
+   make project PRJ=.../apps/atari/ATARI.PRJ      in the spasm folder, or in SpIDE.

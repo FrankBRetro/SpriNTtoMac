@@ -53,21 +53,11 @@ void *jit_code_memory(size_t size)
 	return mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
 }
 
-extern "C" uae_u8 *jit_memory(void)
+extern "C" uae_u8 *jit_memory(uae_u8 *base)
 {
-	const size_t size = ((size_t)1 << 32) + 0x100000;
-	int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-	void *p;
-
 	if (jit_natmem)
 		return jit_natmem;
-#if defined(MAP_NORESERVE)
-	flags |= MAP_NORESERVE;
-#endif
-	p = mmap(nullptr, size, PROT_READ | PROT_WRITE, flags, -1, 0);
-	if (p == MAP_FAILED)
-		return NULL;
-	jit_natmem = (uae_u8 *)p;
+	jit_natmem = base;
 	jit_readable = (uae_u8 *)calloc(65536, 1);
 	jit_writable = (uae_u8 *)calloc(65536, 1);
 	return jit_natmem;

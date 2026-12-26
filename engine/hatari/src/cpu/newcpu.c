@@ -1924,7 +1924,10 @@ void set_cpu_caches (bool flush)
 
 #ifdef SPRINT_JIT
 	if (regs.cacr & 0x0c)		/* cleared, all of it or an entry */
+	{
 		jit_flush();
+		SprintHost_CodeChanged();
+	}
 #endif
 #ifdef JIT
 	if (currprefs.cachesize) {
@@ -3833,9 +3836,23 @@ kludge_me_do:
 }
 
 // address = format $2 stack frame address field
+#if SPRINT_HOST
+static bool sprint_worker;		/* this process is one of the other processors */
+static int sprint_exception;
+#endif
+
 static void ExceptionX (int nr, uaecptr address, uaecptr oldpc)
 {
 	uaecptr pc = m68k_getpc();
+#if SPRINT_HOST
+	if (sprint_worker)		/* not here: the first processor sees to it */
+	{
+		if (oldpc != 0xffffffff)
+			regs.instruction_pc = oldpc;
+		sprint_exception = nr;
+		THROW(nr ? nr : 1);
+	}
+#endif
 	regs.exception = nr;
 	regs.loop_mode = 0;
 
@@ -4044,6 +4061,9 @@ static void m68k_reset_sr(void)
 
 static void m68k_reset2(bool hardreset)
 {
+#if SPRINT_HOST
+	SprintHost_OthersStop();
+#endif
 	uae_u32 v;
 
 //fprintf ( stderr,"m68k_reset2 hard=%d in pc=%x\n" , hardreset , regs.pc );
@@ -7583,6 +7603,7 @@ static void m68k_run_2_000(void)
  * Otherwise so many instructions in the time of one.
  */
 int SprintHost_Speed = 1;
+bool (*SprintHost_OthersBusy)(void);	/* host/smp.c; NULL: there are none */
 int SprintHost_Jit = 1;		/* compile the program, on a 64-bit ARM */
 static uint64_t host_time;		/* in ns */
 static int host_left;			/* so many instructions until the next look at it */
@@ -7612,7 +7633,26 @@ static inline bool SprintHost_Cycles(void)
 	static bool was_stopped;
 	int n;
 
-	if (regs.stopped)
+	if (SprintHost_OthersBusy && (regs.stopped || host_left <= 1) && SprintHost_Poll(
+		regs.stopped && (int64_t)(Host_Clock() - host_time) < 50000))
+	{
+		/* another processor has given a program back */
+		MFP_InputOnChannel(pMFP_Main, MFP_INT_GPIP6, 0);
+	}
+	if (regs.stopped && SprintHost_OthersBusy && SprintHost_OthersBusy())
+	{
+		/* they need their time: go on with the real one, not to the next interrupt */
+		int64_t late = Host_Clock() - host_time;
+
+		was_stopped = false;
+		if (late > 100000000)
+			host_time += late - 100000000;
+		if (late > 12000)
+			late = 12000;
+		n = late > 0 ? (int)(late * 33 / 1000) & ~3 : 0;
+		host_time += n * 1000 / 33;
+	}
+	else if (regs.stopped)
 	{
 		/*
 		 * It waits for an interrupt: no need to wait with it.  The picture is
@@ -7807,6 +7847,133 @@ static void m68k_run_sprint_jit(void)
 		}
 		ENDTRY
 	}
+}
+#endif
+
+#if SPRINT_HOST
+/* ---- another processor: only programs in user mode ---- */
+
+/* once, in a process of its own, after the machine was set up there */
+void SprintHost_WorkerInit(void)
+{
+	static const int not_here[] = { GEMDOS_OPCODE, PEXEC_OPCODE, SYSINIT_OPCODE, VDI_OPCODE, 0x7300, 0x7301 };
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(not_here); i++)	/* Hatari's own */
+		cpufunctbl[not_here[i]] = op_illg_1;
+	SprintHost_WorkerBanks();
+	regs.spcflags = 0;
+	regs.stopped = 0;
+	sprint_worker = true;
+#ifdef SPRINT_JIT
+	jit_flush();
+#endif
+}
+
+void SprintHost_NewCode(void)
+{
+#ifdef SPRINT_JIT
+	jit_flush();
+#endif
+}
+
+void SprintHost_GetFpu(struct sprint_user *u)
+{
+	int i;
+
+	for (i = 0; i < 8; i++)
+		memcpy(u->fp[i], &regs.fp[i], sizeof(regs.fp[i]));
+	u->fpcr = regs.fpcr;
+	u->fpsr = fpp_get_fpsr();
+	u->fpiar = regs.fpiar;
+	u->fpu_state = regs.fpu_state;
+}
+
+void SprintHost_PutFpu(const struct sprint_user *u)
+{
+	typedef char fits[sizeof(regs.fp[0]) <= sizeof(u->fp[0]) ? 1 : -1];
+	int i;
+
+	(void)sizeof(fits);
+	for (i = 0; i < 8; i++)
+		memcpy(&regs.fp[i], u->fp[i], sizeof(regs.fp[i]));
+	fpp_set_fpcr(u->fpcr);
+	fpp_set_fpsr(u->fpsr);
+	regs.fpiar = u->fpiar;
+	regs.fpu_state = u->fpu_state;
+}
+
+/* the program's stack pointer, while the supervisor runs */
+uint32_t SprintHost_Usp(void)
+{
+	return regs.usp;
+}
+
+void SprintHost_SetUsp(uint32_t usp)
+{
+	regs.usp = usp;
+}
+
+/*
+ * Run a program until it does something that is not for us, or until *stop. A
+ * system call and the like has not happened yet then: the first processor does
+ * it again. An error of the program has.
+ */
+void SprintHost_RunUser(struct sprint_user *u, volatile int *stop)
+{
+	int i;
+
+	regs.sr = u->sr & 0x1f;
+	MakeFromSR();
+	for (i = 0; i < 16; i++)
+		regs.regs[i] = u->reg[i];
+	SprintHost_PutFpu(u);
+	m68k_setpc(u->pc);
+	fill_prefetch();
+	regs.spcflags = 0;
+	regs.stopped = 0;
+	sprint_exception = 0;
+	TRY(prb)
+	{
+#ifdef SPRINT_JIT
+		if (jit_on)
+		{
+			while (!*stop)
+			{
+				if (jit_countdown < 0)
+					jit_countdown = 5000;
+				jit_run();
+				regs.spcflags = 0;
+			}
+		}
+		else
+#endif
+		while (!*stop)
+		{
+			for (i = 0; i < 500; i++)
+			{
+				regs.instruction_pc = m68k_getpc();
+				regs.opcode = x_get_iword(0);
+				(*cpufunctbl[regs.opcode])(regs.opcode);
+			}
+		}
+	}
+	CATCH(prb)
+	{
+		if (!sprint_exception)
+			sprint_exception = 2;
+		regs.spcflags = 0;
+	}
+	ENDTRY
+	i = sprint_exception;
+	/* TRAPV, CHK and a division by 0 are over; what else there is starts again */
+	u->pc = (i == 0 || i == 5 || i == 6 || i == 7) ? m68k_getpc() : regs.instruction_pc;
+	u->exception = i;
+	for (i = 0; i < 16; i++)
+		u->reg[i] = regs.regs[i];
+	MakeSR();
+	u->sr = regs.sr & 0x1f;
+	SprintHost_GetFpu(u);
 }
 #endif
 

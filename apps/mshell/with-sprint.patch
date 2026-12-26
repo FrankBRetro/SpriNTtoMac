@@ -1,0 +1,209 @@
+diff --git a/src/term/mshell.c b/src/term/mshell.c
+index e18a0dc..b48a5ac 100644
+--- a/src/term/mshell.c
++++ b/src/term/mshell.c
+@@ -245,6 +245,9 @@ typedef struct win {
+ 	int last_slpos, last_slsize;
+ 	int meagre;                    /* draws with a profile's own colours (profile + 1), or 0 */
+ 	short lay_fm, lay_gid, lay_gpt;   /* the font it was laid out for (a tab's) */
++#ifdef WITH_SPRINT
++	short glass[4];                /* what the AES was told last (WF_GLASS) */
++#endif
+ } win;
+ 
+ static session sess[MAXSESS];
+@@ -425,6 +428,9 @@ typedef struct {
+ 	int inverse;
+ 	int cols;                      /* own colours (MeagRE look, VMS green) for new tabs */
+ 	unsigned short pal[4];         /* those colours, 12-bit $RGB: background, text, -, cursor */
++#ifdef WITH_SPRINT
++	short glass, blur;             /* SpriNTtoMac: how opaque the background is (100: all), blurred */
++#endif
+ 	char set[S_COUNT][SLEN + 1];   /* the environment */
+ } profile;
+ static profile prof[NPROF];
+@@ -1754,12 +1760,93 @@ static void meagre_palette(int on)
+ 	pal_applied = on;
+ }
+ 
++#ifdef WITH_SPRINT
++/* --- View > See-through...: SpriNTtoMac's windows are layers, and its
++ * AES lets one see through a colour of the work area: the background's.
++ * wind_set(handle, WF_GLASS, opaque 0-100, 1: blurred, 0x00RR, 0xGGBB) --- */
++#define WF_GLASS 0x5753
++#define I_GLASS  (MENU_COUNT)      /* added to the View menu: see glass_menu */
++#ifndef CHECKED
++#define CHECKED  0x0004
++#endif
++static int can_glass = -1;
++
++static void update_glass(void)
++{
++	int i, k;
++	for (i = 0; i < MAXWIN; i++)
++	{
++		win *w = &wins[i];
++		session *s = cur_sess(w);
++		short want[4], rgb[3];
++		int c[3];
++		if (!w->used || !s) continue;
++		if (can_glass < 0)
++		{
++			/* another AES does not know the call */
++			want[0] = want[1] = want[2] = want[3] = -1;
++			can_glass = wind_get(w->wh, WF_GLASS, &want[0], &want[1], &want[2], &want[3]) != 0
++			            && want[0] >= 0 && want[0] <= 100;
++			menu_ienable(menu, I_GLASS, can_glass);
++		}
++		if (!can_glass) return;
++		k = win_pk(w);
++		if (w->meagre)                          /* the tab's own colours */
++		{
++			unsigned short p = s->pal[s->inverse ? 1 : 0];
++			c[0] = ((p >> 8) & 15) * 17;
++			c[1] = ((p >> 4) & 15) * 17;
++			c[2] = (p & 15) * 17;
++		}
++		else
++		{
++			vq_color(vdih, s->inverse ? 1 : 0, 0, rgb);
++			for (k = 0; k < 3; k++) c[k] = (int)((rgb[k] * 255L + 500) / 1000);
++			k = win_pk(w);
++		}
++		want[0] = prof[k].glass;
++		want[1] = prof[k].blur != 0;
++		want[2] = (short)c[0];
++		want[3] = (short)(c[1] << 8 | c[2]);
++		if (want[0] >= 100 && (!w->glass[0] || w->glass[0] >= 100)) continue;   /* it never was */
++		if (!memcmp(want, w->glass, sizeof want)) continue;
++		memcpy(w->glass, want, sizeof want);
++		wind_set(w->wh, WF_GLASS, want[0], want[1], want[2], want[3]);
++	}
++}
++
++/* one more line in the View menu; the resource files stay as they are */
++static void glass_menu(void)
++{
++	static OBJECT more[MENU_COUNT + 1];
++	short cw, ch, d;
++	memcpy(more, menu, MENU_COUNT * sizeof(OBJECT));
++	more[MENU_COUNT - 1].ob_flags &= ~LASTOB;
++	more[I_GLASS] = more[I_MEAGREEDIT];
++	more[I_GLASS].ob_type = G_STRING;
++	more[I_GLASS].ob_flags = LASTOB;
++	more[I_GLASS].ob_state = DISABLED;           /* until we know that it can be */
++	more[I_GLASS].ob_spec.free_string = "  See-through...";
++	more[I_GLASS].ob_next = D_VIEW;
++	more[more[D_VIEW].ob_tail].ob_next = I_GLASS;
++	more[D_VIEW].ob_tail = I_GLASS;
++	graf_handle(&cw, &ch, &d, &d);
++	more[I_GLASS].ob_y = more[D_VIEW].ob_height;
++	more[I_GLASS].ob_height = ch;
++	more[D_VIEW].ob_height += ch;
++	menu = more;
++}
++#endif
++
+ /* follow the active window: called on window messages and regularly.
+  * With 16 or more colours the MeagRE colours go into four spare pens
+  * (12-15); with four (ST medium resolution) into the whole palette. */
+ static void update_palette(void)
+ {
+ 	win *top = top_win(), *want = top && top->meagre ? top : 0, *old = pal_win;
++#ifdef WITH_SPRINT
++	update_glass();
++#endif
+ 	if (n_colours < 4) want = 0;
+ 	update_menu_checks();
+ 	if (direct_colour) return;             /* nothing to switch: see use_colours */
+@@ -3478,6 +3565,9 @@ static void settings_from_env(void)
+ 		p->font_mode = -1;                       /* decided at start-up */
+ 		p->gdos_id = 1;
+ 		p->gdos_pt = 10;
++#ifdef WITH_SPRINT
++		p->glass = 100;
++#endif
+ 		memcpy(p->pal, k == P_VSH ? vms_pal12 : k == P_CPM ? cpm_pal12 : k == P_DOS ? dos_pal12 : pal_wb13, sizeof p->pal);
+ 		p->cols = k == P_ASH || k == P_VSH || k == P_CPM || k == P_DOS;
+ 	}
+@@ -3511,6 +3601,10 @@ static int prof_key(int k, const char *key, const char *val)
+ 		}
+ 		return 1;
+ 	}
++#ifdef WITH_SPRINT
++	if (!strcmp(key, "GLASS")) { int v = atoi(val); p->glass = (short)(v < 10 ? 10 : v > 100 ? 100 : v); return 1; }
++	if (!strcmp(key, "BLUR")) { p->blur = atoi(val) != 0; return 1; }
++#endif
+ 	/* the colour themes of older versions: accepted and left alone */
+ 	if (!strcmp(key, "THEME") || !strcmp(key, "THEMECOLOURS")) return 1;
+ 	return 0;
+@@ -3592,6 +3686,9 @@ static int save_inf(void)
+ 		fprintf(f, "%s%s=%d\n", t, k ? "COLOURS" : "MEAGRECOLOURS", p->cols);
+ 		fprintf(f, "%s%s=%03X,%03X,%03X,%03X\n", t, k ? "PALETTE" : "MEAGREPALETTE",
+ 		        p->pal[0], p->pal[1], p->pal[2], p->pal[3]);
++#ifdef WITH_SPRINT
++		fprintf(f, "%sGLASS=%d\n%sBLUR=%d\n", t, p->glass, t, p->blur);
++#endif
+ 	}
+ 	fclose(f);
+ 	return 0;
+@@ -4231,6 +4328,39 @@ static int run_popup(OBJECT *pt, int n, short mx, short my, int first)
+ 	return choice;
+ }
+ 
++#ifdef WITH_SPRINT
++/* how much one sees of what is behind the windows of this kind of shell */
++static void glass_popup(void)
++{
++	static const short part[] = { 100, 90, 80, 70, 60, 50, 35, 20 };
++	enum { N = sizeof part / sizeof part[0] };
++	static OBJECT pt[N + 3];
++	static char txt[N + 3][24];
++	profile *p = &prof[win_pk(top_win())];
++	short mx, my, mb, ks;
++	int i, n = N + 2, now = 1;
++	memset(pt, 0, sizeof pt);
++	for (i = 1; i <= N; i++)
++	{
++		if (i == 1) strcpy(txt[i], "  Solid ");
++		else sprintf(txt[i], "  %d%% solid ", part[i - 1]);
++		if (p->glass <= part[i - 1]) now = i;
++	}
++	pt[now].ob_state = CHECKED;
++	strcpy(txt[N + 1], "----------------");
++	pt[N + 1].ob_state = DISABLED;
++	strcpy(txt[N + 2], "  Blurred ");
++	if (p->blur) pt[N + 2].ob_state = CHECKED;
++	for (i = 1; i <= n; i++) { pt[i].ob_type = G_STRING; pt[i].ob_spec.free_string = txt[i]; }
++	graf_mkstate(&mx, &my, &mb, &ks);
++	i = run_popup(pt, n, mx, my, now);
++	if (!i) return;
++	if (i <= N) p->glass = part[i - 1];
++	else p->blur = !p->blur;
++	update_glass();
++}
++#endif
++
+ /* Right-click on a tab: the job manager for an MSH tab - its jobs (the
+  * shell reports them at its prompt, OSC 777;jobs), and for the one
+  * picked: bring it to the foreground, continue it in the background, or
+@@ -4459,6 +4589,9 @@ static void do_menu(short title, short item)
+ 	case I_INVERSE:  set_inverse(s ? !s->inverse : 0); break;
+ 	case I_MEAGRECOL: { win *t = top_win(); set_meagre_cols(t ? !t->meagre : !prof[win_pk(t)].cols); break; }
+ 	case I_MEAGREEDIT: colour_dialog(); look_gen++; break;
++#ifdef WITH_SPRINT
++	case I_GLASS:    glass_popup(); break;
++#endif
+ 	case I_NEXTTAB:  next_tab(w, 1); break;
+ 	case I_PREVTAB:  next_tab(w, -1); break;
+ 	}
+@@ -4744,6 +4877,9 @@ int main(int argc, char **argv)
+ 	mlog("screen: %ld planes, lookup table %ld, %ld pens, direct colour %ld\n",
+ 	     scr_planes, scr_lut, n_colours, direct_colour);
+ 	if (load_rsc() < 0) { v_clsvwk(vdih); appl_exit(); return 1; }
++#ifdef WITH_SPRINT
++	glass_menu();
++#endif
+ 	/* (narrower than 640 pixels: the 40-column dialogs, see load_rsc;
+ 	 * narrower than those, no use) */
+ 	if (desk_x + desk_w < 320) {

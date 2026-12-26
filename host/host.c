@@ -21,12 +21,16 @@
 #include "host.h"
 #include "atari.h"
 #include "macvdi.h"
+#include "smp.h"
+#include "guest.h"
+#include "net.h"
+#include "layer.h"
 
 #define MAXSET   64
 #define MAXEV    512            /* a power of two */
 #define SNDLEN   16384          /* stereo samples, a power of two */
 
-enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET };
+enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK };
 typedef struct { int type, a, b; double x, y; } EVENT;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -37,6 +41,7 @@ static char *setting[MAXSET];
 static int settings;
 static char *drivepath;
 static uint32_t linea;
+static bool find_linea;
 static int verbose;
 
 static uint32_t *picture;
@@ -61,6 +66,9 @@ static double at_x, at_y;
 static int est_x, est_y, quiet;
 static int rel_x, rel_y;
 static bool button[2];
+static bool joykeys;            /* the arrow keys are the joystick */
+static unsigned joystick;       /* left, right, up, down, fire */
+static char disk[2][4096];
 static int give_x, give_y;      /* what the engine gets this time */
 
 static double now(void)
@@ -82,6 +90,11 @@ static const char *get_setting(const char *name)
 			return setting[i] + n + 1;
 	}
 	return NULL;
+}
+
+const char *host_setting(const char *name)
+{
+	return get_setting(name);
 }
 
 /* ---- what the engine calls ------------------------------------------- */
@@ -244,6 +257,8 @@ static void mouse_step(void)
 		ty = (int)(at_y * h);
 		tx = tx < 0 ? 0 : tx >= w ? w - 1 : tx;
 		ty = ty < 0 ? 0 : ty >= h ? h - 1 : ty;
+		if (own_picture && !macvdi_pointer(&tx, &ty, y, button[0]))
+			tx = est_x, ty = est_y;
 		/* our own idea of where it is goes ahead of the Atari's, which
 		 * is a few pictures late; when it has settled, the Atari's counts */
 		if (tx == est_x && ty == est_y)
@@ -264,6 +279,10 @@ static void mouse_step(void)
 		est_x += give_x;
 		est_y += give_y;
 	}
+	else if (own_picture && !macvdi_pointer_by(give_y, button[0]))
+	{
+		give_x = give_y = 0;
+	}
 	atari_zoom(&zx, &zy);
 	give_x *= zx;
 	give_y *= zy;
@@ -272,6 +291,18 @@ static void mouse_step(void)
 static int16_t RETRO_CALLCONV cb_input(unsigned port, unsigned device, unsigned index, unsigned id)
 {
 	(void)index;
+	if (port == 0 && device == RETRO_DEVICE_JOYPAD)
+	{
+		switch (id)
+		{
+		case RETRO_DEVICE_ID_JOYPAD_LEFT:  return joystick & 1;
+		case RETRO_DEVICE_ID_JOYPAD_RIGHT: return joystick >> 1 & 1;
+		case RETRO_DEVICE_ID_JOYPAD_UP:    return joystick >> 2 & 1;
+		case RETRO_DEVICE_ID_JOYPAD_DOWN:  return joystick >> 3 & 1;
+		case RETRO_DEVICE_ID_JOYPAD_B:     return joystick >> 4 & 1;
+		}
+		return 0;
+	}
 	if (port != 0 || device != RETRO_DEVICE_MOUSE)
 		return 0;
 	switch (id)
@@ -309,6 +340,25 @@ static void put(int type, int a, int b, double x, double y)
 	pthread_mutex_unlock(&lock);
 }
 
+/* is it one of the joystick's keys? */
+static bool joystick_key(int code, bool down)
+{
+	static const unsigned char key[5] = { 0x4b, 0x4d, 0x48, 0x50, 0x38 };
+	int i;
+
+	for (i = 0; i < 5; i++)
+	{
+		if (key[i] != code)
+			continue;
+		if (joykeys && down)
+			joystick |= 1u << i;
+		else
+			joystick &= ~(1u << i);
+		return joykeys && down;
+	}
+	return false;
+}
+
 static void take_events(void)
 {
 	static int wait;
@@ -343,12 +393,14 @@ static void take_events(void)
 		switch (e.type)
 		{
 		case EV_KEY:
-			atari_key(e.a, e.b);
+			if (!joystick_key(e.a, e.b))
+				atari_key(e.a, e.b);
 			break;
 		case EV_KEYS_UP:
 			for (i = 1; i < 128; i++)
 				atari_key(i, false);
 			button[0] = button[1] = false;
+			joystick = 0;
 			break;
 		case EV_BUTTON:
 			wait = 0;
@@ -367,7 +419,18 @@ static void take_events(void)
 			rel_y += e.b;
 			break;
 		case EV_RESET:
+			smp_stop();
+			guest_stop();
+			net_stop();
+			layer_reset();
 			retro_reset();
+			break;
+		case EV_DISK:
+			atari_disk(e.a, disk[e.a]);
+			break;
+		case EV_JOYSTICK:
+			joykeys = e.a;
+			joystick = 0;
 			break;
 		}
 	}
@@ -387,6 +450,7 @@ bool host_init(const char *const *list)
 	verbose = get_setting("verbose") != NULL;
 	s = get_setting("linea");
 	linea = s ? (uint32_t)strtoul(s, NULL, 0) : 0;
+	find_linea = !linea;
 
 	{
 		int w = 1024, h = 768, planes = 32;
@@ -405,9 +469,13 @@ bool host_init(const char *const *list)
 		atari_jit(s ? atoi(s) : 1);
 		/* fast RAM: what the user wants, and the memory for screens */
 		s = get_setting("fastram");
-		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 256) + 32);
+		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 1024) + 32);
 		setting[settings++] = strdup(ram);
 	}
+	s = get_setting("network");
+	net_init(!s || atoi(s));
+	s = get_setting("cpus");
+	smp_init(setting, settings, s ? atoi(s) : 1);
 	retro_set_environment(cb_environment);
 	retro_set_video_refresh(cb_video);
 	retro_set_audio_sample(cb_sample);
@@ -416,6 +484,9 @@ bool host_init(const char *const *list)
 	retro_set_input_state(cb_input);
 	retro_init();
 
+	s = get_setting("program");
+	if (s && *s)
+		atari_autostart(s);
 	s = get_setting("drive");
 	if (s)
 	{
@@ -435,6 +506,14 @@ bool host_init(const char *const *list)
 	{
 		return false;
 	}
+	s = get_setting("disk");
+	if (s)
+		atari_disk(0, s);
+	s = get_setting("diskb");
+	if (s)
+		atari_disk(1, s);
+	s = get_setting("joykeys");
+	joykeys = s && atoi(s);
 	retro_get_system_av_info(&info);
 	cb_environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info);
 	return true;
@@ -442,14 +521,20 @@ bool host_init(const char *const *list)
 
 void host_frame(void)
 {
+	static int look;
+
+	if (find_linea && ++look % 25 == 0)     /* another TOS, or not up yet */
+		linea = atari_linea();
 	take_events();
 	retro_run();
+	guest_picture();
 }
 
 void host_exit(void)
 {
 	int i;
 
+	guest_stop();
 	retro_unload_game();
 	retro_deinit();
 	for (i = 0; i < settings; i++)
@@ -537,6 +622,8 @@ void host_stop(void)
 void host_pause(bool p)
 {
 	paused = p;
+	smp_hold(p);
+	guest_hold(p);
 }
 
 void host_reset(void)
@@ -582,11 +669,45 @@ double host_rate(void)
 	return r;
 }
 
-void host_key(int stcode, bool down)      { put(EV_KEY, stcode, down, 0, 0); }
-void host_keys_up(void)                   { put(EV_KEYS_UP, 0, 0, 0, 0); }
-void host_button(int which, bool down)    { put(EV_BUTTON, which, down, 0, 0); }
-void host_mouse_at(double x, double y)    { put(EV_AT, 0, 0, x, y); }
-void host_mouse_move(int dx, int dy)      { put(EV_MOVE, dx, dy, 0, 0); }
+/* what a guest in front does not take is the machine's */
+void host_key(int stcode, bool down)
+{
+	if (!guest_key(stcode, down))
+		put(EV_KEY, stcode, down, 0, 0);
+}
+
+void host_keys_up(void)
+{
+	guest_keys_up();
+	put(EV_KEYS_UP, 0, 0, 0, 0);
+}
+
+void host_button(int which, bool down)
+{
+	if (!guest_button(which, down))
+		put(EV_BUTTON, which, down, 0, 0);
+}
+
+void host_mouse_at(double x, double y)
+{
+	guest_at();
+	put(EV_AT, 0, 0, x, y);
+}
+
+void host_mouse_move(int dx, int dy)
+{
+	if (!guest_move(dx, dy))
+		put(EV_MOVE, dx, dy, 0, 0);
+}
+
+void host_joystick_keys(bool on)          { put(EV_JOYSTICK, on, 0, 0, 0); }
+
+void host_disk(int drive, const char *path)
+{
+	drive &= 1;
+	snprintf(disk[drive], sizeof(disk[drive]), "%s", path);
+	put(EV_DISK, drive, 0, 0, 0);
+}
 
 void host_sound(int16_t *out, int n)
 {
@@ -612,6 +733,7 @@ void host_sound(int16_t *out, int n)
 		snd_out++;
 	}
 	pthread_mutex_unlock(&lock);
+	guest_sound(out, n);
 }
 
 int host_sound_rate(void)

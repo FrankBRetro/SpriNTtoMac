@@ -1,25 +1,54 @@
-Several 68030s, on several of the Mac's cores: the plan
-========================================================
+Several 68030s, on several of the Mac's cores
+=============================================
 
-Agreed on 25 December 2026. After the JIT, together with memory protection.
+What we wanted (25 December 2026): any number of processors run programs in user
+mode, but only one is ever in supervisor mode (GEMDOS, AES, VDI, drivers, interrupts).
+One big lock around the kernel, in other words.
 
-1. One big lock around the kernel. Any number of processors run programs in
-   user mode, only the one with the lock is in supervisor mode (GEMDOS, AES,
-   VDI, drivers, interrupts). A processor takes the lock with every exception
-   and gives it back with the RTE to user mode, or when its program sleeps.
-2. Later: kernel threads, and finer locks where the big one is in the way.
+How it is done
+--------------
+The lock is the first processor itself. It has the kernel, all interrupts and the
+hardware, as always. The others can only run a program in user mode:
 
-The SpriNT for the Mac goes its own way here; the one for the ST stays as it is.
+- SpriNT (src/smp.c there) sends a program away when it computes: two ticks without a
+  system call, or 0.2 ms between them if others are waiting. The program sleeps for
+  the rest of the kernel.
+- The other processor runs it until it makes a system call, gets an exception or is
+  stopped. A system call has not happened yet then: the first processor gets an
+  interrupt (MFP, vector 0x138), takes the registers back and does it.
+- A signal, a kill, the end of a turn, or shared memory calls the program back.
+- With more programs that compute than processors they take turns, 0.1 s each.
 
-What has to change
-- engine: registers, flags and the JIT's cache for each processor; TAS and CAS
-  atomic between them; one processor can interrupt another
-- raising the interrupt level keeps interrupts out on all processors
-- SpriNT: the running program and the idle loop are per processor
-- signals, Pkill and the end of a time slice stop a program on another processor
-- loading a program clears the JIT's cache of every processor
+So hardly anything in the kernel had to change, and nothing in the AES or the TOS. On
+an ST the same kernel finds no such machine and does nothing of this.
+
+Each of the other processors is a process of the Mac, SpriNTtoMac started again with
+"-68030 <n>" (host/smp.c): the engine and the JIT keep their state in global variables,
+and a process has its own. They share the 68k's memory. Without work they sleep.
 
 Which programs
-- on the first processor, unless a program says that it is safe
-- parents and children that share memory (Pexec 4 and 104) stay together
-- shared memory without a lock (Psemaphore, TAS) works on one processor only
+--------------
+All, except those that share memory (Pexec 4 and 104, Pvfork, Pfork, U:\SHM) and those
+of a TOS workspace. We had planned to ask programs whether they are safe; but in user
+mode the clock interrupt could always switch between two programs after any instruction,
+so nothing is new for those that have their memory for themselves.
+
+New is only: "addq.w #1,x" is not one step any more if an interrupt routine of the same
+program changes x too. If a program goes wrong, set the control panel's SpriNT page to
+one processor and see.
+
+Settings
+--------
+machine.cnf      cpus=8, at most as many as the Mac has; also Machine > Processors
+control panel    SpriNT > Processors: how many of them are used, at once
+U:\KERN\cpus     for each processor user, system and idle time in 5 ms
+
+Tests
+-----
+tests/smptest.c in sprint: the same work 1 to 4 times at once, kills, alarms, signals.
+
+Later
+-----
+- When a program clears the instruction cache, all processors look at all their
+  compiled code again. That costs emulators with a JIT of their own a lot.
+- Kernel threads, and more than one processor in the kernel.

@@ -203,6 +203,13 @@ RETRO_API void retro_init(void)
 		snprintf(tos_path, sizeof(tos_path), "%s%c%s",
 		         system_dir, PATHSEP, "tos.img");
 
+		/* SpriNTtoMac: or the one that the settings name */
+		{
+			struct retro_variable tos = { "hatari_tos_image", NULL };
+
+			if (environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &tos) && tos.value && tos.value[0])
+				snprintf(tos_path, sizeof(tos_path), "%s", tos.value);
+		}
 		if (File_Exists(tos_path))
 		{
 			argv[1] = tos_arg;

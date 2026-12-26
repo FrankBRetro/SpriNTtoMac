@@ -1683,10 +1683,15 @@ void memory_init(uae_u32 NewSTMemSize, uae_u32 NewTTMemSize, uae_u32 NewRomMemSt
 	else
 		alloc_size += 0x400000;
 
-#ifdef SPRINT_JIT
-	/* everything where the 68k has it, for the JIT; the rest stays unused */
+#if SPRINT_HOST
+	/* everything where the 68k has it, for the JIT and for the other processors
+	 * (host/smp.c); the rest stays unused */
 	alloc_size = 0x1000000 + NUM_VISIBLE_LINE_PIXELS * NUM_VISIBLE_LINES / 2;
-	STmemory = jit_memory();
+	STmemory = SprintHost_Memory();
+#ifdef SPRINT_JIT
+	if (STmemory && !jit_memory(STmemory))
+		STmemory = NULL;
+#endif
 	if (STmemory && TTmem_size > 0)
 		alloc_size = 0x1000000;		/* the fast RAM is next */
 #else
@@ -1765,7 +1770,7 @@ void memory_init(uae_u32 NewSTMemSize, uae_u32 NewTTMemSize, uae_u32 NewRomMemSt
 
 		if (TTmem_size > 0)
 		{
-#ifdef SPRINT_JIT
+#if SPRINT_HOST
 			TTmemory = STmemory + TTmem_start;
 #else
 			TTmemory = (uae_u8 *)malloc ( TTmem_size );
@@ -1878,11 +1883,11 @@ void memory_init(uae_u32 NewSTMemSize, uae_u32 NewTTMemSize, uae_u32 NewRomMemSt
  */
 void memory_uninit (void)
 {
-#ifdef SPRINT_JIT
-	/* the JIT's memory stays reserved */
+#if SPRINT_HOST
+	/* the memory stays reserved */
 	TTmemory = STmemory = ROMmemory = NULL;
 	return;
-#endif
+#else
 	/* Here, we free allocated memory from memory_init */
 	if (TTmemory) {
 		free(TTmemory);
@@ -1898,8 +1903,22 @@ void memory_uninit (void)
 		free(ROMmemory);
 	}
 	ROMmemory = NULL;
+#endif
 }
 
+
+#if SPRINT_HOST
+/* another processor, which only runs programs in user mode: they have the RAM
+ * and the ROM, and nothing else */
+void SprintHost_WorkerBanks(void)
+{
+	map_banks_ce(&BusErrMem_bank, 0, 0x100, 0, CE_MEMBANK_CHIP16, CE_MEMBANK_NOT_CACHABLE);
+	map_banks_ce(&SysMem_bank, 0, 1, 0, CE_MEMBANK_CHIP16, CACHE_ENABLE_BOTH);
+	map_banks_ce(&STmem_bank, 1, (STmem_size >> 16) - 1, 0, CE_MEMBANK_CHIP16, CACHE_ENABLE_BOTH);
+	map_banks_ce(&ROMmem_bank, 0xE0, 0x10, 0, CE_MEMBANK_FAST16, CACHE_ENABLE_BOTH);
+	map_banks_ce(&BusErrMem_bank, 0xFF00, 0x100, 0, CE_MEMBANK_CHIP16, CE_MEMBANK_NOT_CACHABLE);
+}
+#endif
 
 #ifdef SPRINT_JIT
 /* what compiled code may use itself; not what only the supervisor may, or hardware */
