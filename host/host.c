@@ -246,6 +246,7 @@ static bool where_is_mouse(int *x, int *y, int *w, int *h)
 static void mouse_step(void)
 {
 	int x, y, w, h, tx, ty, zx, zy;
+	static int last_w, last_h;
 
 	give_x = clamp(rel_x, 100);
 	give_y = clamp(rel_y, 100);
@@ -254,6 +255,15 @@ static void mouse_step(void)
 
 	if (absolute && where_is_mouse(&x, &y, &w, &h))
 	{
+		/* with another resolution the AES puts it at the same place of the new screen */
+		if (last_w && last_h && (w != last_w || h != last_h))
+		{
+			est_x = est_x * w / last_w;
+			est_y = est_y * h / last_h;
+			quiet = 0;
+		}
+		last_w = w;
+		last_h = h;
 		tx = (int)(at_x * w);
 		ty = (int)(at_y * h);
 		tx = tx < 0 ? 0 : tx >= w ? w - 1 : tx;
