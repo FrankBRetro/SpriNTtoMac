@@ -1,0 +1,22 @@
+PICTURES FOR THE DESKTOP
+========================
+
+Desktop, View, "Set background...": any picture (another one each time the
+desktop starts, and for each workspace), this one, or none.  "Fit to width"
+makes it as wide as the screen; what is too high is cut off, and what is left
+free above and below gets the colour of the picture's edge.  "Tile" puts it
+there in its own size, again and again.  Any picture, fitted, is what one gets
+at first.  "Save desktop" keeps the choice (the line #J in EMUDESK.INF).
+"Colours..." leads to the patterns, which are used if there is no picture.
+
+"Windows solid" is for the desktop's own windows: how much one sees of their
+background, where windows are layers (WINDOWS-AS-LAYERS.txt).
+
+For screens with 16 and 32 bits.  JPEG, PNG and BMP, with any names, in the
+folder WALLPAPER beside SpriNTtoMac.app, else in the one inside of it; or in
+another one:  SpriNTtoMac -wallpaper <folder>
+
+The Mac reads and scales them (host/wall.c, with stb_image by Sean Barrett,
+public domain).  The desktop gets the dots of its screen, and the AES draws
+them: object type G_PICTURE (60), ob_spec is an MFDB with the format of the
+screen.  shel_write(0x57, 8, ...) returns 1 if the AES knows it.

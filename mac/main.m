@@ -335,6 +335,21 @@ static void start_sound(void)
 
 @implementation App
 
+/* pictures for the desktop: -wallpaper <folder>, beside the app, or in it */
+- (NSString *)wallpaperFolder
+{
+	NSString *p = [NSUserDefaults.standardUserDefaults stringForKey:@"wallpaper"];
+	BOOL dir = NO;
+
+	if (p.length)
+		return p.stringByExpandingTildeInPath;
+	p = [NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent
+	     stringByAppendingPathComponent:@"WALLPAPER"];
+	if ([NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&dir] && dir)
+		return p;
+	return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"WALLPAPER"];
+}
+
 - (NSString *)driveFolder
 {
 	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
@@ -399,6 +414,7 @@ static void start_sound(void)
 	}
 	[s addObject:[@"system=" stringByAppendingString:res]];
 	[s addObject:[@"drive=" stringByAppendingString:[self driveFolder]]];
+	[s addObject:[@"wallpaper=" stringByAppendingString:[self wallpaperFolder]]];
 	for (i = 0; i < s.count && i < 63; i++)
 		list[i] = s[i].UTF8String;
 	list[i] = NULL;

@@ -24,9 +24,10 @@ enum
 	MV_LAYERS = 32,         /* base, list, count, desk (4 words): all of them; 1 if we can do it */
 	MV_AIM,                 /* base, id: the AES draws there for the running program; -1 not any more */
 	MV_WALK,                /* base, id: the program has asked for the visible parts of that window; -1 */
-	MV_OVER,                /* base, id, rectangle: a menu or an alert, above all; no rectangle: gone */
+	MV_OVER,                /* base, id, rectangle, how opaque: a menu, above all; no rectangle: gone */
 	MV_HOLD,                /* base, on, desktop?: the program has the screen (BEG_UPDATE) */
-	MV_RUNNING              /* from the kernel: where the pointer to the running process is, and */
+	MV_GLASSES = 39,        /* base, id, list, count: parts of it have their own; see parts() */
+	MV_RUNNING = 37              /* from the kernel: where the pointer to the running process is, and */
 };                              /* ... where in there its number is */
 
 #define DIALOG 0x100            /* the numbers of windows are below that */
@@ -34,6 +35,7 @@ enum
 #define LAYERS 160
 #define PIDS 1024
 #define NONE (-1)
+#define EDGE 4                  /* the outline and the shadow of a pop-up menu */
 #define STRAY (-2)              /* as an id: the outlines */
 
 typedef struct
@@ -46,9 +48,29 @@ typedef struct
 	int overs;
 	LAYER stray;
 	bool stray_used;
+	bool boxed;                     /* a pop-up menu that hangs over its window, from bx1,by1 to bx2,by2 */
+	int bx1, by1, bx2, by2;
 	int shell;                      /* who the program with the number -1 is: the desktop */
 	struct { short aim, walk; bool hold; } pid[PIDS];
 } SCREEN;
+
+/* what WF_GLASSES of the AES gives: kept apart, as windows may stop to be layers */
+typedef struct
+{
+	int x, y, w, h;                 /* from the corner of the work area */
+	int opaque, flags;
+	uint8_t key[3];
+} PART;
+
+typedef struct list
+{
+	struct list *next;
+	uint32_t base;
+	int id, n;
+	PART p[1];
+} LIST;
+
+static LIST *lists;
 
 static SCREEN *screen[SCREENS];
 static uint32_t running, running_pid;
@@ -103,6 +125,56 @@ static void clear(LAYER *l, int x1, int y1, int x2, int y2)
 			p[1] = p[2] = p[3] = 0;
 		}
 	}
+}
+
+static const LIST *parts_of(uint32_t base, int id)
+{
+	const LIST *l;
+
+	for (l = lists; l && (l->base != base || l->id != id); l = l->next)
+		;
+	return l;
+}
+
+/* 8 words for each: x, y, w, h, how opaque, flags, 0x00RR, 0xGGBB */
+static uint32_t parts(uint32_t base, int id, uint32_t from, int n)
+{
+	const uint8_t *p;
+	LIST **q, *l;
+	int i;
+
+	for (q = &lists; *q && ((*q)->base != base || (*q)->id != id); q = &(*q)->next)
+		;
+	if (*q)
+	{
+		l = *q;
+		*q = l->next;
+		free(l);
+	}
+	if (n <= 0)
+		return 1;
+	p = memory(from, (int64_t)n * 16);
+	l = n > 200 || !p ? NULL : malloc(sizeof(LIST) + n * sizeof(PART));
+	if (!l)
+		return 0;
+	l->base = base;
+	l->id = id;
+	l->n = n;
+	for (i = 0; i < n; i++, p += 16)
+	{
+		l->p[i].x = word(p);
+		l->p[i].y = word(p + 2);
+		l->p[i].w = word(p + 4);
+		l->p[i].h = word(p + 6);
+		l->p[i].opaque = word(p + 8) < 0 ? 0 : word(p + 8) > 100 ? 100 : word(p + 8);
+		l->p[i].flags = word(p + 10);
+		l->p[i].key[0] = p[13];
+		l->p[i].key[1] = p[14];
+		l->p[i].key[2] = p[15];
+	}
+	l->next = lists;
+	lists = l;
+	return 1;
 }
 
 /* a place and a size; what is in it stays */
@@ -228,7 +300,7 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 	return 1;
 }
 
-static void over(SCREEN *s, int id, int x, int y, int w, int h)
+static void over(SCREEN *s, int id, int x, int y, int w, int h, int opaque)
 {
 	int i;
 
@@ -253,7 +325,16 @@ static void over(SCREEN *s, int id, int x, int y, int w, int h)
 		s->over[i].id = id;
 	}
 	s->over[i].pid = who();
-	set(&s->over[i], x, y, w, h);
+	if (!set(&s->over[i], x, y, w, h))
+		return;
+	/* one sees through what is white: letters and what is chosen stay solid */
+	s->over[i].opaque = opaque >= 10 && opaque < 100 ? opaque : 100;
+	s->over[i].flags = GLASS_BLUR;
+	memset(s->over[i].key, 0xff, 3);
+	s->over[i].gx = x;
+	s->over[i].gy = y;
+	s->over[i].gw = w;
+	s->over[i].gh = h;
 }
 
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
@@ -262,7 +343,7 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	SCREEN *s;
 	int i, n;
 
-	if (what < MV_LAYERS || what > MV_RUNNING)
+	if (what != MV_GLASSES && (what < MV_LAYERS || what > MV_RUNNING))
 		return false;
 	for (i = 0; i < 6; i++)
 		a[i] = STMemory_ReadLong(stack + i * 4);
@@ -275,6 +356,11 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	if (what == MV_LAYERS)
 	{
 		*ret = all(a[0], a[1], (int)a[2], a[3]);
+		return true;
+	}
+	if (what == MV_GLASSES)
+	{
+		*ret = parts(a[0], (int)a[1], a[2], (int)a[3]);
 		return true;
 	}
 	s = find(a[0]);
@@ -291,7 +377,7 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 		s->pid[n].walk = (short)a[1];
 		break;
 	case MV_OVER:
-		over(s, (int)a[1], (int16_t)(a[2] >> 16), (int16_t)a[2], (int16_t)(a[3] >> 16), (int16_t)a[3]);
+		over(s, (int)a[1], (int16_t)(a[2] >> 16), (int16_t)a[2], (int16_t)(a[3] >> 16), (int16_t)a[3], (int)a[4]);
 		break;
 	case MV_HOLD:
 		s->pid[n].hold = a[1] != 0;
@@ -304,6 +390,7 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 			{
 				clear(&s->stray, 0, 0, s->stray.w, s->stray.h);
 				s->stray_used = false;
+				s->boxed = false;
 			}
 		}
 		break;
@@ -329,6 +416,69 @@ static LAYER *stray(SCREEN *s, int n)
 	return &s->stray;
 }
 
+/*
+ * A program that has the mouse for itself (BEG_MCTRL) fills an area that isn't all in
+ * one of its windows: a pop-up menu of its own making. Its parts have to stay together,
+ * so whatever is drawn inside of it later belongs there, too, until the mouse is free.
+ */
+void layer_box(uint32_t base, int x1, int y1, int x2, int y2)
+{
+	SCREEN *s = find(base);
+	int n = who(), i;
+
+	if (!s || !s->pid[n].hold || s->pid[n].aim != NONE || n == s->shell || x2 - x1 < 15 || y2 - y1 < 7 || y2 < s->dy)
+		return;
+	for (i = 0; i < s->overs; i++)
+		if (s->over[i].pid == n && touches(&s->over[i], x1, y1, x2, y2))
+			return;
+	for (i = 0; i < s->n; i++)
+	{
+		const LAYER *l = &s->l[i];
+
+		if (l->pid == n && x1 >= l->x && y1 >= l->y && x2 < l->x + l->w && y2 < l->y + l->h)
+			return;
+	}
+	if (!stray(s, n))
+		return;
+	if (!s->boxed)
+	{
+		s->bx1 = x1, s->by1 = y1, s->bx2 = x2, s->by2 = y2;
+		s->boxed = true;
+		return;
+	}
+	if (x1 < s->bx1) s->bx1 = x1;
+	if (y1 < s->by1) s->by1 = y1;
+	if (x2 > s->bx2) s->bx2 = x2;
+	if (y2 > s->by2) s->by2 = y2;
+}
+
+/*
+ * It puts back what was under the menu. That is seen again once the menu has gone, but
+ * its outline may have been drawn before it was known to be one, so it is in the window
+ * below: the rim of this area goes there, too.
+ */
+void layer_rim(uint32_t base, int x1, int y1, int x2, int y2, const uint8_t *from)
+{
+	SCREEN *s = find(base);
+	int n = who(), i, x, y;
+	const uint8_t *p = from;
+
+	if (!s || !s->boxed || s->stray.pid != n || x1 > s->bx1 || y1 > s->by1 || x2 < s->bx2 || y2 < s->by2)
+		return;
+	for (y = y1; y <= y2; y++)
+		for (x = x1; x <= x2; x++, p += 4)
+		{
+			if (x >= x1 + EDGE && x <= x2 - EDGE && y >= y1 + EDGE && y <= y2 - EDGE)
+				continue;
+			for (i = s->n - 1; i >= 0; i--)
+				if (s->l[i].pid == n && touches(&s->l[i], x, y, x, y))
+				{
+					memcpy(layer_pixel(&s->l[i], x, y), p, 4);
+					break;
+				}
+		}
+}
+
 LAYER *layer_at(uint32_t base, int x1, int y1, int x2, int y2)
 {
 	SCREEN *s = find(base);
@@ -340,6 +490,9 @@ LAYER *layer_at(uint32_t base, int x1, int y1, int x2, int y2)
 	n = who();
 	aim = s->pid[n].aim;
 	if (aim == STRAY)
+		return stray(s, n);
+	if (aim == NONE && s->boxed && s->stray.pid == n && s->pid[n].hold
+	    && x1 >= s->bx1 - EDGE && y1 >= s->by1 - EDGE && x2 <= s->bx2 + EDGE && y2 <= s->by2 + EDGE)
 		return stray(s, n);
 	/* an open menu or alert has what is drawn at its place */
 	for (i = s->overs - 1; i >= 0; i--)
@@ -503,20 +656,86 @@ static inline uint32_t mix(uint32_t below, uint32_t above, int part)
 	return rb | g;
 }
 
-/* the part of a window that one sees through */
-static void glass(const LAYER *l, uint32_t *out, int width, int height, int x1, int y1, int x2, int y2)
+/* the colour there is most of, as far as 24 x 24 dots tell */
+static void most(const LAYER *l, uint8_t *key)
 {
-	int x, y, part = l->opaque * 256 / 100;
-	bool soft = l->flags & GLASS_BLUR && x2 - x1 >= 8 && y2 - y1 >= 8 && blurred(out, width, height, x1, y1, x2, y2);
+	struct { uint32_t v; int n; } c[32];
+	int x, y, i, n = 0, best = 0;
+
+	for (i = 0; i < 24 * 24; i++)
+	{
+		const uint8_t *p;
+		uint32_t v;
+		int k;
+
+		x = l->x + (int)((i % 24 + 0.5) * l->w / 24);
+		y = l->y + (int)((i / 24 + 0.5) * l->h / 24);
+		p = layer_pixel(l, x, y);
+		if (p[0] >= L_INVERT)
+			continue;
+		v = (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+		for (k = 0; k < n && c[k].v != v; k++)
+			;
+		if (k == n)
+		{
+			if (n == 32)
+				continue;
+			c[n].v = v;
+			c[n++].n = 0;
+		}
+		if (++c[k].n > c[best].n)
+			best = k;
+	}
+	if (!n)
+		return;
+	key[0] = c[best].v >> 16;
+	key[1] = c[best].v >> 8;
+	key[2] = c[best].v;
+}
+
+/* the part of a window that one sees through */
+static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, int height, int x1, int y1, int x2, int y2)
+{
+	static uint8_t which[8192];     /* for each dot of the line: 0 the window's, else the part */
+	PART own;
+	int x, y, i, flags = l->flags;
+	bool soft;
 	const uint8_t *p;
 	uint32_t *d, v;
 
+	own.opaque = l->opaque;
+	own.flags = l->flags;
+	memcpy(own.key, l->key, 3);
+	if (l->flags & GLASS_MOST)
+		most(l, own.key);
+	for (i = 0; list && i < list->n; i++)
+		flags |= list->p[i].opaque < 100 ? list->p[i].flags : 0;
+	soft = flags & GLASS_BLUR && x2 - x1 >= 8 && y2 - y1 >= 8 && blurred(out, width, height, x1, y1, x2, y2);
+	memset(which, 0, sizeof(which));
 	for (y = y1; y < y2; y++)
 	{
+		if (list)
+		{
+			memset(which + x1, 0, x2 - x1);
+			for (i = 0; i < list->n; i++)
+			{
+				const PART *t = &list->p[i];
+				int a = l->gx + t->x, b = a + t->w;
+
+				if (y < l->gy + t->y || y >= l->gy + t->y + t->h)
+					continue;
+				a = a < x1 ? x1 : a;
+				b = b > x2 ? x2 : b;
+				if (a < b)
+					memset(which + a, i + 1, b - a);
+			}
+		}
 		p = layer_pixel(l, x1, y);
 		d = out + (size_t)y * width + x1;
 		for (x = x1; x < x2; x++, p += 4, d++)
 		{
+			const PART *t = which[x] ? &list->p[which[x] - 1] : &own;
+
 			if (p[0] == L_CLEAR)
 				continue;
 			if (p[0] == L_INVERT)
@@ -526,20 +745,21 @@ static void glass(const LAYER *l, uint32_t *out, int width, int height, int x1, 
 			}
 			v = (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 			/* (a program may have the colour from vq_color(), which rounds) */
-			if (l->flags & GLASS_ALL || (abs(p[1] - l->key[0]) < 3 && abs(p[2] - l->key[1]) < 3
-			                             && abs(p[3] - l->key[2]) < 3))
-				v = mix(soft ? blur_at(x, y) : *d, v, part);
+			if (t->opaque < 100 && (t->flags & GLASS_ALL
+			    || (abs(p[1] - t->key[0]) < 3 && abs(p[2] - t->key[1]) < 3 && abs(p[3] - t->key[2]) < 3)))
+				v = mix(soft && t->flags & GLASS_BLUR ? blur_at(x, y) : *d, v, t->opaque * 256 / 100);
 			*d = 0xff000000u | v;
 		}
 	}
 }
 
-static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int height, bool all_of_it)
+static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int height, bool all_of_it, bool above)
 {
 	int x1 = l->x, y1 = l->y, x2 = l->x + l->w, y2 = l->y + l->h, x, y;
 	int gx1, gy1, gx2, gy2;
 	const uint8_t *p;
 	uint32_t *d;
+	const LIST *list = l->id > 0 && l->id < DIALOG && !above ? parts_of(s->base, l->id) : NULL;
 
 	if (!l->p)
 		return;
@@ -551,14 +771,14 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 	if (y2 > height) y2 = height;
 	gx1 = gx2 = x2;
 	gy1 = gy2 = y2;
-	if (l->opaque < 100 && l->gw > 0 && l->gh > 0 && l->id > 0 && l->id < 0x100)
+	if ((l->opaque < 100 || list) && l->gw > 0 && l->gh > 0 && l->id > 0)
 	{
 		gx1 = l->gx > x1 ? l->gx : x1;
 		gy1 = l->gy > y1 ? l->gy : y1;
 		gx2 = l->gx + l->gw < x2 ? l->gx + l->gw : x2;
 		gy2 = l->gy + l->gh < y2 ? l->gy + l->gh : y2;
 		if (gx1 < gx2 && gy1 < gy2)
-			glass(l, out, width, height, gx1, gy1, gx2, gy2);
+			glass(l, list, out, width, height, gx1, gy1, gx2, gy2);
 		else
 			gy1 = gy2 = y2;
 	}
@@ -592,11 +812,11 @@ void layer_compose(uint32_t base, uint32_t *out, int width, int height)
 	if (!s)
 		return;
 	for (i = 0; i < s->n; i++)
-		one(s, &s->l[i], out, width, height, s->l[i].id >= DIALOG);
+		one(s, &s->l[i], out, width, height, s->l[i].id >= DIALOG, false);
 	for (i = 0; i < s->overs; i++)
-		one(s, &s->over[i], out, width, height, true);
+		one(s, &s->over[i], out, width, height, true, true);
 	if (s->stray_used)
-		one(s, &s->stray, out, width, height, true);
+		one(s, &s->stray, out, width, height, true, true);
 }
 
 void layer_reset(void)

@@ -22,6 +22,7 @@
 #include "guest.h"
 #include "net.h"
 #include "layer.h"
+#include "wall.h"
 
 #define VRAM_MB 32              /* at the end of the fast RAM */
 
@@ -690,7 +691,12 @@ static void copy_window(OP *o)
 			memcpy(all + (size_t)y * w * 4, s + (int64_t)y * o->swrap, (size_t)w * 4);
 	}
 	if (layer_there(o->dst))
+	{
+		layer_box(o->dst, o->x1, o->y1, o->x2, o->y2);
 		to = layer_at(o->dst, o->x1, o->y1, o->x2, o->y2);
+		if (to && to->stray && !layer_there(o->src))
+			layer_rim(o->dst, o->x1, o->y1, o->x2, o->y2, all);
+	}
 	for (y = 0; y < h; y++)
 	{
 		int first = 0, last = w;
@@ -913,6 +919,9 @@ static void aim(uint32_t what, OP *o)
 	switch (what)
 	{
 	case MV_RECT:
+		if (layer_there(o->dst))
+			layer_box(o->dst, o->x1, o->y1, o->x2, o->y2);
+		/* fall through */
 	case MV_POLY:
 		if (layer_there(o->dst))
 			to = layer_at(o->dst, o->x1, o->y1, o->x2, o->y2);
@@ -983,7 +992,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		mouse.on = false;
 		return true;
 	}
-	if (layer_native(what, stack, ret))
+	if (layer_native(what, stack, ret) || wall_native(what, stack, ret))
 		return true;
 	if (what < MV_RECT || !get_op(arg, &o))
 		return true;

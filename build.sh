@@ -48,6 +48,8 @@ $CC -O2 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug"
 	-c host/net.c -o "$B/obj/net.o"
 $CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
 	-c host/layer.c -o "$B/obj/layer.o"
+$CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
+	-c host/wall.c -o "$B/obj/wall.o"
 $CC $F -c test/headless.c -o "$B/obj/headless.o"
 # the JIT, on a 64-bit ARM (every new Mac)
 JIT=
@@ -64,7 +66,7 @@ fi
 CC_LINK=${CC_LINK:-$CC}
 LIBS="-lz -lm -lpthread"
 [ "$(uname)" = Darwin ] && LIBS="$LIBS -framework Cocoa"
-$CC_LINK -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/layer.o" $OBJ $LIBS
+$CC_LINK -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/layer.o" "$B/obj/wall.o" $OBJ $LIBS
 
 [ "$(uname)" = Darwin ] || { echo "built $B/headless"; exit 0; }
 sh mac/bundle.sh "$B" "$OBJ"

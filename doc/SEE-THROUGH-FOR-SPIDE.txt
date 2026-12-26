@@ -1,0 +1,94 @@
+SEE-THROUGH WINDOWS: A NOTE FOR SPIDE AND THE APPS
+==================================================
+26 December 2026
+
+For builds of the apps that know of SpriNTtoMac.  The define is WITH_SPRINT, as
+for MShell; without it nothing changes.
+
+THE CALL
+
+    #define WF_GLASS 0x5753
+    ok = wind_set(handle, WF_GLASS, opaque, how, red, (green << 8) | blue);
+
+opaque  0 to 100: how much one sees of the colour itself; 100: not see-through
+how     1: what is below is blurred, + 2: all colours, not only this one,
+        + 4: the colour there is most of in the window; red, green, blue say
+        nothing then
+red...  0 to 255: the colour that one sees through, in the work area only.
+        The borders stay as they are
+
+ok is 0 on another AES, and where windows are no layers: nothing changes then,
+so a program need not ask first.  In SpriNTtoMac the values are kept, and work
+as soon as the user turns the layers on.  The call can come before wind_open(),
+and again at any time: after a change of the theme, say.  Nothing has to be
+drawn again.
+
+FOR EACH CONTROL
+
+    #define WF_GLASSES 0x5754
+    static short part[N][8];    /* x, y, w, h, opaque, how, red, green << 8 | blue */
+    ok = wind_set(handle, WF_GLASSES, (short)((long)part >> 16), (short)(long)part, n, 0);
+
+x and y are from the top left corner of the work area, the rest is as above.
+Where two parts overlap the later one counts; where there is none, WF_GLASS
+does.  Up to 200; 0 for n: none any more; more than 200, or another AES: 0 is
+returned and nothing changes.  The list is copied, so it can go afterwards.
+
+- opaque 100 for a part makes a control solid in a see-through window.
+- + 4 is not for parts: give them their colour.
+- Call it again when controls move, scroll, appear or go, and when the window
+  has got another size, if that moves them.  Not when the window is moved.
+- One call with all of them, not one for each: every call replaces the list.
+
+A tag for each control in the form could be: opaque=70 blur=1, with that of the
+form for those that say nothing.
+
+
+WHAT TO MIND
+
+- The colour is compared with what is on the screen, to within 2 of 255.  Get it
+  with vq_color(vdi, pen, 1, rgb):  (rgb * 255L + 500) / 1000.
+- All of the work area with this colour is see-through, buttons too if they
+  have the colour of the form.  If they are to stay solid give them one that is
+  3 of 255 or more away from it: nobody sees that.
+- Text stays solid.  70 to 85 with blur can still be read above a photo; without
+  blur take 85 or more.
+- Draw with the VDI into your own windows only.  What is written to the screen's
+  memory is behind all windows.
+- Windows are never covered for you: WF_FIRSTXYWH gives one rectangle, and there
+  is no WM_REDRAW for what another window has uncovered.
+
+FOR THEMES
+
+It would be good to have it in lib/theme.c, so that every app gets it with the
+theme: in THEME.INF how opaque (100 if there is nothing) and blurred or not; and
+FACE, or the background of the documents, as the colour.  form.c then calls
+wind_set() for each window after wind_create() and when the theme changes.
+
+
+FOR A CONTROL PANEL: THE COLOURS OF ALL
+
+With 16 and 32 bits every VDI workstation has colours of its own, so vs_color() on
+the panel's changes nothing for anybody else.  Colours for the whole system:
+
+  1. vs_color() on the workstation that graf_handle() gives.  That is the AES's: it
+     draws menus, dialogs, window borders and the desktop with it.  A theme is pen 8
+     (the face), 9 (the dark edge) and 0 (the light one), as in FCOLOUR.CPX.
+  2. form_dial(FMD_FINISH, 0,0,0,0, x,y,w,h) with the work area of window 0.
+
+The AES sees that there are other colours, draws all again, also while windows are
+layers, and tells the desktop of that workspace, which gives its icons the colours
+that go with them.  Without 2. one sees them only in what is drawn later.
+
+Don't draw anything else with the AES's workstation, or set its attributes.
+
+If the panel runs CPXs: these set colours on the handle they get in the XCPB.  Our own
+panel gives them its own workstation, copies the AES's 256 colours to it before a CPX
+starts, and what is different after it to the AES's, with 2. (v_colours() in SpriNT's
+acc/gem.c, give_colours() in acc/panel.c).  The same after the CPXs have been called
+with booting set, as FCOLOUR.CPX sets the saved colours there.
+
+With 256 colours and fewer none of this is needed: there is one palette for all.
+
+A pop-up menu that a program draws itself may hang over the edge of its window, if the
+program has called wind_update(BEG_MCTRL) before and fills the box first.

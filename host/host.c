@@ -25,6 +25,7 @@
 #include "guest.h"
 #include "net.h"
 #include "layer.h"
+#include "wall.h"
 
 #define MAXSET   64
 #define MAXEV    512            /* a power of two */
@@ -487,6 +488,7 @@ bool host_init(const char *const *list)
 	s = get_setting("program");
 	if (s && *s)
 		atari_autostart(s);
+	wall_folder(get_setting("wallpaper"));
 	s = get_setting("drive");
 	if (s)
 	{

@@ -44,6 +44,15 @@ in front.  Only for workspaces with 16 or 32 bits, not for those with a mode
 of the ST or the Falcon.
 
 
+MENUS AND DIALOGS
+
+One sees through them as well, blurred, where windows are layers: "Menus" and
+"Dialogs" in the panel "Screens" say how solid they are, 10 to 100 %.  Letters,
+frames and what is chosen stay solid.  A dialog has the colour that there is
+most of in it; one that fills the screen is solid.  For programs:
+shel_write(0x57, 5, 4 << 8 | percent) for menus, 5 << 8 for dialogs.
+
+
 SEEING THROUGH A WINDOW
 
     wind_set(handle, 0x5753, opaque, how, red, green << 8 | blue);
@@ -54,6 +63,10 @@ One sees through this one colour of the work area, its background.
 now, as this AES does not know it or the windows are no layers here.  In the
 second case it is kept, and shows as soon as they are.  wind_get() with the
 same number returns the four words.
+
+Parts of the work area can have values of their own (0x5754): see
+SEE-THROUGH-FOR-SPIDE.txt.  The desktop has it for its windows: View, "Set
+background...".
 
 MShell has it if it is built with -DWITH_SPRINT: View, "See-through...", and
 GLASS= (10 to 100) and BLUR= (0 or 1) in MSHELL.INF, for each kind of shell.

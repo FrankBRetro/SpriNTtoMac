@@ -19,6 +19,7 @@
 #define L_INVERT 0xfe
 
 #define GLASS_BLUR 1            /* what is below is blurred */
+#define GLASS_MOST 4            /* the colour is the one there is most of */
 #define GLASS_ALL  2            /* one sees through all of it, not only through the colour */
 
 typedef struct
@@ -38,6 +39,9 @@ typedef struct
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret);
 /* where does the running program draw, if it is from x1,y1 to x2,y2? NULL: the screen itself */
 LAYER *layer_at(uint32_t base, int x1, int y1, int x2, int y2);
+/* something is going to be filled there: before layer_at() */
+void layer_box(uint32_t base, int x1, int y1, int x2, int y2);
+void layer_rim(uint32_t base, int x1, int y1, int x2, int y2, const uint8_t *from);
 bool layer_there(uint32_t base);
 /* the screen with windows that this address is in */
 bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height);
