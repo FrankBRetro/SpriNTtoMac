@@ -17,6 +17,7 @@
 #include "guest.h"
 #include "keys.h"
 #import "gpu.h"
+#import "midi.h"
 
 /* ---- the picture ------------------------------------------------------- */
 
@@ -751,6 +752,10 @@ static void start_sound(void)
 	[self add:screens title:@"The Falcon's Own" action:@selector(setFalcon:) key:@""];
 	i = [self add:m title:@"Screen" action:NULL key:@""];
 	i.submenu = screens;
+	r = [[NSMenu alloc] initWithTitle:@"MIDI"];
+	mac_midi_menu(r);
+	i = [self add:m title:@"MIDI" action:NULL key:@""];
+	i.submenu = r;
 	[m addItem:NSMenuItem.separatorItem];
 	[self add:m title:@"Pause" action:@selector(pauseMachine:) key:@"p"];
 	[self add:m title:@"End the Program That Hangs" action:@selector(stopProgram:) key:@"."];
@@ -797,6 +802,7 @@ static void start_sound(void)
 
 	[self startMachine];
 	start_sound();
+	mac_midi_start();
 	timer = [NSTimer timerWithTimeInterval:1.0 / 120 target:self selector:@selector(tick:)
 	         userInfo:nil repeats:YES];
 	[NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
@@ -1031,6 +1037,7 @@ static void start_sound(void)
 	[view capture:NO];
 	[timer invalidate];
 	host_stop();
+	mac_midi_stop();
 	host_exit();
 }
 

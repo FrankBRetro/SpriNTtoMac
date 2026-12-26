@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <time.h>
 #include "main.h"
 #include "configuration.h"
 #include "stMemory.h"
@@ -386,12 +387,17 @@ static void over(SCREEN *s, int id, int x, int y, int w, int h, int opaque)
 }
 
 /*
- * Programs that are hidden: their windows go away to a point far behind the others, and
- * when they are shown again they come from there and swing a little.  The window itself is
- * gone at once; what flies is its picture, so the program has nothing to do with it.
- * They go like a ripple: one after the other, and each is a little slower than the last.
+ * Programs that are hidden: their windows sink into the desktop, which is water then, and
+ * when they are shown again they come up from there and bob a little.  The window itself is
+ * gone at once; what sinks is its picture, so the program has nothing to do with it.
+ * One goes after the other, and each has a pace of its own.
  */
-enum { FLIES = 64, AWAY = 20, BACK = 34, NEXT = 3, SLOW = 90, IDLE = 0, LEAVING, HIDDEN, COMING };
+/* All times are in sixtieths of a second. From the first window to the last wave it is over
+ * after LONGEST, however many windows there are */
+#define LONGEST 70
+enum { FLIES = 64, AWAY = 28, BACK = 34, NEXT = 2, SLOW = 90, IDLE = 0, LEAVING, HIDDEN, COMING };
+#define DIPS    0.16            /* when it goes under, and when it is up: parts of the time */
+#define RISES   0.42
 
 static struct fly
 {
@@ -399,6 +405,7 @@ static struct fly
 	uint32_t base;
 	int x, y, w, h;
 	int t, len;                     /* pictures since it began, below 0: not its turn yet; and in all */
+	int above;                      /* it was so high in the pile */
 	LAYER l;                        /* until there is ... */
 	uint32_t *pic;                  /* ... the picture, w x h; 0: nothing there */
 } flies[FLIES];
@@ -410,15 +417,17 @@ static void fly_end(struct fly *f)
 	memset(f, 0, sizeof(*f));
 }
 
-/* Where they go in or come out there is a ring in the water, and all below it is seen
- * through that.  Each has a speed of its own, so they cross. */
-enum { RINGS = 16, RING_LEN = 70 };
+/* Where a window goes under or comes up it makes waves, for its own size and a little around
+ * it, as long and as quick as only its own are.  Those of two windows add up where they meet. */
+enum { WAVED = 24 };
 
 static struct
 {
 	uint32_t base;                  /* 0: free */
+	int x, y, w, h;
 	int t, len;
-} rings[RINGS];
+	float reach, length, quick, high;
+} waves[WAVED];
 
 static void flies_end(uint32_t base)
 {
@@ -427,26 +436,45 @@ static void flies_end(uint32_t base)
 	for (i = 0; i < FLIES; i++)
 		if (flies[i].state && flies[i].base == base)
 			fly_end(&flies[i]);
-	for (i = 0; i < RINGS; i++)
-		if (rings[i].base == base)
-			rings[i].base = 0;
+	for (i = 0; i < WAVED; i++)
+		if (waves[i].base == base)
+			waves[i].base = 0;
 }
 
-static void ripple(struct fly *f, int n, int len)
+/* no two windows are the same */
+static int own(const struct fly *f)
 {
-	int i;
+	return f->id * 7;
+}
 
-	if (n > 9)
-		n = 9 + n % 3;
+static void begins(struct fly *f, int n, int len)
+{
+	if (n > 5)
+		n = 3 + n % 3;
 	f->t = -NEXT * n;
-	f->len = len + len * n / 7;
-	for (i = 0; i < RINGS && rings[i].base; i++)
+	f->len = len + len * (own(f) % 5) / 10;
+}
+
+/* now it goes through the surface */
+static void splash(const struct fly *f)
+{
+	int i, k = own(f);
+
+	for (i = 0; i < WAVED && waves[i].base; i++)
 		;
-	if (i == RINGS)
+	if (i == WAVED)
 		return;
-	rings[i].base = f->base;
-	rings[i].t = f->t - (f->state == LEAVING ? f->len * 6 / 10 : 0);
-	rings[i].len = RING_LEN + 9 * (n * 3 % 7);
+	waves[i].base = f->base;
+	waves[i].x = f->x;
+	waves[i].y = f->y;
+	waves[i].w = f->w;
+	waves[i].h = f->h;
+	waves[i].t = 0;
+	waves[i].len = LONGEST - (f->state == LEAVING ? 18 : 31) - k % 4 * 2;
+	waves[i].reach = 90 + (f->w + f->h) / 12 + k % 4 * 15;
+	waves[i].length = 21 + k % 5 * 4;
+	waves[i].quick = waves[i].reach / (waves[i].len * (0.5f + k % 3 * 0.12f));
+	waves[i].high = f->state == LEAVING ? 5.5f : 6.5f;
 }
 
 static void fly(SCREEN *s, int id, bool back)
@@ -470,7 +498,7 @@ static void fly(SCREEN *s, int id, bool back)
 		if (f && (f->pic || f->l.p))
 		{
 			f->state = COMING;
-			ripple(f, before, BACK);
+			begins(f, before, BACK);
 		}
 		return;
 	}
@@ -504,7 +532,8 @@ static void fly(SCREEN *s, int id, bool back)
 	f->y = l->y;
 	f->w = l->w;
 	f->h = l->h;
-	ripple(f, before, AWAY);
+	f->above = (int)(l - s->l) + before;
+	begins(f, before, AWAY);
 }
 
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
@@ -1469,35 +1498,6 @@ static bool drawn(const LAYER *l)
 	       && layer_pixel(l, l->gx + l->gw / 4, l->gy + l->gh / 4)[0] != L_CLEAR;
 }
 
-/* before a picture is made: what is on its way is a little further */
-static void fly_on(SCREEN *s, const uint32_t *desk, int width, int height)
-{
-	int i, k;
-
-	for (i = 0; i < RINGS; i++)
-		if (rings[i].base == s->base && ++rings[i].t >= rings[i].len)
-			rings[i].base = 0;
-	for (i = 0; i < FLIES; i++)
-	{
-		struct fly *f = &flies[i];
-
-		if (!f->state || f->base != s->base)
-			continue;
-		if (!f->pic)
-			fly_picture(s, f, desk, width, height);
-		if (f->state == LEAVING && ++f->t >= f->len)
-			f->state = HIDDEN;
-		if (f->state != COMING)
-			continue;
-		for (k = 0; k < s->n && s->l[k].id != f->id; k++)
-			;
-		/* it has arrived, or it is another one now */
-		f->t++;
-		if (k == s->n || (f->t >= f->len && (f->t > f->len + SLOW || drawn(&s->l[k]))) || s->l[k].pid != f->pid || s->l[k].w != f->w || s->l[k].h != f->h)
-			fly_end(f);
-	}
-}
-
 static struct fly *fly_of(const SCREEN *s, int id)
 {
 	int i;
@@ -1508,37 +1508,123 @@ static struct fly *fly_of(const SCREEN *s, int id)
 	return NULL;
 }
 
+/* the picture in which it comes up */
+static int surface(const struct fly *f)
+{
+	return (int)(f->len * RISES) + 1;
+}
+
+/* is it below the water?  Then the others are above it, and the waves */
+static bool fly_under(const struct fly *f)
+{
+	return f->state == LEAVING || f->t < surface(f);
+}
+
+/* before a picture is made: what is on its way is a little further */
+static void fly_further(SCREEN *s, const uint32_t *desk, int width, int height)
+{
+	struct fly *g;
+	int i, k, n;
+
+	for (i = 0; i < WAVED; i++)
+		if (waves[i].base == s->base && ++waves[i].t >= waves[i].len)
+			waves[i].base = 0;
+	for (i = 0; i < FLIES; i++)
+	{
+		struct fly *f = &flies[i];
+
+		if (!f->state || f->base != s->base)
+			continue;
+		if (!f->pic)
+			fly_picture(s, f, desk, width, height);
+		if (f->state == LEAVING)
+		{
+			if (++f->t == (int)(f->len * DIPS))
+				splash(f);
+			if (f->t >= f->len)
+				f->state = HIDDEN;
+		}
+		if (f->state != COMING)
+			continue;
+		for (k = 0; k < s->n && s->l[k].id != f->id; k++)
+			;
+		if (f->t + 1 == surface(f))             /* those that are above it come out first */
+		{
+			for (n = k + 1; n < s->n; n++)
+				if ((g = fly_of(s, s->l[n].id)) && fly_under(g) && g->x < f->x + f->w && f->x < g->x + g->w
+				    && g->y < f->y + f->h && f->y < g->y + g->h)
+					break;
+			if (n < s->n)
+				continue;
+			splash(f);
+		}
+		/* it has arrived, or it is another one now */
+		f->t++;
+		if (k == s->n || (f->t >= f->len && (f->t > f->len + SLOW || drawn(&s->l[k]))) || s->l[k].pid != f->pid || s->l[k].w != f->w || s->l[k].h != f->h)
+			fly_end(f);
+	}
+}
+
+static bool by_clock;
+
+void layer_real_time(void)
+{
+	by_clock = true;
+}
+
+/* A machine that is busy makes fewer pictures: then more happens from one to the next */
+static void fly_on(SCREEN *s, const uint32_t *desk, int width, int height)
+{
+	static double last;
+	struct timespec ts;
+	double t;
+	int n = 1;
+
+	if (by_clock)
+	{
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		t = (ts.tv_sec + ts.tv_nsec / 1e9) * 60;
+		n = last > 0 && t - last < 12 ? (int)(t - last) : t - last < 60 ? 12 : 1;
+		last = n < 12 && last > 0 ? last + n : t;
+	}
+	while (n-- > 0)
+		fly_further(s, desk, width, height);
+}
+
 /* where it is now: false: it is not to be seen */
 static bool fly_step(const struct fly *f, STEP *o, int width, int height)
 {
-	double t = f->t < 0 ? 0 : f->t > f->len ? 1 : (double)f->t / f->len, size, part = 1, w, h;
+	double t = f->t < 0 ? 0 : f->t > f->len ? 1 : (double)f->t / f->len, size, deep, w, h;
 
 	if (f->state == LEAVING)
 	{
-		size = 1 / (1 + 40 * t * t * t);        /* further away at every picture */
-		size = (size - 1.0 / 41) * 41 / 40;
-		part = t < 0.7 ? 1 : (1 - t) / 0.3;
+		deep = t < DIPS ? 0 : (t - DIPS) / (1 - DIPS);
+		deep = deep * deep * (3 - 2 * deep);
+		size = t < DIPS ? 1 + 0.02 * sin(3.14159 * t / DIPS) : 1 - 0.34 * deep;
 	}
 	else
 	{
-		size = 1 - exp(-9 * t) * cos(12 * t);
-		part = t < 0.1 ? t * 10 : 1;
+		deep = t < RISES ? 1 - t / RISES : 0;
+		deep *= sqrt(deep);
+		t = (t - RISES) / (1 - RISES);
+		size = t < 0 ? 1 - 0.34 * deep : 1 + 0.035 * exp(-4 * t) * sin(15 * t) * (t > 1 ? 0 : 1 - t);
 	}
 	w = f->w * size;
 	h = f->h * size;
-	if (w < 2 || h < 2 || !f->pic)
+	if (w < 2 || h < 2 || !f->pic || deep >= 0.995)
 		return false;
 	memset(o, 0, sizeof(*o));
 	o->width = width;
 	o->height = height;
-	/* the point is a little above the middle */
-	o->lx = (int)floor(width * 0.5 + (f->x - width * 0.5) * size + 0.5);
-	o->ly = (int)floor(height * 0.45 + (f->y - height * 0.45) * size + 0.5);
+	o->lx = (int)floor(f->x + (f->w - w) * 0.5 + 0.5);
+	o->ly = (int)floor(f->y + (f->h - h) * 0.5 + 0.5);
 	o->lw = f->w;
 	o->bw = f->h;
 	o->bx = (int)(65536.0 / 4 / size);
 	o->by = o->bx;
-	o->parts = (int)(part * 256);
+	o->parts = (int)((1 - deep * sqrt(deep)) * 256);
+	o->tint = 0x0b3a4eu;                            /* so is the water */
+	o->soft = deep > 0 ? (int)(256 * (0.12 + 0.68 * deep)) : 0;
 	o->x1 = o->lx < 0 ? 0 : o->lx;
 	o->y1 = o->ly < 0 ? 0 : o->ly;
 	o->x2 = o->lx + (int)w + 1 > width ? width : o->lx + (int)w + 1;
@@ -1571,23 +1657,36 @@ static void water(const SCREEN *s, uint32_t *out, int width, int height, bool by
 {
 	static uint32_t *was;
 	static size_t room;
-	static RING ring[RINGS];
-	RING *r = ring;
+	static WAVES wave[WAVED];
+	WAVES *r = wave;
 	uint32_t *from;
 	STEP o;
-	int i, n = 0, x, y;
+	int i, n = 0, x, y, x1 = width, y1 = height, x2 = 0, y2 = 0;
 
-	for (i = 0; i < RINGS; i++)
+	for (i = 0; i < WAVED; i++)
 	{
-		double t = (double)rings[i].t / rings[i].len;
+		float t = (float)waves[i].t / waves[i].len;
+		int all;
+		WAVES *w = &wave[n];
 
-		if (rings[i].base != s->base || t < 0)
+		if (waves[i].base != s->base || t < 0)
 			continue;
-		ring[n].x = width * 0.5f;
-		ring[n].y = height * 0.45f;
-		ring[n].at = (float)(t * width * 0.8);
-		ring[n].wide = width * 0.035f;
-		ring[n].high = (float)(width * 0.013 * (1 - t) * (t < 0.08 ? t / 0.08 : 1));
+		w->x = waves[i].x + waves[i].w * 0.5f;
+		w->y = waves[i].y + waves[i].h * 0.5f;
+		w->round = (waves[i].w < waves[i].h ? waves[i].w : waves[i].h) * 0.25f + 1;
+		w->w = waves[i].w * 0.5f - w->round;
+		w->h = waves[i].h * 0.5f - w->round;
+		w->w = w->w < 0 ? 0 : w->w;
+		w->h = w->h < 0 ? 0 : w->h;
+		w->reach = waves[i].reach;
+		w->front = 4 + waves[i].t * waves[i].quick;
+		w->k = 6.2831853f / waves[i].length;
+		w->high = waves[i].high * (1 - t) * (1 - t);
+		all = (int)waves[i].reach + 2;
+		x1 = waves[i].x - all < x1 ? waves[i].x - all : x1;
+		y1 = waves[i].y - all < y1 ? waves[i].y - all : y1;
+		x2 = waves[i].x + waves[i].w + all > x2 ? waves[i].x + waves[i].w + all : x2;
+		y2 = waves[i].y + waves[i].h + all > y2 ? waves[i].y + waves[i].h + all : y2;
 		n++;
 	}
 	if (!n || width < 64)
@@ -1595,18 +1694,24 @@ static void water(const SCREEN *s, uint32_t *out, int width, int height, bool by
 	memset(&o, 0, sizeof(o));
 	o.width = width;
 	o.height = height;
+	o.ly = s->dy;                           /* the menu bar stays dry */
 	o.x2 = width;
-	o.y1 = o.ly = s->dy;                    /* the menu bar stays dry */
 	o.y2 = height;
 	o.parts = n;
 	if (by_gpu)
 	{
 		from = some((size_t)width * height * 4);
-		r = some(sizeof(ring));
+		r = some(sizeof(wave));
 		if (!from || !r)
 			return;                 /* next time there is room */
-		memcpy(r, ring, sizeof(ring));
+		memcpy(r, wave, sizeof(wave));
 		go(GPU_KEEP, &o, out, from, NULL, NULL, NULL, NULL);
+		o.x1 = x1 < 0 ? 0 : x1;
+		o.y1 = y1 < s->dy ? s->dy : y1;
+		o.x2 = x2 > width ? width : x2;
+		o.y2 = y2 > height ? height : y2;
+		if (o.x1 >= o.x2 || o.y1 >= o.y2)
+			return;
 		go(GPU_WATER, &o, out, from, r, NULL, NULL, NULL);
 		return;
 	}
@@ -1619,19 +1724,25 @@ static void water(const SCREEN *s, uint32_t *out, int width, int height, bool by
 			return;
 	}
 	memcpy(was, out, (size_t)width * height * 4);
-	for (y = o.y1; y < o.y2; y++)
-		for (x = 0; x < width; x++)
+	for (y = y1 < s->dy ? s->dy : y1; y < y2 && y < height; y++)
+		for (x = x1 < 0 ? 0 : x1; x < x2 && x < width; x++)
 			px_water(x, y, &o, out, was, r);
 }
 
 static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (*one)(const SCREEN *, const LAYER *, uint32_t *, int, int, bool, bool), bool by_gpu)
 {
 	struct fly *f;
-	int i;
+	int i, above;
 
-	for (i = 0; i < FLIES; i++)             /* they go away behind all the others */
-		if (flies[i].state == LEAVING && flies[i].base == s->base)
-			fly_draw(&flies[i], out, width, height, by_gpu);
+	/* what is below the water, and the waves on it */
+	for (above = 0; above < 2 * FLIES; above++)
+		for (i = 0; i < FLIES; i++)
+			if (flies[i].state == LEAVING && flies[i].base == s->base && flies[i].above == above)
+				fly_draw(&flies[i], out, width, height, by_gpu);
+	for (i = 0; i < s->n; i++)
+		if (s->l[i].id < DIALOG && (f = fly_of(s, s->l[i].id)) && fly_under(f))
+			fly_draw(f, out, width, height, by_gpu);
+	water(s, out, width, height, by_gpu);
 
 	for (i = 0; i < s->n; i++)
 	{
@@ -1640,7 +1751,8 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 
 		if (l->id < DIALOG && (f = fly_of(s, l->id)))
 		{
-			fly_draw(f, out, width, height, by_gpu);
+			if (!fly_under(f))
+				fly_draw(f, out, width, height, by_gpu);
 			continue;
 		}
 		if (l->moved)
@@ -1654,7 +1766,6 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 		}
 		one(s, l, out, width, height, l->id >= DIALOG || l->theme & 0x200, false);
 	}
-	water(s, out, width, height, by_gpu);
 	for (i = 0; i < s->overs; i++)
 		one(s, &s->over[i], out, width, height, true, true);
 	if (s->stray_used)

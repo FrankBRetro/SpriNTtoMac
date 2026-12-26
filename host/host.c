@@ -26,6 +26,8 @@
 #include "smp.h"
 #include "guest.h"
 #include "net.h"
+#include "audio.h"
+#include "midi.h"
 #include "layer.h"
 #include "gpu.h"
 #include "gl.h"
@@ -510,6 +512,8 @@ static void take_events(void)
 			smp_stop();
 			guest_stop();
 			net_stop();
+			audio_stop();
+			midi_quiet();
 			layer_reset();
 			gl_reset();
 			small_reset();
@@ -707,6 +711,7 @@ bool host_start(void)
 	pthread_attr_t a;
 
 	stopping = false;
+	layer_real_time();
 	pthread_attr_init(&a);
 	pthread_attr_setstacksize(&a, 8 << 20);
 #ifdef __APPLE__
@@ -900,6 +905,7 @@ void host_sound(int16_t *out, int n)
 	}
 	pthread_mutex_unlock(&lock);
 	guest_sound(out, n);
+	audio_mix(out, n, sndrate);
 }
 
 int host_sound_rate(void)

@@ -35,6 +35,7 @@
 #include "stMemory.h"
 #include "host.h"
 #include "guest.h"
+#include "midi.h"
 
 extern char **environ;
 
@@ -43,6 +44,7 @@ extern char **environ;
 #define PIXELS (1280 * 1024)
 #define EVENTS 512              /* a power of two, as the next one */
 #define SOUND 16384
+#define MIDI 16384              /* bytes, a power of two: whole messages, each with its length */
 #define PATH 4096
 
 /*
@@ -59,7 +61,7 @@ extern char **environ;
 enum { GST_OPEN = 80, GST_CLOSE, GST_INFO, GST_DRAW, GST_FOCUS, GST_MOUSE, GST_TELL };
 enum { T_RESET, T_PAUSE, T_DISK_A, T_DISK_B, T_JOYSTICK };
 enum { E_NOT_HERE = -1, E_TOO_MANY = -2, E_FOLDER = -3, E_TOS = -4, E_DISK = -5, E_START = -6 };
-enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK };
+enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_MIDI };
 
 typedef struct
 {
@@ -72,6 +74,9 @@ typedef struct
 
 	atomic_uint snd_in, snd_out;
 	int16_t snd[SOUND][2];
+
+	atomic_uint midi_in, midi_out;
+	uint8_t midi[MIDI];
 
 	atomic_int up, quit, pause;
 	atomic_int fps, busy;           /* the last second: pictures, percent */
@@ -833,6 +838,13 @@ static void take(GUEST *g)
 		case EV_RESET:    host_reset(); break;
 		case EV_DISK:     host_disk(a, g->disk[a & 1]); break;
 		case EV_JOYSTICK: host_joystick_keys(a); break;
+		case EV_MIDI:
+		{
+			uint8_t m = (uint8_t)a;
+
+			host_midi_in(&m, 1);
+			break;
+		}
 		}
 	}
 	atomic_store(&g->out, at);
@@ -854,6 +866,71 @@ static void give_picture(GUEST *g)
 	atomic_store(&g->shown, count << 2 | n);
 }
 
+/* ---- MIDI: from the guest's process to ours, and the other way ---- */
+
+static GUEST *mine;
+
+static void midi_put(const uint8_t *m, int n)
+{
+	unsigned in = atomic_load(&mine->midi_in);
+	int i;
+
+	if (MIDI - (in - atomic_load(&mine->midi_out)) < (unsigned)n + 2)
+		return;
+	mine->midi[in++ % MIDI] = (uint8_t)(n >> 8);
+	mine->midi[in++ % MIDI] = (uint8_t)n;
+	for (i = 0; i < n; i++)
+		mine->midi[in++ % MIDI] = m[i];
+	atomic_store(&mine->midi_in, in);
+}
+
+/* often, from the front end; false: there is no guest */
+bool guest_midi(void (*to)(const uint8_t *message, int n))
+{
+	static uint8_t m[MIDI];
+	bool any = false;
+	int k, i, n;
+
+	if (is_guest)
+		return false;
+	pthread_mutex_lock(&lock);
+	for (k = 0; k < MOST; k++)
+	{
+		GUEST *g = slot[k].g;
+		unsigned at;
+
+		if (!g)
+			continue;
+		any = true;
+		for (at = atomic_load(&g->midi_out); at != atomic_load(&g->midi_in); )
+		{
+			n = g->midi[at % MIDI] << 8 | g->midi[(at + 1) % MIDI];
+			at += 2;
+			for (i = 0; i < n && i < MIDI; i++)
+				m[i] = g->midi[at++ % MIDI];
+			atomic_store(&g->midi_out, at);
+			midi_instrument(m, i);
+			to(m, i);
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return any;
+}
+
+/* what an instrument sends goes to the Atari whose window is in front. false: none is */
+bool guest_midi_in(const uint8_t *m, int n)
+{
+	bool there;
+	int i;
+
+	pthread_mutex_lock(&lock);
+	there = !is_guest && front >= 0 && slot[front].g;
+	for (i = 0; there && i < n; i++)
+		event(&slot[front], EV_MIDI, m[i], 0);
+	pthread_mutex_unlock(&lock);
+	return there;
+}
+
 void guest_main(int argc, const char *const *argv)
 {
 	pid_t parent = getppid();
@@ -872,6 +949,9 @@ void guest_main(int argc, const char *const *argv)
 	g = mmap(NULL, sizeof(GUEST), PROT_READ | PROT_WRITE, MAP_SHARED, FD_SHARED, 0);
 	if (g == MAP_FAILED || !host_init(argv + 2) || !host_start())
 		_exit(1);
+	mine = g;
+	midi_at_once = false;
+	host_midi(midi_put);
 	atomic_store(&g->up, 1);
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	last = ts.tv_sec + ts.tv_nsec / 1e9;

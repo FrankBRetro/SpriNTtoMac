@@ -34,6 +34,11 @@ const char Midi_fileid[] = "Hatari midi.c";
 #include "file.h"
 #include "acia.h"
 #include "video.h"
+#if SPRINT_HOST
+extern void midi_out(uint8_t byte);	/* SpriNTtoMac: host/midi.c */
+extern int midi_in(void);
+extern bool midi_at_once;
+#endif
 
 
 #define ACIA_SR_INTERRUPT_REQUEST  0x80
@@ -270,6 +275,18 @@ void Midi_Data_WriteByte(void)
 
 	MIDI_UpdateIRQ ();
 
+#if SPRINT_HOST
+	midi_out(nTxDataByte);
+	/* a program that sends waits in the system until the port is free: not here, where nothing */
+	/* is really on its way. An ST in a window has the real speed (Notator wants that) */
+	if (midi_at_once)
+	{
+		MidiStatusRegister |= ACIA_SR_TX_EMPTY;
+		TSR_Complete_Time = CyclesGlobalClockCounter;
+		MIDI_UpdateIRQ ();
+	}
+	return;
+#endif
 	if (!ConfigureParams.Midi.bEnableMidi)
 		return;
 
@@ -312,7 +329,12 @@ void Midi_InterruptHandler_Update(void)
 	}
 
 	/* Read the bytes in, if we have any */
+#if SPRINT_HOST
+	/* the next one when this one has been read: the machine may be busy */
+	nInChar = (MidiStatusRegister & ACIA_SR_RX_FULL) ? EOF : midi_in();
+#else
 	nInChar = Midi_Host_ReadByte();
+#endif
 	if (nInChar != EOF)
 	{
 		LOG_TRACE(TRACE_MIDI, "MIDI: read byte -> $%x\n", nInChar);

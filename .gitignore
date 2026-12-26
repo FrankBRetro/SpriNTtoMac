@@ -6,4 +6,5 @@ apps/*/BUILD.*
 apps/*/FORMS.*
 apps/demos/*.app
 apps/stapley/*.app
-apps/stapley/*.app
+apps/midi/*.app
+apps/mixer/*.app

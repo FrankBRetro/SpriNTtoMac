@@ -17,7 +17,9 @@ using namespace metal;
 #define OWN thread
 #define FN static inline
 #define F_POW(a, b) pow(a, b)
+#undef F_SQRT
 #define F_SQRT(a)   sqrt(a)
+#undef F_EXP
 #define F_EXP(a)    exp(a)
 #else
 #include <math.h>
@@ -26,7 +28,9 @@ using namespace metal;
 #define OWN
 #define FN static inline
 #define F_POW(a, b) powf(a, b)
+#undef F_SQRT
 #define F_SQRT(a)   sqrtf(a)
+#undef F_EXP
 #define F_EXP(a)    expf(a)
 #endif
 

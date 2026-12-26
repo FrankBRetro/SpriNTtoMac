@@ -142,7 +142,7 @@ uint8_t *SprintHost_Memory(void)
 
 void smp_init(char *const *list, int n, int count)
 {
-	long cores = sysconf(_SC_NPROCESSORS_ONLN);
+	long cores = getenv("SPRINT_CORES") ? atol(getenv("SPRINT_CORES")) : sysconf(_SC_NPROCESSORS_ONLN);  /* the first is for tests */
 	int i;
 
 	if (is_other)

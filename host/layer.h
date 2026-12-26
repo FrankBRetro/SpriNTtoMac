@@ -69,6 +69,7 @@ void layer_compose(uint32_t base, uint32_t *out, int width, int height);
 const LAYER *layer_window(uint32_t base, int id);
 bool layer_covers(uint32_t base, int x, int y);
 void layer_reset(void);
+void layer_real_time(void);              /* what moves goes by the clock, not by the pictures */
 int layer_who(void);                    /* the number of the running process */
 uint32_t layer_running(void);           /* for the tests: where the kernel's 'curproc' is */
 /* for the next pictures: as layer_fine() will be asked for them */

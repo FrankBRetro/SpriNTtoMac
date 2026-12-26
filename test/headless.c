@@ -13,6 +13,10 @@
  *   t<n>        n seconds on a thread, at the right speed
  *   j<n>        n pictures while the mouse circles and a key is tapped
  *   P           where the processor is, 12 times
+ *   a<file>     from now on the sound goes there, too: 16 bits, stereo, as this machine has them
+ *   @<n>        run until <folder>/DONE.REQ is there, or n pictures without a new wish:
+ *   (setting shots=<folder>: a program writes a name to SHOT.REQ there, and gets <name>.ppm)
+ *   (setting midi=<file>: what is sent to the MIDI port, as text)
  *   R           reset                 v<dx>,<dy>  move the captured mouse
  */
 #include <stdio.h>
@@ -25,10 +29,24 @@
 #include "../host/smp.h"
 #include "../host/guest.h"
 #include "../host/layer.h"
+#include "../host/midi.h"
 
 extern uint8_t *SprintHost_Memory(void);
 
 static int loudest;
+static FILE *record, *midi_log;
+static long frames_run;
+
+static void midi_text(const uint8_t *m, int n)
+{
+	int i;
+
+	fprintf(midi_log, "%ld:", frames_run);
+	for (i = 0; i < n; i++)
+		fprintf(midi_log, " %02x", m[i]);
+	fputc('\n', midi_log);
+	fflush(midi_log);
+}
 
 static void run(int n)
 {
@@ -46,6 +64,9 @@ static void run(int n)
 		host_frame();
 		r = (int)(host_sound_rate() / host_rate());
 		host_sound(s, r < 2048 ? r : 2048);
+		frames_run++;
+		if (record)
+			fwrite(s, 4, r < 2048 ? r : 2048, record);
 		for (i = 0; i < r * 2 && i < 4096; i++)
 			loudest = abs(s[i]) > loudest ? abs(s[i]) : loudest;
 	}
@@ -80,6 +101,43 @@ static bool never(int code)
 	return false;
 }
 
+static bool wished(void)
+{
+	static char req[600], name[700];
+	char n[60];
+	const char *d = host_setting("shots");
+	FILE *f;
+
+	if (!d)
+		return false;
+	snprintf(req, sizeof(req), "%s/SHOT.REQ", d);
+	f = fopen(req, "r");
+	if (!f)
+		return false;
+	if (fscanf(f, "%59s", n) != 1)
+	{
+		fclose(f);
+		return false;
+	}
+	fclose(f);
+	snprintf(name, sizeof(name), "%s/%s.ppm", d, n);
+	write_ppm(name);
+	remove(req);
+	return true;
+}
+
+static bool finished(void)
+{
+	char name[600];
+	FILE *f;
+
+	snprintf(name, sizeof(name), "%s/DONE.REQ", host_setting("shots"));
+	f = fopen(name, "r");
+	if (f)
+		fclose(f);
+	return f != NULL;
+}
+
 static void click(int b)
 {
 	host_button(b, true);
@@ -106,6 +164,8 @@ int main(int argc, char **argv)
 		return 1;
 	if (host_setting("dots"))       /* 1 or 2, and c: red, green and blue apart */
 		host_dots(atoi(host_setting("dots")), strchr(host_setting("dots"), 'c') != NULL);
+	if (host_setting("midi") && (midi_log = fopen(host_setting("midi"), "w")) != NULL)
+		host_midi(midi_text);
 	for (i++; i < argc; i++)
 	{
 		const char *a = argv[i];
@@ -114,6 +174,18 @@ int main(int argc, char **argv)
 		{
 		case 'w': run(atoi(a + 1)); frames += atoi(a + 1); break;
 		case 's': write_ppm(a + 1); break;
+		case '@':
+			for (k = 0; k < atoi(a + 1) && !finished(); k += 5)
+			{
+				run(5);
+				frames += 5;
+				if (wished())
+					k = 0;
+			}
+			printf("%s\n", finished() ? "finished" : "STUCK");
+			fflush(stdout);
+			break;
+		case 'a': record = fopen(a + 1, "wb"); break;
 		case 'G':                       /* memory, for a look at the kernel */
 		{
 			FILE *f = fopen(a + 1, "wb");

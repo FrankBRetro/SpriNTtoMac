@@ -10,9 +10,10 @@ echo "== SpriNTtoMac.app"
 cc -O2 -Wall -fobjc-arc -mmacosx-version-min=12.0 -I"$TOP/host" -Imac -c mac/main.m -o "$B/obj/main.o"
 cc -O2 -Wall -fobjc-arc -mmacosx-version-min=12.0 -I"$TOP/host" -Imac -c mac/gpu.m -o "$B/obj/metal.o"
 cc -O2 -Wall -fobjc-arc -mmacosx-version-min=12.0 -I"$TOP/host" -Imac -c mac/metalgl.m -o "$B/obj/metalgl.o"
+cc -O2 -Wall -fobjc-arc -mmacosx-version-min=12.0 -I"$TOP/host" -Imac -c mac/midi.m -o "$B/obj/macmidi.o"
 mkdir -p "$APP/Contents/MacOS" "$R"
-c++ -mmacosx-version-min=12.0 -o "$APP/Contents/MacOS/SpriNTtoMac" "$B/obj/main.o" "$B/obj/metal.o" "$B/obj/metalgl.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/layer.o" "$B/obj/theme.o" "$B/obj/wall.o" "$B/obj/small.o" "$B/obj/spread.o" "$B/obj/clip.o" "$B/obj/robot.o" "$B/obj/gpu.o" "$B/obj/gl.o" "$B/obj/glsoft.o" $OBJ \
-	-lz -framework Cocoa -framework QuartzCore -framework Metal -framework AudioToolbox 2>"$B/link.log" || { cat "$B/link.log"; exit 1; }
+c++ -mmacosx-version-min=12.0 -o "$APP/Contents/MacOS/SpriNTtoMac" "$B/obj/main.o" "$B/obj/metal.o" "$B/obj/metalgl.o" "$B/obj/macmidi.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/audio.o" "$B/obj/hostmidi.o" "$B/obj/layer.o" "$B/obj/theme.o" "$B/obj/wall.o" "$B/obj/small.o" "$B/obj/spread.o" "$B/obj/clip.o" "$B/obj/robot.o" "$B/obj/gpu.o" "$B/obj/gl.o" "$B/obj/glsoft.o" "$B/obj/crew.o" $OBJ \
+	-lz -framework Cocoa -framework QuartzCore -framework Metal -framework AudioToolbox -framework AVFoundation -framework CoreMIDI 2>"$B/link.log" || { cat "$B/link.log"; exit 1; }
 cp mac/Info.plist "$APP/Contents/Info.plist"
 cp rom/tos.img machine.cnf COPYING mac/Credits.html host/pixel.h mac/gpu.metal host/shade.h mac/gl.metal "$R/"
 if [ -d "$C" ]

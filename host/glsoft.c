@@ -10,6 +10,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gl.h"
+#include "crew.h"
+
+/*
+ * All of the machine's processors draw, if they are on: first each takes a part of the
+ * triangles and finds out in which strips of the picture they are, then each takes a strip
+ * and draws what is there, in the order in which it came.  So the picture is the same,
+ * whoever draws.
+ */
+#define STRIP   16              /* lines */
+#define SHARE   2048            /* triangles, lines or points */
+
+typedef struct { uint32_t *p; int n, room; } HEAP;      /* what is in one strip, of one share: its number */
+
+typedef struct { int draw, first, count; } WORK;        /* a share: things first to first + count of a DRAW */
 
 typedef struct
 {
@@ -17,6 +31,14 @@ typedef struct
 	size_t room;
 	uint32_t *pic;                  /* 0xAARRGGBB */
 	float *depth;
+	/* for the picture that is drawn now */
+	const SCENE *scene;
+	uint32_t clear;
+	WORK *work;
+	int works, workroom, strips;
+	HEAP *heap;                     /* works * strips */
+	int heaps;
+	bool lost;                      /* there was no memory for one of them */
 } SOFT;
 
 /* a corner on its way: where it is in the picture before the division, and what goes with it */
@@ -36,7 +58,12 @@ static void *soft_open(void)
 static void soft_close(void *own)
 {
 	SOFT *s = own;
+	int i;
 
+	for (i = 0; i < s->heaps; i++)
+		free(s->heap[i].p);
+	free(s->heap);
+	free(s->work);
 	free(s->pic);
 	free(s->depth);
 	free(s);
@@ -152,7 +179,7 @@ static S place(const DRAW *d, const SOFT *s, const V *v)
 	return r;
 }
 
-static void triangle(SOFT *s, const DRAW *d, const V *a, const V *b, const V *c)
+static void triangle(SOFT *s, const DRAW *d, int top, int end, const V *a, const V *b, const V *c)
 {
 	const V *v[3] = { a, b, c };
 	S p[3];
@@ -175,9 +202,9 @@ static void triangle(SOFT *s, const DRAW *d, const V *a, const V *b, const V *c)
 	if (!(x2 >= 0) || !(y2 >= 0) || !(x1 < s->w) || !(y1 < s->h))
 		return;
 	ix1 = x1 < 0 ? 0 : (int)x1;
-	iy1 = y1 < 0 ? 0 : (int)y1;
+	iy1 = y1 < top ? top : (int)y1;
 	ix2 = x2 > s->w - 1 ? s->w - 1 : (int)x2;
-	iy2 = y2 > s->h - 1 ? s->h - 1 : (int)y2;
+	iy2 = y2 > end - 1 ? end - 1 : (int)y2;
 	for (y = iy1; y <= iy2; y++)
 		for (x = ix1; x <= ix2; x++)
 		{
@@ -215,7 +242,7 @@ static void triangle(SOFT *s, const DRAW *d, const V *a, const V *b, const V *c)
 
 static float inside(const V *v) { return v->z + v->w; }         /* not negative: in front of the near plane */
 
-static void clipped(SOFT *s, const DRAW *d, const V *v)
+static void clipped(SOFT *s, const DRAW *d, int top, int end, const V *v)
 {
 	V out[4];
 	int i, n = 0;
@@ -232,10 +259,10 @@ static void clipped(SOFT *s, const DRAW *d, const V *v)
 	}
 	for (i = 2; i < n; i++)
 		if (out[0].w > 0 && out[i - 1].w > 0 && out[i].w > 0)
-			triangle(s, d, &out[0], &out[i - 1], &out[i]);
+			triangle(s, d, top, end, &out[0], &out[i - 1], &out[i]);
 }
 
-static void line(SOFT *s, const DRAW *d, V a, V b)
+static void line(SOFT *s, const DRAW *d, int top, int end, V a, V b)
 {
 	C4 white = { 1, 1, 1, 1 };
 	S p, q;
@@ -261,7 +288,7 @@ static void line(SOFT *s, const DRAW *d, V a, V b)
 		P3 e, no = { 0, 0, 1 };
 		C4 c;
 
-		if (x < 0 || y < 0 || x >= s->w || y >= s->h || !visible(s, d, x, y, z))
+		if (x < 0 || y < top || x >= s->w || y >= end || !visible(s, d, x, y, z))
 			continue;
 		m = between(&a, &b, t);
 		e.x = m.a[V_EX];
@@ -275,7 +302,7 @@ static void line(SOFT *s, const DRAW *d, V a, V b)
 	}
 }
 
-static void point(SOFT *s, const DRAW *d, const V *v)
+static void point(SOFT *s, const DRAW *d, int top, int end, const V *v)
 {
 	C4 white = { 1, 1, 1, 1 }, c;
 	P3 e, n = { 0, 0, 1 };
@@ -307,7 +334,7 @@ static void point(SOFT *s, const DRAW *d, const V *v)
 		{
 			C4 k = c;
 
-			if (x < 0 || y < 0 || x >= s->w || y >= s->h || !visible(s, d, x, y, p.z))
+			if (x < 0 || y < top || x >= s->w || y >= end || !visible(s, d, x, y, p.z))
 				continue;
 			f = small > 0 ? small : s_point((x + 0.5f - p.x) / r, (y + 0.5f - p.y) / r);
 			if (f <= 0 || (d->blend == B_NONE && !small && f < 0.1f))
@@ -324,12 +351,126 @@ static void point(SOFT *s, const DRAW *d, const V *v)
 		}
 }
 
+static int corners(const DRAW *d)
+{
+	return d->what == D_TRIANGLES ? 3 : d->what == D_LINES ? 2 : 1;
+}
+
+/* Which lines of the picture may it touch?  false: none.  Rather too many than too few. */
+static bool lines_of(SOFT *s, const DRAW *d, const CORNER3 *c, int *y1, int *y2)
+{
+	int i, of = corners(d);
+	float low = 1e9f, high = -1e9f, wide = 1, area;
+	S p[3];
+	V v;
+
+	for (i = 0; i < of; i++)
+	{
+		v.x = s_all(&d->world, 0, c[i].x, c[i].y, c[i].z);
+		v.y = s_all(&d->world, 1, c[i].x, c[i].y, c[i].z);
+		v.z = s_all(&d->world, 2, c[i].x, c[i].y, c[i].z);
+		v.w = s_all(&d->world, 3, c[i].x, c[i].y, c[i].z);
+		if (!(v.z + v.w > 1e-6f) || !(v.w > 0))         /* it is cut: let the others see */
+		{
+			*y1 = 0;
+			*y2 = s->h - 1;
+			return true;
+		}
+		p[i] = place(d, s, &v);
+		low = fminf(low, p[i].y);
+		high = fmaxf(high, p[i].y);
+	}
+	if (of == 1)
+	{
+		P3 e = s_eye(&d->world, c->x, c->y, c->z);
+
+		wide += s_pointsize(&d->world, -e.z);
+	}
+	if (of == 3)
+	{
+		area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+		/* a side that is not shown; not for thin ones, where a rounding error decides */
+		if (d->cull && fabsf(area) > 1e-3f && ((area < 0) != d->clockwise) == (d->cull == 2))
+			return false;
+	}
+	if (!(high + wide >= 0) || !(low - wide < s->h))
+		return false;
+	*y1 = low - wide < 0 ? 0 : (int)(low - wide);
+	*y2 = high + wide > s->h - 1 ? s->h - 1 : (int)(high + wide);
+	return true;
+}
+
+/* a share of the triangles into the strips */
+static void sort(void *own, int n)
+{
+	SOFT *s = own;
+	const WORK *w = &s->work[n];
+	const DRAW *d = &s->scene->draw[w->draw];
+	int i, k, y1, y2, of = corners(d);
+
+	for (i = 0; i < w->count; i++)
+		if (lines_of(s, d, d->corner + d->first + (w->first + i) * of, &y1, &y2))
+			for (k = y1 / STRIP; k <= y2 / STRIP; k++)
+			{
+				HEAP *h = &s->heap[n * s->strips + k];
+
+				if (h->n == h->room)
+				{
+					uint32_t *more = realloc(h->p, (size_t)(h->room * 2 + 64) * sizeof(*more));
+
+					if (!more)
+					{
+						s->lost = true;
+						continue;
+					}
+					h->p = more;
+					h->room = h->room * 2 + 64;
+				}
+				h->p[h->n++] = (uint32_t)(w->first + i);
+			}
+}
+
+/* all that is in one strip */
+static void strip(void *own, int k)
+{
+	SOFT *s = own;
+	int top = k * STRIP, end = top + STRIP > s->h ? s->h : top + STRIP, n, i, j;
+	size_t x;
+
+	for (x = (size_t)top * s->w; x < (size_t)end * s->w; x++)
+	{
+		s->pic[x] = s->clear;
+		s->depth[x] = 1;
+	}
+	for (n = 0; n < s->works; n++)
+	{
+		const DRAW *d = &s->scene->draw[s->work[n].draw];
+		const HEAP *h = &s->heap[n * s->strips + k];
+		int of = corners(d);
+		V v[3];
+
+		for (i = 0; i < h->n; i++)
+		{
+			const CORNER3 *c = d->corner + d->first + (size_t)h->p[i] * of;
+
+			for (j = 0; j < of; j++)
+				v[j] = vertex(&d->world, c + j);
+			if (of == 3)
+				clipped(s, d, top, end, v);
+			else if (of == 2)
+				line(s, d, top, end, v[0], v[1]);
+			else
+				point(s, d, top, end, v);
+		}
+	}
+}
+
 static bool soft_draw(void *own, const SCENE *sc)
 {
 	SOFT *s = own;
-	size_t n = (size_t)sc->w * sc->h, i;
+	size_t n = (size_t)sc->w * sc->h;
 	uint32_t c = (uint32_t)(s_clamp(sc->clear[3]) * 255 + 0.5f);
-	int k, j;
+	int k, i, need;
 
 	if (n > s->room)
 	{
@@ -345,32 +486,46 @@ static bool soft_draw(void *own, const SCENE *sc)
 	s->h = sc->h;
 	for (k = 0; k < 3; k++)
 		c = c << 8 | (uint32_t)(s_clamp(sc->clear[k]) * s_clamp(sc->clear[3]) * 255 + 0.5f);
-	for (i = 0; i < n; i++)
-	{
-		s->pic[i] = c;
-		s->depth[i] = 1;
-	}
+	s->clear = c;
+	s->scene = sc;
+	s->strips = (s->h + STRIP - 1) / STRIP;
+	s->works = 0;
+	s->lost = false;
 	for (k = 0; k < sc->draws; k++)
 	{
-		const DRAW *d = &sc->draw[k];
-		const CORNER3 *p = d->corner + d->first;
-		V v[3];
+		int all = sc->draw[k].count / corners(&sc->draw[k]);
 
-		for (j = 0; j < d->count; j++)
+		for (i = 0; i < all; i += SHARE)
 		{
-			int of = d->what == D_TRIANGLES ? 3 : d->what == D_LINES ? 2 : 1;
+			if (s->works == s->workroom)
+			{
+				WORK *more = realloc(s->work, (size_t)(s->workroom * 2 + 64) * sizeof(*more));
 
-			v[j % of] = vertex(&d->world, p + j);
-			if (j % of != of - 1)
-				continue;
-			if (of == 3)
-				clipped(s, d, v);
-			else if (of == 2)
-				line(s, d, v[0], v[1]);
-			else
-				point(s, d, v);
+				if (!more)
+					return false;
+				s->work = more;
+				s->workroom = s->workroom * 2 + 64;
+			}
+			s->work[s->works].draw = k;
+			s->work[s->works].first = i;
+			s->work[s->works++].count = all - i < SHARE ? all - i : SHARE;
 		}
 	}
+	need = s->works * s->strips;
+	if (need > s->heaps)
+	{
+		HEAP *more = realloc(s->heap, (size_t)need * sizeof(*more));
+
+		if (!more)
+			return false;
+		memset(more + s->heaps, 0, (size_t)(need - s->heaps) * sizeof(*more));
+		s->heap = more;
+		s->heaps = need;
+	}
+	for (i = 0; i < need; i++)
+		s->heap[i].n = 0;
+	crew_for(s->works, sort, s);
+	crew_for(s->strips, strip, s);
 	return true;
 }
 

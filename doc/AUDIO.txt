@@ -1,0 +1,41 @@
+SOUND OF SEVERAL PROGRAMS AT ONCE
+
+U:\DEV\AUDIO
+  Every program that opens it has a sound of its own, with a rate, a format and
+  a volume of its own. The Mac mixes all of them, together with the sound of the
+  machine itself and of the STs in windows. Up to 64 at the same time.
+
+  In MShell:  cp SONG.WAV /dev/audio      (or cat SONG.WAV > /dev/audio &)
+  plays a WAV file with 8 or 16 bits: the device reads its head.
+
+  In a program: include/spraudio.h of SpriNT, which may be used in any program.
+
+    long h = Fopen("U:\\DEV\\AUDIO", 1);     < 0: this system does not have it
+    long v = 22050;
+    Fcntl((short)h, (long)&v, AUDIO_RATE);  44100, 16 bits, stereo if you say nothing
+    Fwrite((short)h, bytes, samples);       waits while there is enough
+    Fcntl((short)h, 0L, AUDIO_DRAIN);       waits until all of it has been heard
+    Fclose((short)h);
+
+  Without waiting: Fopen(..., 1 | 0x100), then Fwrite() returns how much it has
+  taken, and Fselect() says when there is room. AUDIO_PLAYED says how many frames
+  have been heard: that is the clock for a film.
+
+  AUDIO_LIST, AUDIO_VOLUME_OF and AUDIO_MASTER are for a mixer: all streams, with
+  their programs, their loudness, and their volumes.
+
+THE SOUND CALLS OF THE XBIOS
+  Locksnd(), Setbuffer(), Setmode(), Devconnect(), Buffoper(), Buffptr(),
+  Soundcmd(), Setinterrupt(): each program has them for itself, and is mixed with
+  the others. Locksnd() is never refused because of another program. There is no
+  recording and no DSP.
+
+  A program that writes to the sound hardware itself is heard as before, but there
+  is only one of that.
+
+ON THE ST, STE, TT AND FALCON
+  U:\DEV\AUDIO is not there yet, and the XBIOS calls are the ROM's. A program must
+  live with Fopen() < 0, and can use the same code later.
+
+TEST
+  AUDTEST.TOS (sprint/tests): 17 checks, and a chord of three sounds.

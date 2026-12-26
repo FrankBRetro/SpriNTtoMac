@@ -1,0 +1,26 @@
+MIDI
+
+What a program sends to the MIDI port of the Atari is played by the Mac, with the
+synthesizer that is a part of macOS and its instruments of General MIDI. All ways
+lead there: Midiws(), Bconout(3, ...), U:\DEV\MIDI, and the hardware at $FFFFFC04.
+STs in windows have it, too, so sequencers that use the hardware work there.
+
+THE MENU  Machine > MIDI
+  Play with the Mac's Instruments     off: only the ports below
+  Old Program: Instruments of a Roland MT-32
+                                      programs from before General MIDI choose their
+                                      instruments by the numbers of an MT-32; they
+                                      become the ones that sound most like them
+  Silence                             if a note stays
+  Send to ...                         instruments and programs that the Mac knows
+  Listen to ...                       keyboards: what they play comes to the machine
+                                      (to the ST whose window is in front, if one is)
+
+  The other programs of the Mac see a port "SpriNTtoMac" in both directions.
+
+MIDIPLAY.APP  (C:\APPS\MIDI)
+  Plays MIDI files (*.MID). A click on an instrument gives the channel another one,
+  a click on "on" makes it silent, a click on the bar goes to that place. Space:
+  play or pause, O: open, Q: quit. It only uses the system, so it works on every
+  Atari with GEM and an instrument at the port.
+  PRELUDE.MID is J. S. Bach's prelude in C (1722); tune.py writes it.

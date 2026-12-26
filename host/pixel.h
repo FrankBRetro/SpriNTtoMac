@@ -64,13 +64,18 @@ typedef struct
 	uint key;
 } SEEPART;
 
-/* a wave that goes round x,y in the picture, which is water then */
+/*
+ * The waves that one window makes when it goes into the water or comes out: they begin at
+ * its edge, with round corners, and go outwards, and inwards over the window
+ */
 typedef struct
 {
-	float x, y;
-	float at, wide;                 /* its radius; how wide the ring is */
+	float x, y;                     /* its middle */
+	float w, h, round;              /* half its size without the corners, and those */
+	float reach, front;             /* not further out than this; so far they have come */
+	float k;                        /* 2 pi / the length of a wave */
 	float high;                     /* so many pixels are moved at most */
-} RING;
+} WAVES;
 
 /* one step: for all pixels from x1,y1 to x2,y2 */
 typedef struct
@@ -344,7 +349,7 @@ FN void px_bar(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DEV 
 /*
  * A window on its way: its picture, lw x bw, at lx,ly in another size.  bx, by: how far
  * it is in the picture from one quarter of a pixel here to the next, 1/65536; parts: how
- * much one sees of it, 0 to 256
+ * much one sees of it, 0 to 256; soft: how much of the water's colour, tint, is in it
  */
 FN void px_fly(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *pic)
 {
@@ -372,7 +377,8 @@ FN void px_fly(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *pic)
 		}
 	}
 	if (seen)
-		*d = 0xff000000u | px_mix(*d, r / seen << 16 | g / seen << 8 | b / seen, (int)seen * o->parts / 16);
+		*d = 0xff000000u | px_mix(*d, px_mix(r / seen << 16 | g / seen << 8 | b / seen, o->tint, o->soft),
+		                          (int)seen * o->parts / 16);
 }
 
 FN void px_keep(int x, int y, FIX STEP *o, DEV const uint *out, DEV uint *to)
@@ -380,25 +386,47 @@ FN void px_keep(int x, int y, FIX STEP *o, DEV const uint *out, DEV uint *to)
 	to[y * o->width + x] = out[y * o->width + x];
 }
 
-/* The picture as seen through water with 'parts' rings in it; 'from' is what it was */
-FN void px_water(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *from, DEV const RING *ring)
+/* The picture as seen through water with the waves of 'parts' windows in it, which add up
+ * where they meet; 'from' is what it was */
+FN void px_water(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *from, DEV const WAVES *wave)
 {
-	float ox = 0.0f, oy = 0.0f, light = 0.0f, dx, dy, r, d, v;
+	float ox = 0.0f, oy = 0.0f, light = 0.0f, dx, dy, ax, ay, r, d, e, m, v, c1, p1;
 	int k, sx, sy, fx, fy, x2, y2, c, add;
 	uint a, b, p;
 
 	for (k = 0; k < o->parts; k++)
 	{
-		dx = (float)x - ring[k].x;
-		dy = (float)y - ring[k].y;
-		r = F_SQRT(dx * dx + dy * dy);
-		d = (r - ring[k].at) / ring[k].wide;
-		if (r < 1.0f || d > 2.5f || d < -2.5f)
+		dx = (float)x - wave[k].x;
+		dy = (float)y - wave[k].y;
+		ax = (dx < 0.0f ? -dx : dx) - wave[k].w;
+		ay = (dy < 0.0f ? -dy : dy) - wave[k].h;
+		ax = ax < 0.0f ? 0.0f : ax;
+		ay = ay < 0.0f ? 0.0f : ay;
+		if (ax > wave[k].round + wave[k].reach || ay > wave[k].round + wave[k].reach)
 			continue;
-		v = ring[k].high * F_EXP(-d * d) * F_SIN(d * 4.0f);
-		ox += v * dx / r;
-		oy += v * dy / r;
-		light += v;
+		r = F_SQRT(ax * ax + ay * ay);
+		if (r < 1.0f)
+			continue;
+		d = r - wave[k].round;
+		m = d < 0.0f ? wave[k].round : wave[k].reach;
+		e = d < 0.0f ? -d : d;                  /* so far from the edge */
+		if (e >= m || e >= wave[k].front)
+			continue;
+		p1 = (e - wave[k].front) * wave[k].k;
+		e = 1.0f - e / m;
+		e = e * e * (3.0f - 2.0f * e) * (p1 > -3.0f ? -p1 / 3.0f : 1.0f) * wave[k].high;
+		v = e * F_SIN(p1);
+		c1 = e * F_SIN(p1 + 1.5707963f);
+		if (d < 0.0f)
+		{
+			v = -v;
+			c1 = -c1;
+		}
+		dx = dx < 0.0f ? -ax / r : ax / r;
+		dy = dy < 0.0f ? -ay / r : ay / r;
+		ox += v * dx;
+		oy += v * dy;
+		light += c1 * (dx * 0.5f + dy * 0.85f);         /* it comes from above, on the left */
 	}
 	if (ox == 0.0f && oy == 0.0f)
 		return;
@@ -415,7 +443,8 @@ FN void px_water(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *from,
 	a = px_mix(from[sy * o->width + sx], from[sy * o->width + x2], fx);
 	b = px_mix(from[y2 * o->width + sx], from[y2 * o->width + x2], fx);
 	p = px_mix(a, b, fy);
-	add = (int)(light * 3.0f);                      /* the light comes from above */
+	add = (int)(light * 5.0f);
+	add = add > 28 ? add * 3 - 56 : add;            /* it glitters */
 	a = 0xffu;
 	for (k = 16; k >= 0; k -= 8)
 	{

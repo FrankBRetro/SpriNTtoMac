@@ -67,9 +67,9 @@ kernel void keep(AT, device const uint *out [[buffer(1)]], device uint *to [[buf
 }
 
 kernel void water(AT, device uint *out [[buffer(1)]], device const uint *from [[buffer(2)]],
-                  device const RING *ring [[buffer(3)]])
+                  device const WAVES *wave [[buffer(3)]])
 {
-	px_water(X, Y, &o, out, from, ring);
+	px_water(X, Y, &o, out, from, wave);
 }
 
 /* ---- the picture in the window ---- */

@@ -19,8 +19,10 @@
 #include "stMemory.h"
 #include "macvdi.h"
 #include "smp.h"
+#include "crew.h"
 #include "guest.h"
 #include "net.h"
+#include "audio.h"
 #include "layer.h"
 #include "gpu.h"
 #include "gl.h"
@@ -1041,7 +1043,17 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	*ret = 0;
 	if (smp_native(what, arg, STMemory_ReadLong(stack + 4), ret))
 		return true;
-	if (guest_native(what, stack, ret) || net_native(what, arg, ret))
+	if (what == 98)                 /* (processor) how long it has drawn for programs, in ticks: crew.h */
+	{
+		*ret = crew_worked((int)arg);
+		return true;
+	}
+	if (what == 99)                 /* (bits) the processors that are on */
+	{
+		crew_mask(arg);
+		return true;
+	}
+	if (guest_native(what, stack, ret) || net_native(what, arg, ret) || audio_native(what, arg, ret))
 		return true;
 	if (what == MV_INFO)
 	{

@@ -21,6 +21,8 @@ bool guest_keys_up(void);
 bool guest_button(int which, bool down);
 bool guest_move(int dx, int dy);
 void guest_at(void);                    /* the mouse is not captured */
+bool guest_midi(void (*to)(const uint8_t *message, int n));     /* theirs */
+bool guest_midi_in(const uint8_t *m, int n);
 void guest_sound(int16_t *out, int n);  /* adds theirs */
 
 /* main() asks: is this process a guest? Then it does not return */
