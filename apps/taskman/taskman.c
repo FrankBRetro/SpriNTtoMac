@@ -28,6 +28,11 @@
  *   the icon shows a live miniature of the window and its title shows the
  *   current figure ("CPU 42%", "Mem 28%"), both updated every sample.
  *
+ * SpriNT ('SprT' in the cookie jar): the column "Priority" has names for the levels
+ *   (Real time, Urgent, Display, Normal, Low, Idle), the dialog a button for each, all
+ *   threads of a program get the new one, and there is a graph for each processor.
+ *   On every other kernel: "Nice" and numbers, as before.
+ *
  * MagiC: u:\proc exists but Fcntl(PPROCADDR) is not supported, so there
  *   is no CPU time, priority or state per process.  TaskMan then takes the
  *   parent from the basepage (p_parent -> p_procid at 0x28), keeps memory,
@@ -246,6 +251,8 @@ static int   ntask, tcap;
 static int   proc_ok = 1;
 static int   nrows;             /* rows in the list (after filtering)  */
 static int   is_magic;          /* MagiC kernel ('MagX' cookie)        */
+static long  sprint;            /* SpriNT ('SprT' cookie): its version, 0x0100 is 1.0;
+                                   0: another kernel                   */
 static int   cpu_avail = 1;     /* kernel reports per-process CPU time */
 static int   cpu_sampled;       /* MagiC: CPU from the timer sampler   */
 static unsigned long ms_prev_total, ms_prev_stop;
@@ -358,11 +365,12 @@ enum { TAB_CPU, TAB_MEM, NTAB };
 static const char *tab_label[NTAB] = { "CPU", "Memory" };
 static const char *theme_label[2] = { "Dark", "Light" };
 
-static const COLDEF cpu_cols[] = {
+#define CPU_PRI 3                   /* the column that depends on the kernel */
+static COLDEF cpu_cols[] = {
     { "Process",  10, 0, K_NAME  },
     { "PID",       5, 1, K_PID   },
     { "PPID",      5, 1, K_PPID  },
-    { "Nice",      4, 1, K_NICE  },
+    { "Nice",      4, 1, K_NICE  },    /* SpriNT: "Priority" */
     { "State",     7, 0, K_STATE },
     { "% CPU",     7, 1, K_CPU   },
     { "CPU Time",  9, 1, K_TIME  },
@@ -394,6 +402,33 @@ static short last_slpos = -1, last_slsize = -1;
 
 enum { B_STOP, B_KILL, B_NICE, NBTN };
 static const char *btn_label[NBTN] = { "Stop", "Kill", "Nice..." };
+
+/* the levels of priority, the same as in the meter of the menu bar (PROCBAR.ACC),
+   and the nice values that they are.  Only for SpriNT: its first one is before everybody
+   else and its last one only when nobody wants to run.  On MiNT, MultiTOS and FreeMiNT a
+   nice value is a number and nothing more, and is shown as one */
+#define NLEVELS 6
+static const struct {
+    short nice;
+    const char *name;                       /* in the list */
+    const char *button;                     /* in the dialog */
+} level[NLEVELS] = {
+    { -20, "Real time", "Real time"  },
+    { -12, "Urgent",    "Urgent"     },
+    {  -6, "Display",   "Display"    },
+    {   0, "Normal",    "Normal"     },
+    {   8, "Low",       "Low"        },
+    {  20, "Idle",      "Idle only"  }
+};
+
+static int level_of(int nice)               /* -1: between two of them */
+{
+    int i;
+    for (i = 0; sprint && i < NLEVELS; i++)
+        if (level[i].nice == nice)
+            return i;
+    return -1;
+}
 
 static const char *prot_name[] = { "Private", "Global", "Super", "Readable" };
 
@@ -771,14 +806,16 @@ static TASK *find_task(short pid)
     return NULL;
 }
 
-static long find_cookie_id;
+static long find_cookie_id, find_cookie_val;
 static long find_cookie_super(void)
 {
     long *jar = *(long **)0x5a0L;
     if (jar)
         for (; jar[0]; jar += 2)
-            if (jar[0] == find_cookie_id)
+            if (jar[0] == find_cookie_id) {
+                find_cookie_val = jar[1];
                 return 1;
+            }
     return 0;
 }
 
@@ -865,7 +902,7 @@ static int grow_tasks(void)
 static void scan_procs(void)
 {
     long dh;
-    char buf[64], path[48];
+    char buf[64], path[80];
     int i, j;
 
     for (i = 0; i < ntask; i++)
@@ -970,7 +1007,7 @@ static void read_cpus(void)
 {
     static int primed;
     static char buf[MAXCPU * 48];
-    long h = Fopen("U:\\KERN\\cpus", 0), n;
+    long h = sprint ? Fopen("U:\\KERN\\cpus", 0) : -1, n;
     char *p = buf;
     int i;
 
@@ -1463,7 +1500,12 @@ static void cell_text(const TASK *t, int key, char *s, int *c, int plain)
     case K_PID:   sprintf(s, "%d", t->pid); break;
     case K_PPID:  sprintf(s, "%d", t->ppid); break;
     case K_NICE:
-        sprintf(s, "%d", t->nice);
+        if (level_of(t->nice) >= 0)
+            strcpy(s, level[level_of(t->nice)].name);
+        else if (!sprint)
+            sprintf(s, "%d", t->nice);
+        else
+            sprintf(s, "%+d", t->nice);
         if (plain && t->nice != 0) *c = t->nice < 0 ? C_ACCENT : C_DIM;
         break;
     case K_STATE:
@@ -2355,16 +2397,19 @@ static void do_signal(int sig)
 
 /* --- nice dialog (object tree built in code) ------------------------ */
 
-enum { D_ROOT, D_TITLE, D_PROC, D_TRACK, D_KNOB, D_NASTY, D_NICE, D_HELP,
+enum { D_ROOT, D_TITLE, D_PROC, D_TRACK, D_KNOB, D_LEVEL, D_NASTY = D_LEVEL + NLEVELS, D_NICE,
+       D_HELP, D_HELP2,
        D_OK, D_CANCEL, D_NOBJ };
 
 static OBJECT dtree[D_NOBJ];
-static char   d_title[]  = "Set Nice Level";
-static char   d_proc[40];
+static char   d_title[]  = "Set Priority", d_ntitle[] = "Set Nice Level";
+static char   d_proc[48];
 static char   d_val[8];                    /* shown in the slider's knob */
 static char   d_empty[]  = "";
 static TEDINFO d_kted;
-static char   d_help[]   = "-20 = highest priority, 20 = lowest";
+static char   d_help[]   = "Nice value: -20 is the most urgent,";
+static char   d_help2[]  = "20 runs when nobody else wants to.";
+static char   d_nhelp[]  = "-20 = highest priority, 20 = lowest";
 static char   d_nasty[]  = "Nasty", d_nice[] = "Nice";   /* the slider's ends */
 /* the value (-20 to 20): a slider with it in its knob */
 static char   d_ok[]     = "OK";
@@ -2411,16 +2456,17 @@ static void dtree_3d(int n)
 
 static void build_nice_dialog(void)
 {
-    int i;
+    int i, ok = sprint ? 13 : 9;            /* the row of OK */
 
-    dobj(D_ROOT,   -1,     G_BOX,    NULL,     0, 0, 42, 10, 0);
+    memset(dtree, 0, sizeof dtree);         /* some are not used */
+    dobj(D_ROOT,   -1,     G_BOX,    NULL,     0, 0, 42, 13, 0);
     dtree[D_ROOT].ob_spec.index = 0x00021100L;
     dtree[D_ROOT].ob_state = OS_OUTLINED;
-    dobj(D_TITLE,  D_ROOT, G_STRING, d_title,  2, 1, 14, 1, 0);
+    dobj(D_TITLE,  D_ROOT, G_STRING, sprint ? d_title : d_ntitle, 2, 1, 14, 1, 0);
     dobj(D_PROC,   D_ROOT, G_STRING, d_proc,   2, 2, 36, 1, 0);
     /* the slider: -20 at the left, 20 at the right; the knob shows the
        value */
-    dobj(D_TRACK,  D_ROOT, G_BOX,    NULL,     2, 4, 38, 1, OF_TOUCHEXIT);
+    dobj(D_TRACK,  D_ROOT, G_BOX,    NULL,     2, sprint ? 8 : 4, 38, 1, OF_TOUCHEXIT);
     dtree[D_TRACK].ob_spec.index = aes_3d ? 0x00011100L     /* the AES's grey */
                                           : 0x00011111L;    /* dotted */
     dobj(D_KNOB,   D_TRACK, G_BOXTEXT, NULL,   0, 0, 5, 1, OF_TOUCHEXIT);
@@ -2435,14 +2481,22 @@ static void build_nice_dialog(void)
     d_kted.te_txtlen = sizeof d_val;
     d_kted.te_tmplen = 1;
     dtree[D_KNOB].ob_spec.tedinfo = &d_kted;
-    dobj(D_NASTY,  D_ROOT, G_STRING, d_nasty,  2, 5, 5, 1, 0);
-    dobj(D_NICE,   D_ROOT, G_STRING, d_nice,  36, 5, 4, 1, 0);
-    dobj(D_HELP,   D_ROOT, G_STRING, d_help,   2, 7, 38, 1, 0);
+    if (sprint) {
+        for (i = 0; i < NLEVELS; i++)
+            dobj(D_LEVEL + i, D_ROOT, G_BUTTON, (char *)level[i].button,
+                 2 + i % 3 * 13, 4 + i / 3 * 2, 12, 1, OF_TOUCHEXIT);
+        dobj(D_HELP,  D_ROOT, G_STRING, d_help,   2, 10, 38, 1, 0);
+        dobj(D_HELP2, D_ROOT, G_STRING, d_help2,  2, 11, 38, 1, 0);
+    } else {
+        dobj(D_NASTY, D_ROOT, G_STRING, d_nasty,  2, 5, 5, 1, 0);
+        dobj(D_NICE,  D_ROOT, G_STRING, d_nice,  36, 5, 4, 1, 0);
+        dobj(D_HELP,  D_ROOT, G_STRING, d_nhelp,  2, 7, 38, 1, 0);
+    }
     /* own row with a blank line above: default buttons draw a thick
      * border outside their box */
-    dobj(D_OK,     D_ROOT, G_BUTTON, d_ok,    20, 9, 9, 1, OF_SELECTABLE | OF_DEFAULT | OF_EXIT);
-    dobj(D_CANCEL, D_ROOT, G_BUTTON, d_cancel,31, 9, 9, 1, OF_SELECTABLE | OF_EXIT | OF_LASTOB);
-    dtree[D_ROOT].ob_height = 11;
+    dobj(D_OK,     D_ROOT, G_BUTTON, d_ok,    20, ok, 9, 1, OF_SELECTABLE | OF_DEFAULT | OF_EXIT);
+    dobj(D_CANCEL, D_ROOT, G_BUTTON, d_cancel,31, ok, 9, 1, OF_SELECTABLE | OF_EXIT | OF_LASTOB);
+    dtree[D_ROOT].ob_height = (short)(ok + 2);
     for (i = 0; i < D_NOBJ; i++)
         rsrc_obfix(dtree, i);
     /* a little more room above and below the slider; the track a few
@@ -2471,14 +2525,55 @@ static void nice_knob(int val)
     dtree[D_KNOB].ob_x = (short)((long)(val + 20) * room / 40);
 }
 
+static void nice_buttons(int val)
+{
+    int i;
+    for (i = 0; i < NLEVELS; i++)
+        dtree[D_LEVEL + i].ob_state = i == level_of(val) ? OS_SELECTED : 0;
+}
+
 static void nice_show(int val)
 {
     short ox, oy;
+    int i, was;
+    for (i = 0; sprint && i < NLEVELS; i++) {
+        was = dtree[D_LEVEL + i].ob_state;
+        dtree[D_LEVEL + i].ob_state = i == level_of(val) ? OS_SELECTED : 0;
+        if (was != dtree[D_LEVEL + i].ob_state) {
+            objc_offset(dtree, D_LEVEL + i, &ox, &oy);
+            objc_draw(dtree, D_ROOT, 8, ox - 3, oy - 3, dtree[D_LEVEL + i].ob_width + 6,
+                      dtree[D_LEVEL + i].ob_height + 6);
+        }
+    }
     sprintf(d_val, "%+d", val);
     nice_knob(val);
     objc_offset(dtree, D_TRACK, &ox, &oy);
     objc_draw(dtree, D_ROOT, 8, ox - 3, oy - 3, dtree[D_TRACK].ob_width + 6,
               dtree[D_TRACK].ob_height + 6);
+}
+
+/* a program can have threads (SpriNT only): they get it, too */
+typedef struct {
+    short pid, tgid, ppid;
+    char state, cpu;
+    unsigned long user, sys, mem;
+    char name[16];
+    short nice, reserved[3];
+} SPRPROC;
+
+static void nice_threads(int pid, int val)
+{
+    static SPRPROC list[200];
+    long n, i;
+
+    if (!sprint)
+        return;
+    n = trap_1_wwlw((short)0x1fe, (short)1, (long)list, (short)200);
+    if (n > 200)
+        n = 200;
+    for (i = 0; i < n; i++)
+        if (list[i].tgid == pid && list[i].pid != pid)
+            Prenice(list[i].pid, (short)(val - list[i].nice));
 }
 
 static void do_nice_dialog(void)
@@ -2503,6 +2598,7 @@ static void do_nice_dialog(void)
     sprintf(d_proc, "%.15s (PID %d), now %d", t->name, t->pid, old);
     sprintf(d_val, "%+d", val);
     nice_knob(val);
+    nice_buttons(val);
 
     form_center(dtree, &x, &y, &w, &h);
     wind_update(BEG_UPDATE);
@@ -2518,7 +2614,9 @@ static void do_nice_dialog(void)
             graf_mkstate(&mx, &my, &mb, &ks);
             objc_offset(dtree, D_KNOB, &ox, &oy);
             val += mx < ox ? -5 : 5;
-        } else
+        } else if (r >= D_LEVEL && r < D_LEVEL + NLEVELS)
+            val = level[r - D_LEVEL].nice;
+        else
             break;
         if (val < -20) val = -20;
         if (val > 20) val = 20;
@@ -2531,8 +2629,10 @@ static void do_nice_dialog(void)
     if (r == D_OK && val != old) {
         /* Prenice adds its argument to the nice value (nice = -pri) */
         if (Prenice(t->pid, (short)(val - old)) < 0)
-            form_alert(1, "[3][Could not change the|nice level of that process.][ OK ]");
+            form_alert(1, sprint ? "[3][Could not change the|priority of that process.][ OK ]"
+                                 : "[3][Could not change the|nice level of that process.][ OK ]");
         else {
+            nice_threads(t->pid, val);
             t->nice = (short)val;
             t->pri = (short)-val;
         }
@@ -2689,33 +2789,49 @@ static const long rate_ms[NRATE] = { 500L, 1000L, 2000L, 5000L, 10000L, 15000L, 
 /* the About box: a small dialog rather than an alert, which leaves a
    blank line under the text; here the OK button sits half a line below
    it (room for the default button's thick border) */
+static void kernel_name(char *s)
+{
+    if (sprint)
+        sprintf(s, "Running on SpriNT %d.%d", (int)(sprint >> 8 & 255), (int)(sprint & 255));
+    else if (is_magic)
+        strcpy(s, "Running on MagiC");
+    else if (have_cookie(0x4D694E54L))      /* 'MiNT' */
+        sprintf(s, "Running on MiNT %d.%02d", (int)(find_cookie_val >> 8 & 255),
+                (int)(find_cookie_val & 255));
+    else
+        strcpy(s, "Kernel unknown");
+}
+
 static void about_box(void)
 {
+    static char kern[32];
     static char l1[] = "TaskMan v" TM_VERSION, l2[] = "Multitasking Task Manager",
                 l3[] = "Copyright (c) 2026", l4[] = "Francis C Bullen - MIT licence",
                 ok[] = "OK";
     short x, y, w, h, ch;
     int i;
-    dobj(0, -1, G_BOX,    NULL, 0, 0, 34, 7, 0);
+    kernel_name(kern);
+    dobj(0, -1, G_BOX,    NULL, 0, 0, 34, 8, 0);
     dtree[0].ob_spec.index = 0x00021100L;
     dtree[0].ob_state = OS_OUTLINED;
     dobj(1, 0,  G_STRING, l1,   2, 1, 30, 1, 0);
     dobj(2, 0,  G_STRING, l2,   2, 2, 30, 1, 0);
     dobj(3, 0,  G_STRING, l3,   2, 3, 30, 1, 0);
     dobj(4, 0,  G_STRING, l4,   2, 4, 30, 1, 0);
-    dobj(5, 0,  G_BUTTON, ok,  12, 5, 10, 1, OF_SELECTABLE | OF_DEFAULT | OF_EXIT | OF_LASTOB);
-    for (i = 0; i <= 5; i++)
+    dobj(5, 0,  G_STRING, kern, 2, 5, 30, 1, 0);
+    dobj(6, 0,  G_BUTTON, ok,  12, 6, 10, 1, OF_SELECTABLE | OF_DEFAULT | OF_EXIT | OF_LASTOB);
+    for (i = 0; i <= 6; i++)
         rsrc_obfix(dtree, i);
-    dtree_3d(6);
+    dtree_3d(7);
     ch = dtree[1].ob_height;
-    dtree[5].ob_y += ch / 2 + 2;             /* half a line under the text */
-    dtree[0].ob_height = dtree[5].ob_y + dtree[5].ob_height + ch / 2 + 4;
+    dtree[6].ob_y += ch / 2 + 2;             /* half a line under the text */
+    dtree[0].ob_height = dtree[6].ob_y + dtree[6].ob_height + ch / 2 + 4;
     form_center(dtree, &x, &y, &w, &h);
     wind_update(BEG_UPDATE);
     form_dial(FMD_START, 0, 0, 0, 0, x, y, w, h);
     objc_draw(dtree, 0, 8, x, y, w, h);
     form_do(dtree, 0);
-    dtree[5].ob_state &= ~OS_SELECTED;
+    dtree[6].ob_state &= ~OS_SELECTED;
     form_dial(FMD_FINISH, 0, 0, 0, 0, x, y, w, h);
     wind_update(END_UPDATE);
 }
@@ -2725,7 +2841,7 @@ static char ms_acc[6][21];
 static char ms_quit[]   = "  Quit        ^Q ";
 static char ms_stop[]   = "  Stop (SIGTERM)  Del ";
 static char ms_kill[]   = "  Kill (SIGKILL)      ";
-static char ms_nice[]   = "  Set Nice...         ";
+static char ms_nice[]   = "  Set Nice...         ";    /* SpriNT: Set Priority... */
 static char ms_vwin[NWIN][20] = { "  Task Manager   ", "  CPU Meter      ", "  CPU History    ",
                                    "  Memory Meter   ", "  Memory History " };
 static char ms_vall[]   = "  Show All       ";
@@ -3347,6 +3463,13 @@ int main(void)
     wind_get(0, WF_WORKXYWH, &desk.g_x, &desk.g_y, &desk.g_w, &desk.g_h);
     my_pid = (short)Pgetpid();
     is_magic = have_cookie(0x4D616758L);    /* 'MagX' */
+    if (have_cookie(0x53707254L)) {         /* 'SprT' */
+        sprint = find_cookie_val ? find_cookie_val : 0x0100;
+        cpu_cols[CPU_PRI].title = "Priority";
+        cpu_cols[CPU_PRI].chars = 9;
+        btn_label[B_NICE] = "Priority...";
+        strcpy(ms_nice, "  Set Priority...     ");
+    }
     if (is_magic)
         ms_attach();                        /* CPU sampler (shared) */
     (void)Psignal(15, on_quit_signal);      /* SIGTERM */
@@ -3358,7 +3481,7 @@ int main(void)
     sort_tasks();
 
     if (!proc_ok) {
-        form_alert(1, "[3][TaskMan needs MultiTOS,|FreeMiNT or MagiC:|u:\\proc not found.][ Quit ]");
+        form_alert(1, "[3][TaskMan needs SpriNT, MiNT,|MultiTOS or MagiC:|u:\\proc not found.][ Quit ]");
         ms_detach();
         v_clsvwk(vh);
         appl_exit();

@@ -81,3 +81,46 @@ screen for seconds.  Where windows are layers each program draws in its own, so
 there nobody waits for it, and wind_update(BEG_UPDATE | 0x100) always gets it.
 Don't use it as a lock between programs (Psemaphore() is one).
 BEG_MCTRL is as always for one program at a time.
+
+
+THE TITLE BAR, AND THEMES
+
+The user chooses in the panel "Themes" how the title bars look, in all workspaces
+where windows are layers.  The gadgets are where that system has them, and do what
+they always do; WF_WORKXYWH and wind_calc() say the same as before.  host/theme.c
+draws them.
+
+    0 GEM           3 Amiga 1.3       6 Platinum (Mac OS 8, 9)     9 RISC OS
+    1 Haiku         4 Amiga 2 and 3   7 Aqua (the first Mac OS X)
+    2 Windows 95    5 Classic Mac     8 NeXTSTEP
+
+A program can have one of its own, and a colour of its own:
+
+    wind_set(handle, 0x5755, how, 0x0100 | red, green << 8 | blue, 0);
+
+"how" is (theme + 1) << 8, or 0 for the user's.  + 1: the title bar is a tab, only as
+wide as its name and gadgets need, as Haiku's always is; beside it one sees what
+is behind the window, and a click there goes to that.  + 4: the window may cover
+the menu bar, as a menu does.  0x0100 | red: the colour of the title bar while the
+window is the active one; 0 there: that of the theme.  It returns 0 if nothing can
+be seen of it now, as with 0x5753; it is kept, and shows as soon as it can.  So it
+can come before wind_open(): the window has it from the first moment, and also
+when it is closed and opened again; wind_delete() ends it.
+
+Mind the order of the words: the colour is always the second and the third one, "how"
+never has it.  A colour alone, with the user's theme: 0, 0x0100 | red, green << 8 | blue.
+
+What the user has chosen: shel_write(0x57, 5, 7 << 8 | 0xff, 0, 0) & 0xff if the
+result has 0x100 in it; with a number in place of 0xff it is changed.  These numbers
+stay as they are; new themes come after them.
+
+How solid programs shall make their own windows, 10 to 100: the same with 8 in place
+of 7 (panel "Screens", "Windows").  The AES only keeps the number: a program asks for
+it and calls wind_set(0x5753).
+
+When one of these two changes, every program gets the message 0x5448 (words 1 to 7
+are 0), and asks again.  While a slider moves it may be fewer messages than steps:
+if one is the last in the queue, there is no second one.
+
+Example: PULSE.APP (sprint/acc/pulse.c): 3, 0x01ff, 0xcb00.  (+ 2 is the same as
+Haiku's number.)

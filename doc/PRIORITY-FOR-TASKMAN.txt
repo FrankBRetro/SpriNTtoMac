@@ -1,0 +1,30 @@
+PRIORITIES: A NOTE FOR TASKMAN (THE SPIDE VERSION, AND FRANKBRETRO/TASKMAN)
+===========================================================================
+
+SpriNT's process menu (PROCBAR.ACC) and SpriNTtoMac's own TaskMan call the nice values by
+name.  Please use the same ones, in the list's column "Priority" and in the dialog:
+
+    nice   name         what it does
+    -20    Real time    before everybody else
+    -12    Urgent       ("Urgent display" in the process menu)
+     -6    Display      for animation and sound: comes in time after a timeout, too
+      0    Normal
+      8    Low
+     20    Idle         only when nobody else wants to run
+
+Any other value is shown as a number with its sign: +5, -2 (REXXD has -2).
+A patch to look at: apps/taskman/taskman.c in SpriNTtoMac, from "level[NLEVELS]" on.
+
+Prenice(pid, delta) and Pnice(delta) return the PRIORITY, a word: larger is more urgent, so
+nice = -(short)result.  That is what MiNT's manual says; SpriNT before 26 December 2026
+returned the nice value by mistake.  Errors are negative longs.
+
+Threads: Prenice() is for one thread.  For a whole program do it for each entry of
+spr_list(1, list, max) (GEMDOS 0x1fe) with that tgid; there is a "nice" in it now, the
+first word of what was "reserved".  0x1fe gives an error on MiNT and MultiTOS.
+
+Which kernel is it?  The names, the special first and last level and 0x1fe are for SpriNT
+only.  It has 'SprT' (0x53707254) in the cookie jar, with its version as the value: 0x0100 is
+1.0.  It has 'MiNT', too, so ask for 'SprT' first.  On MiNT, MultiTOS and FreeMiNT please
+keep "Nice" and plain numbers, and on MagiC ('MagX') what there is now.  taskman.c in
+SpriNTtoMac does it so: look for "sprint".

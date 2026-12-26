@@ -4,3 +4,6 @@ SpriNTtoMac.app/
 .DS_Store
 apps/*/BUILD.*
 apps/*/FORMS.*
+apps/demos/*.app
+apps/stapley/*.app
+apps/stapley/*.app

@@ -22,9 +22,17 @@
 #include "guest.h"
 #include "net.h"
 #include "layer.h"
+#include "gpu.h"
+#include "gl.h"
+#include "robot.h"
+#include "small.h"
+#include "spread.h"
+#include "clip.h"
+#include "host.h"
 #include "wall.h"
 
-#define VRAM_MB 32              /* at the end of the fast RAM */
+#define VRAM_MB 32              /* at the end of the fast RAM, or below 2 GB: what is beyond that ... */
+#define MV_HIGH 49              /* ... is for the kernel: (0) where, (1) how much */
 
 enum
 {
@@ -148,6 +156,13 @@ static inline void xor_pixel(uint8_t *p)
 	{
 		p[0] ^= L_CLEAR ^ L_INVERT;
 		return;
+	}
+	if (p[0] == L_FINE)
+	{
+		CELL *f = to->f + (p - to->p) / 4;
+
+		f->fg ^= 0xffffff;
+		f->bg ^= 0xffffff;
 	}
 	p[1] ^= 0xff;
 	p[2] ^= 0xff;
@@ -499,6 +514,15 @@ static void mono_line(const OP *o, int x, int y, int w, const uint8_t *src, int 
 	}
 	if (x + w > to->x + to->w)
 		w = to->x + to->w - x;
+	if (o->mode == XOR)
+	{
+		uint8_t *d = layer_pixel(to, x, y);
+
+		for ( ; w > 0; w--, first++, d += 4)
+			if (src[first >> 3] & (0x80 >> (first & 7)))
+				xor_pixel(d);
+		return;
+	}
 	if (w > 0)
 		bitmap_line(layer_pixel(to, x, y), w, 32, o->mode, src, first, o->fg, o->bg);
 }
@@ -637,7 +661,9 @@ static void copy_window(OP *o)
 	int w = o->x2 - o->x1 + 1, h = o->y2 - o->y1 + 1, x, y, k;
 	LAYER *from = NULL;
 	static uint8_t *all;
+	static CELL *cells;             /* finer letters go along */
 	static int size;
+	bool fine = false;
 	uint8_t *s, *d, *t;
 
 	if (w <= 0 || h <= 0 || o->planes != 32)
@@ -645,9 +671,11 @@ static void copy_window(OP *o)
 	if (w * h * 4 > size)
 	{
 		free(all);
+		free(cells);
 		all = malloc(w * h * 4);
-		size = all ? w * h * 4 : 0;
-		if (!all)
+		cells = malloc((size_t)w * h * sizeof(CELL));
+		size = all && cells ? w * h * 4 : 0;
+		if (!size)
 			return;
 	}
 	to = NULL;
@@ -657,8 +685,13 @@ static void copy_window(OP *o)
 		if (from && !from->stray && o->sx >= from->x && o->sy >= from->y
 		    && o->sx + w <= from->x + from->w && o->sy + h <= from->y + from->h)
 		{
+			fine = from->f && o->mode == 3;
 			for (y = 0; y < h; y++)
+			{
 				memcpy(all + (size_t)y * w * 4, layer_pixel(from, o->sx, o->sy + y), (size_t)w * 4);
+				if (fine)
+					memcpy(cells + (size_t)y * w, layer_cell(from, o->sx, o->sy + y), (size_t)w * sizeof(CELL));
+			}
 		}
 		else
 		{
@@ -722,9 +755,15 @@ static void copy_window(OP *o)
 			for (k = 0; k < (last - first) * 4; k++)
 				d[k] = logic(o->mode, s[k], d[k]);
 		/* the first byte is ours in a window, whatever a program has there */
-		if (to)
-			for (k = 0; k < (last - first) * 4; k += 4)
-				d[k] = 0;
+		if (to && fine && !to->f)
+			to->f = gpu_room((size_t)to->bw * to->bh * sizeof(CELL));
+		for (k = 0; k < last - first; k++)
+		{
+			if (to && fine && to->f && s[k * 4] == L_FINE)
+				*layer_cell(to, o->x1 + first + k, o->y1 + y) = cells[(size_t)y * w + first + k];
+			else if (to || d[k * 4] == L_FINE)
+				d[k * 4] = 0;
+		}
 	}
 	to = NULL;
 }
@@ -796,12 +835,31 @@ static void set_mouse(OP *o)
 	mouse.off = 0;
 }
 
+static uint32_t vram_at(void)
+{
+	uint32_t end = 0x01000000 + (uint32_t)((uint64_t)ConfigureParams.Memory.TTRamSize_KB * 1024);
+
+	if (ConfigureParams.Memory.TTRamSize_KB < VRAM_MB * 1024)
+		return 0;
+	end -= VRAM_MB << 20;
+	return end > 0x7e000000 ? 0x7e000000 : end;
+}
+
+static uint32_t high(int what)
+{
+	uint32_t end = 0x01000000 + (uint32_t)((uint64_t)ConfigureParams.Memory.TTRamSize_KB * 1024);
+
+	if (end <= 0x80000000 || !want_planes)
+		return 0;
+	return what ? end - 0x80000000 : 0x80000000;
+}
+
 static uint32_t info(uint32_t addr)
 {
 	uint8_t *p = memory(addr, 12);
-	uint32_t vram = 0x01000000 + ((uint32_t)ConfigureParams.Memory.TTRamSize_KB - VRAM_MB * 1024) * 1024;
+	uint32_t vram = vram_at();
 
-	if (!p || ConfigureParams.Memory.TTRamSize_KB < VRAM_MB * 1024)
+	if (!p || !vram)
 		return 0;
 	p[0] = want_w >> 8;
 	p[1] = want_w;
@@ -828,6 +886,7 @@ static struct
 	int by;                         /* so far down */
 	uint32_t base;                  /* what is behind it */
 	int width, height, planes;
+	int number;                     /* its workspace, if it is a screen of VIDEL */
 	bool behind;                    /* the mouse is there, ... */
 	int x, y;                       /* ... here in the picture */
 } drag;
@@ -851,7 +910,18 @@ static uint32_t drag_native(uint32_t stack)
 		drag.width = (int)STMemory_ReadLong(stack + 8);
 		drag.height = (int)STMemory_ReadLong(stack + 12);
 		drag.planes = (int)STMemory_ReadLong(stack + 16);
-		if (drag.width <= 0 || drag.height <= 0 || (drag.planes != 16 && drag.planes != 32)
+		drag.number = drag.planes < 16 ? (int)STMemory_ReadLong(stack + 20) : 0;
+		if (drag.number)
+		{
+			uint32_t *p = small_last(drag.number, &drag.width, &drag.height);
+
+			if (!p)
+			{
+				drop_drag();
+				return 0;
+			}
+		}
+		else if (drag.width <= 0 || drag.height <= 0 || (drag.planes != 16 && drag.planes != 32)
 		    || !memory(drag.base, (int64_t)drag.width * drag.height * drag.planes / 8))
 		{
 			drop_drag();
@@ -860,6 +930,12 @@ static uint32_t drag_native(uint32_t stack)
 		drag.moving = true;
 		drag.grab = -1;
 		return 1;
+	}
+	{
+		int n = small_clicked();
+
+		if (n)
+			return 0x100 | (uint32_t)n;
 	}
 	return drag.by > 0 && drag.behind;
 }
@@ -972,6 +1048,13 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		*ret = info(arg);
 		return true;
 	}
+	if (clip_native(what, arg, ret) || robot_native(what, stack, ret))
+		return true;
+	if (what == MV_HIGH)
+	{
+		*ret = high((int)arg);
+		return true;
+	}
 	if (what == MV_DRAG)
 	{
 		*ret = drag_native(stack);
@@ -987,11 +1070,18 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		show.planes = (int)STMemory_ReadLong(stack + 12);
 		return true;
 	}
+	if (what == 45)         /* MV_KEYUP */
+	{
+		*ret = host_key_let_go((int)arg);
+		return true;
+	}
 	if (what == MV_MOUSEOFF)
 	{
 		mouse.on = false;
 		return true;
 	}
+	if (gl_native(what, stack, ret) || small_native(what, stack, ret) || spread_native(what, stack, ret))
+		return true;
 	if (layer_native(what, stack, ret) || wall_native(what, stack, ret))
 		return true;
 	if (what < MV_RECT || !get_op(arg, &o))
@@ -1033,9 +1123,106 @@ void macvdi_init(int width, int height, int planes)
 
 static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse);
 
-bool macvdi_picture(uint32_t **pixels, int *width, int *height)
+static int dots = 2;            /* the Mac's pixels for one of ours */
+static bool colour = true;      /* its red, green and blue are used on their own */
+
+void macvdi_dots(int n, bool apart)
 {
-	return picture(pixels, width, height, true);
+	dots = n;
+	colour = apart;
+	layer_dots(n, apart);
+}
+
+static uint32_t *finer(uint32_t *p, int *width, int *height, int *scale, int down)
+{
+	uint32_t *big = layer_fine(p, *width, *height, down, dots, colour);
+
+	*scale = 1;
+	if (!big)
+		return p;
+	*width *= 2;
+	*height *= 2;
+	*scale = 2;
+	return big;
+}
+
+static bool in_window;          /* see small.c */
+
+int macvdi_retina(void)
+{
+	return dots;
+}
+
+bool macvdi_small(int *width, int *height)
+{
+	*width = show.width;
+	*height = show.height;
+	return in_window;
+}
+
+/* is it the screen that is shown, with 32 bits? */
+bool macvdi_size(uint32_t base, int *width, int *height)
+{
+	*width = show.width;
+	*height = show.height;
+	return show.planes == 32 && base == show.base;
+}
+
+/* the screen without its windows, as it is in memory */
+static uint32_t *bottom(void)
+{
+	static uint32_t *b;
+	static size_t size;
+	size_t i, n = (size_t)show.width * show.height;
+	const uint8_t *s = show.planes >= 16 ? memory(show.base, (int64_t)n * show.planes / 8) : NULL;
+
+	if (!s || !n)
+		return NULL;
+	if (n > size)
+	{
+		free(b);
+		b = malloc(n * 4);
+		size = b ? n : 0;
+		if (!b)
+			return NULL;
+	}
+	for (i = 0; i < n; i++, s += show.planes / 8)
+		b[i] = show.planes == 32 ? 0xff000000u | get32(s) : rgb(get16(s), 16);
+	return b;
+}
+
+bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
+{
+	uint32_t *p;
+
+	*scale = 1;
+	if (spread_on())
+	{
+		p = bottom();
+		p = p ? spread_picture(p, show.width, show.height, dots) : NULL;
+		if (p)
+		{
+			*pixels = p;
+			*width = show.width * dots;
+			*height = show.height * dots;
+			*scale = dots;
+			in_window = false;
+			return true;
+		}
+	}
+	small_fresh();                  /* (this uses what picture() makes) */
+	if (!picture(pixels, width, height, true))
+		return false;
+	p = small_picture(*pixels, *width, *height, *width * 4, show.base, width, height, scale);
+	in_window = p != NULL;
+	if (p)
+	{
+		*pixels = p;
+		return true;
+	}
+	if (show.planes == 32)
+		*pixels = finer(*pixels, width, height, scale, drag.by);
+	return true;
 }
 
 /* a workspace that is not in front */
@@ -1051,8 +1238,8 @@ static bool other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
 		return false;
 	if (n > size)
 	{
-		free(behind);
-		behind = malloc(n * 4);
+		gpu_drop(behind);
+		behind = gpu_room(n * 4);
 		size = behind ? n : 0;
 		if (!behind)
 			return false;
@@ -1061,8 +1248,46 @@ static bool other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
 		behind[i] = planes == 32 ? 0xff000000u | get32(p) : rgb(get16(p), 16);
 	if (planes == 32)
 		layer_compose(base, behind, w, h);
+	else
+		small_under(behind, w, h, base);
 	*pixels = behind;
 	return true;
+}
+
+bool macvdi_other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
+{
+	return other(base, w, h, planes, pixels);
+}
+
+bool macvdi_behind(uint32_t base, int w, int h, int planes, uint32_t **pixels, int *width, int *height, int *scale)
+{
+	if (!other(base, w, h, planes, pixels))
+		return false;
+	*width = w;
+	*height = h;
+	*scale = 1;
+	if (planes == 32)
+		*pixels = finer(*pixels, width, height, scale, 0);
+	return true;
+}
+
+/* the pointer of the machine's 16 or 32-bit screens, as it was there last */
+void macvdi_arrow(uint32_t *d, int width, int height, int scale, int mx, int my)
+{
+	int x, y;
+
+	for (y = 0; y < 16 * scale; y++)
+		for (x = 0; x < 16 * scale; x++)
+		{
+			int px = mx * scale + x, py = my * scale + y, bit = 0x8000 >> (x / scale);
+
+			if (px < 0 || py < 0 || px >= width || py >= height)
+				continue;
+			if (mouse.front[y / scale] & bit)
+				d[(size_t)py * width + px] = mouse.fg;
+			else if (mouse.back[y / scale] & bit)
+				d[(size_t)py * width + px] = mouse.bg;
+		}
 }
 
 /* what one sees of that screen, for a program */
@@ -1084,20 +1309,22 @@ static inline uint32_t between(uint32_t a, uint32_t b, int f)
 static void dragged(uint32_t *d)
 {
 	uint32_t *b, *p, *q;
-	int x, y, sy, step;
+	int x, y, sy, step, down;
 
 	memmove(d + (size_t)drag.by * show.width, d, (size_t)(show.height - drag.by) * show.width * 4);
-	if (!other(drag.base, drag.width, drag.height, drag.planes, &b))
+	b = drag.number ? small_last(drag.number, &drag.width, &drag.height) : NULL;
+	if (!b && (drag.number || !other(drag.base, drag.width, drag.height, drag.planes, &b)))
 	{
 		memset(d, 0, (size_t)drag.by * show.width * 4);
 		return;
 	}
 	step = (drag.width << 8) / show.width;
+	down = drag.number && drag.width > 400 && drag.height <= 256 ? step / 2 : step;
 	for (y = 0; y < drag.by; y++, d += show.width)
 	{
-		int fy = y * step & 255;
+		int fy = y * down & 255;
 
-		sy = y * step >> 8;
+		sy = y * down >> 8;
 		if (sy >= drag.height)
 		{
 			memset(d, 0, (size_t)show.width * 4);
@@ -1105,7 +1332,7 @@ static void dragged(uint32_t *d)
 		}
 		p = b + (size_t)sy * drag.width;
 		q = sy + 1 < drag.height ? p + drag.width : p;
-		if (step == 256)
+		if (step == 256 && down == 256)
 		{
 			memcpy(d, p, (size_t)show.width * 4);
 			continue;
@@ -1132,8 +1359,8 @@ static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
 		return false;
 	if (n > out_size)
 	{
-		free(out);
-		out = malloc((size_t)n * 4);
+		gpu_drop(out);
+		out = gpu_room((size_t)n * 4);
 		out_size = out ? n : 0;
 		if (!out)
 			return false;
@@ -1151,6 +1378,8 @@ static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
 	}
 	if (show.planes == 32)
 		layer_compose(show.base, out, show.width, show.height);
+	else
+		small_under(out, show.width, show.height, show.base);
 	*pixels = out;
 	*width = show.width;
 	*height = show.height;

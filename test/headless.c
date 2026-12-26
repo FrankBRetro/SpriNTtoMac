@@ -19,10 +19,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "../host/clip.h"
 #include "../host/host.h"
 #include "../host/atari.h"
 #include "../host/smp.h"
 #include "../host/guest.h"
+#include "../host/layer.h"
+
+extern uint8_t *SprintHost_Memory(void);
 
 static int loudest;
 
@@ -50,11 +54,11 @@ static void run(int n)
 static void write_ppm(const char *name)
 {
 	static uint32_t *buf, serial;
-	static int cap, w, h;
+	static int cap, w, h, scale;
 	FILE *f;
 	int i;
 
-	host_picture(&buf, &cap, &w, &h, &serial);
+	host_picture(&buf, &cap, &w, &h, &scale, &serial);
 	f = fopen(name, "wb");
 	if (!f || !buf)
 		return;
@@ -67,6 +71,13 @@ static void write_ppm(const char *name)
 	}
 	fclose(f);
 	printf("%s: %dx%d, %.1f Hz\n", name, w, h, host_rate());
+}
+
+/* for a key whose way up gets lost: the front end knows better */
+static bool never(int code)
+{
+	(void)code;
+	return false;
 }
 
 static void click(int b)
@@ -93,6 +104,8 @@ int main(int argc, char **argv)
 	set[n] = NULL;
 	if (!host_init(set))
 		return 1;
+	if (host_setting("dots"))       /* 1 or 2, and c: red, green and blue apart */
+		host_dots(atoi(host_setting("dots")), strchr(host_setting("dots"), 'c') != NULL);
 	for (i++; i < argc; i++)
 	{
 		const char *a = argv[i];
@@ -101,6 +114,27 @@ int main(int argc, char **argv)
 		{
 		case 'w': run(atoi(a + 1)); frames += atoi(a + 1); break;
 		case 's': write_ppm(a + 1); break;
+		case 'G':                       /* memory, for a look at the kernel */
+		{
+			FILE *f = fopen(a + 1, "wb");
+
+			if (f)
+			{
+				const uint8_t *m = SprintHost_Memory(), *r = m + layer_running();
+				uint32_t p = (uint32_t)r[0] << 24 | r[1] << 16 | r[2] << 8 | r[3];
+
+				fwrite(m, 1, 80 << 20, f);
+				if (p > 144 << 20)      /* and what is near the running process */
+				{
+					p -= 64 << 20;
+					fseek(f, p, SEEK_SET);
+					fwrite(m + p, 1, 96 << 20, f);
+				}
+				fclose(f);
+			}
+			fprintf(stderr, "the running process is at %x\n", layer_running());
+			break;
+		}
 		case 'm':
 			if (sscanf(a + 1, "%lf,%lf", &x, &y) == 2)
 				host_mouse_at(x, y);
@@ -116,6 +150,7 @@ int main(int argc, char **argv)
 		case 'r': click(1); break;
 		case 'd': host_button(0, true); run(4); break;
 		case 'u': host_button(0, false); run(4); break;
+		case 'L': host_ask_key(never); host_key((int)strtol(a + 1, NULL, 16), true); break;
 		case 'k':
 		case 'K':
 		case 'U':
@@ -146,11 +181,46 @@ int main(int argc, char **argv)
 				run(1);
 			}
 			break;
+		case 'y': clip_type(a + 1); break;
+		case 'Y': clip_put(host_setting("drive"), a + 1); break;
+		case 'q': { char *c; clip_changed(host_setting("drive")); c = clip_changed(host_setting("drive")); printf("clipboard: %s\n", c ? c : "-"); free(c); break; }
+		case 'W': host_small_toggle(); run(2); break;
+		case 'N': host_stop_program(); run(2); break;
+		case 'D':       /* the ST RAM into a file */
+		{
+			FILE *f = fopen(a + 1, "wb");
+
+			for (k = 8; f && k < 14 << 20; k += 4)
+			{
+				uint32_t v = atari_long(k);
+				unsigned char c[4] = { v >> 24, v >> 16, v >> 8, v };
+
+				fwrite(c, 1, 4, f);
+			}
+			if (f)
+				fclose(f);
+			break;
+		}
+		case 'T':       /* 4 MB of the fast RAM */
+		{
+			FILE *f = fopen(a + 1, "wb");
+
+			for (k = 0x1000000; f && k < 0x1400000; k += 4)
+			{
+				uint32_t v = atari_long(k);
+				unsigned char c[4] = { v >> 24, v >> 16, v >> 8, v };
+
+				fwrite(c, 1, 4, f);
+			}
+			if (f)
+				fclose(f);
+			break;
+		}
 		case 'P':
 			for (k = 0; k < 12; k++)
 			{
 				run(1);
-				printf("%06x ", atari_pc());
+				printf("%06x:%x ", atari_pc(), atari_sr());
 			}
 			printf("\n");
 			break;

@@ -9,17 +9,42 @@
 #import <Cocoa/Cocoa.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
+#include <stdatomic.h>
+#import "../host/robot.h"
 #include "host.h"
+#include "clip.h"
 #include "smp.h"
 #include "guest.h"
 #include "keys.h"
+#import "gpu.h"
 
 /* ---- the picture ------------------------------------------------------- */
+
+static volatile bool asked;             /* the Mac does say which keys are down */
+
+/* is it down now? Asked by the machine's own thread, before it repeats a key */
+static bool key_is_down(int st)
+{
+	int k;
+
+	if (!asked)
+		return true;
+	for (k = 0; k < 128; k++)
+		if (st_key[k] == st && CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, (CGKeyCode)k))
+			return true;
+	return false;
+}
 
 @interface ScreenView : NSView
 {
 	uint32_t *pixels, serial;
 	int cap, width, height;
+	/* with the GPU: three pictures in turn, as it may still show the last one */
+	CAMetalLayer *metal;
+	uint32_t *turn[3];
+	int turn_cap[3], last, pw, ph;
+	atomic_bool busy[3];
+	BOOL again;
 	CGColorSpaceRef space;
 	CALayer *pic;
 	NSCursor *noCursor;
@@ -27,8 +52,13 @@
 	NSEventModifierFlags flags;
 	BOOL held[128], sure[128];      /* keys that are down; seen down by the Mac, too */
 	int gone[128];                  /* so many looks in a row not down */
-	BOOL asked;                     /* the Mac does say which keys are down */
 	double fracX, fracY;
+	int lostFlags;
+	/* what a script tells, over all of it: see host/robot.h */
+	CALayer *box;
+	CATextLayer *words;
+	uint32_t told;
+	NSString *corner;
 }
 @property (nonatomic) BOOL captured;
 @property (nonatomic, readonly) int width, height;
@@ -54,7 +84,9 @@
 		noCursor = [[NSCursor alloc] initWithImage:empty hotSpot:NSZeroPoint];
 		self.wantsLayer = YES;
 		self.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
-		pic = [CALayer layer];
+		last = -1;
+		metal = metal_layer();
+		pic = metal ? metal : [CALayer layer];
 		pic.contentsGravity = kCAGravityResize;
 		pic.magnificationFilter = kCAFilterNearest;
 		pic.minificationFilter = kCAFilterLinear;
@@ -68,18 +100,90 @@
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (BOOL)isOpaque { return YES; }
 
+/* the size of the layer in pixels of the display */
+- (NSSize)sharp
+{
+	double n = self.window.backingScaleFactor;
+
+	return NSMakeSize(MIN(rint(pic.frame.size.width * n), 16384), MIN(rint(pic.frame.size.height * n), 16384));
+}
+
+- (BOOL)smooth
+{
+	return pic.magnificationFilter == kCAFilterLinear || [self sharp].width < pw;
+}
+
+/* the picture 'last' in the window */
+- (void)show
+{
+	atomic_bool *b;
+
+	if (last < 0 || !pw || !ph)
+		return;
+	b = &busy[last];
+	atomic_store(b, true);
+	again = !metal_show(metal, turn[last], pw, ph, [self sharp], [self smooth], ^{ atomic_store(b, false); });
+	if (again)
+		atomic_store(b, false);
+}
+
+- (void)tickMetal
+{
+	int w = width, h = height, scale = 1, i, nw = 0, nh = 0;
+
+	if (!(self.window.occlusionState & NSWindowOcclusionStateVisible))
+		return;                         /* it would have to wait for nothing */
+	for (i = 0; i < 3 && (i == last || atomic_load(&busy[i])); i++)
+		;
+	if (i == 3)
+		return;
+	if (!host_picture(&turn[i], &turn_cap[i], &nw, &nh, &scale, &serial))
+	{
+		if (again && !(last >= 0 && atomic_load(&busy[last])))
+			[self show];
+		return;
+	}
+	last = i;
+	pw = nw;
+	ph = nh;
+	width = pw / scale;
+	height = ph / scale;
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	if (w != width || h != height)
+		pic.frame = [self pictureRect];
+	[self dots];
+	[CATransaction commit];
+	[self show];
+	if (w != width || h != height)
+		[NSApp.delegate performSelector:@selector(pictureSizeChanged)];
+}
+
 - (void)tick
 {
-	int w = width, h = height;
+	[self tell];
+	[self paint];
+}
+
+- (void)paint
+{
+	int w = width, h = height, scale = 1;
 	CGDataProviderRef p;
 	CFDataRef d;
 	CGImageRef i;
 
-	if (!host_picture(&pixels, &cap, &width, &height, &serial))
+	if (metal)
+	{
+		[self tickMetal];
 		return;
-	d = CFDataCreate(NULL, (const UInt8 *)pixels, (CFIndex)width * height * 4);
+	}
+	if (!host_picture(&pixels, &cap, &pw, &ph, &scale, &serial))
+		return;
+	width = pw / scale;                     /* those of the machine */
+	height = ph / scale;
+	d = CFDataCreate(NULL, (const UInt8 *)pixels, (CFIndex)pw * ph * 4);
 	p = CGDataProviderCreateWithCFData(d);
-	i = CGImageCreate(width, height, 8, 32, (size_t)width * 4, space,
+	i = CGImageCreate(pw, ph, 8, 32, (size_t)pw * 4, space,
 	                  kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little,
 	                  p, NULL, false, kCGRenderingIntentDefault);
 	[CATransaction begin];
@@ -87,12 +191,124 @@
 	pic.contents = (__bridge id)i;
 	if (w != width || h != height)
 		pic.frame = [self pictureRect];
+	[self dots];
 	[CATransaction commit];
 	CGImageRelease(i);
 	CGDataProviderRelease(p);
 	CFRelease(d);
 	if (w != width || h != height)
 		[NSApp.delegate performSelector:@selector(pictureSizeChanged)];
+}
+
+/* how many of the display's pixels does the machine have for one of its own? */
+- (void)dots
+{
+	double n = width ? pic.frame.size.width * self.window.backingScaleFactor / width : 0;
+	bool one = fabs(n - 1) < 0.01, two = fabs(n - 2) < 0.01;
+
+	host_dots(one ? 1 : 2, (one || two) && ![NSUserDefaults.standardUserDefaults boolForKey:@"greytext"]);
+	/* letters that are finer than the display, or do not fit its pixels */
+	pic.magnificationFilter = fabs(n - rint(n)) < 0.01 && n < 3.5 ? kCAFilterNearest
+	                          : fabs(n / 2 - rint(n / 2)) < 0.01 ? kCAFilterNearest : kCAFilterLinear;
+}
+
+/* ---- the caption of a script ---- */
+
+- (NSAttributedString *)styled:(NSString *)s size:(double)z
+{
+	NSMutableAttributedString *all = [NSMutableAttributedString new];
+	NSArray<NSString *> *line = [s componentsSeparatedByString:@"|"];
+	NSUInteger i;
+
+	for (i = 0; i < line.count; i++)
+	{
+		NSString *t = line[i];
+		unichar c = t.length ? [t characterAtIndex:0] : 0;
+		NSColor *col = [NSColor colorWithWhite:1 alpha:0.86];
+		NSFont *f = [NSFont systemFontOfSize:z];
+		NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+
+		p.paragraphSpacing = z * 0.28;
+		if (i == 0)
+		{
+			f = [NSFont systemFontOfSize:z * 1.45 weight:NSFontWeightSemibold];
+			col = NSColor.whiteColor;
+		}
+		else if (c == '+')              /* done */
+		{
+			t = [@"\u2713  " stringByAppendingString:[t substringFromIndex:1]];
+			col = [NSColor colorWithWhite:1 alpha:0.5];
+		}
+		else if (c == '>')              /* now */
+		{
+			t = [@"\u25b8  " stringByAppendingString:[t substringFromIndex:1]];
+			f = [NSFont systemFontOfSize:z weight:NSFontWeightSemibold];
+			col = [NSColor colorWithRed:1 green:0.83 blue:0.35 alpha:1];
+		}
+		else if (c == '-')              /* to come */
+		{
+			t = [@"\u2007  " stringByAppendingString:[t substringFromIndex:1]];
+			col = [NSColor colorWithWhite:1 alpha:0.34];
+		}
+		if (i + 1 < line.count)
+			t = [t stringByAppendingString:@"\n"];
+		[all appendAttributedString:[[NSAttributedString alloc] initWithString:t
+		      attributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: col, NSParagraphStyleAttributeName: p }]];
+	}
+	return all;
+}
+
+- (void)tell
+{
+	char *t = robot_caption(&told);
+	NSAttributedString *a;
+	NSString *s;
+	NSRect r, b = [self pictureRect];
+	double z = MAX(13, MIN(20, b.size.height / 52)), edge = z * 1.1;
+
+	if (!t)
+		return;
+	s = [NSString stringWithUTF8String:t];
+	free(t);
+	if (s.length < 4)
+	{
+		box.hidden = YES;
+		return;
+	}
+	if (!box)
+	{
+		box = [CALayer layer];
+		box.backgroundColor = [NSColor colorWithRed:0.07 green:0.08 blue:0.13 alpha:0.84].CGColor;
+		box.borderColor = [NSColor colorWithWhite:1 alpha:0.22].CGColor;
+		box.borderWidth = 1;
+		box.cornerRadius = 14;
+		box.shadowOpacity = 0.55;
+		box.shadowRadius = 16;
+		box.shadowOffset = CGSizeMake(0, -5);
+		words = [CATextLayer layer];
+		words.wrapped = YES;
+		[box addSublayer:words];
+		[self.layer addSublayer:box];
+	}
+	corner = [s substringToIndex:2];
+	a = [self styled:[s substringFromIndex:3] size:z];
+	r = [a boundingRectWithSize:NSMakeSize(b.size.width * 0.34, b.size.height)
+	     options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
+	r.size.width = ceil(r.size.width) + 4;
+	r.size.height = ceil(r.size.height) + 4;
+	[CATransaction begin];
+	[CATransaction setAnimationDuration:box.hidden ? 0 : 0.25];
+	words.contentsScale = self.window.backingScaleFactor;
+	words.string = a;
+	words.frame = CGRectMake(edge, edge * 0.8, r.size.width, r.size.height);
+	r.size.width += edge * 2;
+	r.size.height += edge * 1.6;
+	r.origin.x = [corner hasSuffix:@"L"] ? b.origin.x + 18 : NSMaxX(b) - 18 - r.size.width;
+	r.origin.y = [corner hasPrefix:@"B"] ? b.origin.y + 18 : NSMaxY(b) - 40 - r.size.height;
+	box.frame = r;
+	box.hidden = NO;
+	box.opacity = 1;
+	[CATransaction commit];
 }
 
 /* the size in square dots: 640x200 has tall ones, 320x480 wide ones */
@@ -123,6 +339,7 @@
 	[CATransaction setDisableActions:YES];
 	pic.frame = [self pictureRect];
 	[CATransaction commit];
+	again = YES;                            /* its size may be another one */
 }
 
 - (void)resetCursorRects
@@ -169,7 +386,19 @@
 - (void)mouseMoved:(NSEvent *)e        { [self moved:e]; }
 - (void)mouseDragged:(NSEvent *)e      { [self moved:e]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self moved:e]; }
-- (void)mouseDown:(NSEvent *)e         { [self moved:e]; host_button(0, true); }
+- (void)mouseDown:(NSEvent *)e
+{
+	NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+
+	if (!captured && box && !box.hidden && NSPointInRect(p, box.frame))
+	{
+		robot_stop();
+		box.opacity = 0.4;
+		return;
+	}
+	[self moved:e];
+	host_button(0, true);
+}
 - (void)mouseUp:(NSEvent *)e           { [self moved:e]; host_button(0, false); }
 - (void)rightMouseDown:(NSEvent *)e    { [self moved:e]; host_button(1, true); }
 - (void)rightMouseUp:(NSEvent *)e      { [self moved:e]; host_button(1, false); }
@@ -203,15 +432,25 @@
  */
 - (void)checkKeys
 {
+	/* Shift and the like: a screenshot (Command-Shift-4) takes the way up for itself */
+	NSEventModifierFlags all = 0x20000 | 0x40000 | 0x80000, now = NSEvent.modifierFlags & all;
 	int k;
 
+	if (flags & all & ~now)
+	{
+		if (++lostFlags > 3)
+			[self setFlags:flags & ~(all | 0x6f)];
+	}
+	else
+		lostFlags = 0;
 	for (k = 0; k < 128; k++)
 	{
 		if (!held[k])
 			continue;
 		if (CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, (CGKeyCode)k))
 		{
-			sure[k] = asked = YES;
+			sure[k] = YES;
+			asked = true;
 			gone[k] = 0;
 		}
 		else if (sure[k] || (asked && ++gone[k] > 30))
@@ -249,13 +488,22 @@
 
 - (void)flagsChanged:(NSEvent *)e
 {
+	NSEventModifierFlags n = e.modifierFlags;
+
+	/* what is pressed together with Command is for the Mac */
+	if (n & NSEventModifierFlagCommand)
+		n &= ~(NSEventModifierFlags)(0x20000 | 0x40000 | 0x80000 | 0x6f);
+	[self setFlags:n];
+}
+
+- (void)setFlags:(NSEventModifierFlags)n
+{
 	static const struct { NSEventModifierFlags f; int st; } k[] = {
 		{ 0x0002, 0x2a },       /* left shift */
 		{ 0x0004, 0x36 },       /* right shift */
 		{ 0x0001 | 0x2000, 0x1d },              /* control, both */
 		{ 0x0020 | 0x0040, 0x38 },              /* option, both: Alternate */
 	};
-	NSEventModifierFlags n = e.modifierFlags;
 	size_t i;
 
 	for (i = 0; i < sizeof(k) / sizeof(k[0]); i++)
@@ -418,6 +666,7 @@ static void start_sound(void)
 	for (i = 0; i < s.count && i < 63; i++)
 		list[i] = s[i].UTF8String;
 	list[i] = NULL;
+	host_ask_key(key_is_down);
 	if (!host_init(list) || !host_start())
 	{
 		NSAlert *a = [NSAlert new];
@@ -433,19 +682,36 @@ static void start_sound(void)
 	return [m addItemWithTitle:t action:a keyEquivalent:k];
 }
 
+- (void)about:(id)sender
+{
+	(void)sender;
+	[NSApp orderFrontStandardAboutPanelWithOptions:@{ NSAboutPanelOptionApplicationVersion: @"1.0 “Tyndrum”",
+	                                                  NSAboutPanelOptionVersion: @"" }];
+}
+
 - (void)makeMenu
 {
 	NSMenu *bar = [NSMenu new], *m, *r;
-	static const int mb[] = { 0, 16, 64, 128, 256, 512, 1024 };
+	static const int mb[] = { 0, 16, 64, 128, 256, 512, 1024, 2048, 3072 };
 	static const int processors[] = { 1, 2, 4, 6, 8, 10, 12, 16 };
 	size_t n;
 	NSMenuItem *i;
 
 	m = [NSMenu new];
-	[self add:m title:@"About SpriNTtoMac" action:@selector(orderFrontStandardAboutPanel:) key:@""];
+	[self add:m title:@"About SpriNTtoMac" action:@selector(about:) key:@""];
 	[m addItem:NSMenuItem.separatorItem];
 	[self add:m title:@"Hide SpriNTtoMac" action:@selector(hide:) key:@"h"];
 	[self add:m title:@"Quit SpriNTtoMac" action:@selector(terminate:) key:@"q"];
+	i = [NSMenuItem new];
+	i.submenu = m;
+	[bar addItem:i];
+
+	/* what programs copy is on the Mac's clipboard at once; the other way the user has to
+	 * say so, or macOS asks each time whether we may look */
+	m = [[NSMenu alloc] initWithTitle:@"Edit"];
+	[self add:m title:@"Paste" action:@selector(pasteText:) key:@"v"];
+	i = [self add:m title:@"Paste as Keys" action:@selector(pasteKeys:) key:@"v"];
+	i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
 	i = [NSMenuItem new];
 	i.submenu = m;
 	[bar addItem:i];
@@ -457,7 +723,8 @@ static void start_sound(void)
 	r = [[NSMenu alloc] initWithTitle:@"Fast RAM"];
 	for (n = 0; n < sizeof(mb) / sizeof(mb[0]); n++)
 	{
-		i = [self add:r title:mb[n] ? [NSString stringWithFormat:@"%d MB", mb[n]] : @"None"
+		i = [self add:r title:mb[n] >= 1024 ? [NSString stringWithFormat:@"%d GB", mb[n] / 1024]
+		      : mb[n] ? [NSString stringWithFormat:@"%d MB", mb[n]] : @"None"
 		      action:@selector(setFastRAM:) key:@""];
 		i.tag = mb[n];
 	}
@@ -486,6 +753,7 @@ static void start_sound(void)
 	i.submenu = screens;
 	[m addItem:NSMenuItem.separatorItem];
 	[self add:m title:@"Pause" action:@selector(pauseMachine:) key:@"p"];
+	[self add:m title:@"End the Program That Hangs" action:@selector(stopProgram:) key:@"."];
 	[self add:m title:@"Restart" action:@selector(restart:) key:@"r"];
 	i = [NSMenuItem new];
 	i.submenu = m;
@@ -494,6 +762,8 @@ static void start_sound(void)
 	m = [[NSMenu alloc] initWithTitle:@"View"];
 	[self add:m title:@"Actual Size" action:@selector(size1:) key:@"1"];
 	[self add:m title:@"Double Size" action:@selector(size2:) key:@"2"];
+	[self add:m title:@"Small Screen in a Window or Full" action:@selector(smallToggle:) key:@"3"];
+	[self add:m title:@"Colour Smoothing of Text" action:@selector(colourText:) key:@""];
 	[self add:m title:@"Capture Mouse (for games)" action:@selector(captureMouse:) key:@"m"];
 	i = [self add:m title:@"Full Screen" action:@selector(toggleFullScreen:) key:@"f"];
 	i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
@@ -513,6 +783,9 @@ static void start_sound(void)
 	          backing:NSBackingStoreBuffered defer:NO];
 	window.releasedWhenClosed = NO;
 	window.title = @"SpriNTtoMac";
+	/* -gpu 0: without it */
+	if (![NSUserDefaults.standardUserDefaults objectForKey:@"gpu"] || [NSUserDefaults.standardUserDefaults boolForKey:@"gpu"])
+		metal_start(NSBundle.mainBundle.resourcePath);
 	window.delegate = self;
 	window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
 	view = [[ScreenView alloc] initWithFrame:NSMakeRect(0, 0, 640, 480)];
@@ -539,6 +812,8 @@ static void start_sound(void)
 	}
 	[view tick];
 	[view checkKeys];
+	if (ticks % 60 == 30)
+		[self watchClipboard];
 	if (++ticks % 120 == 0)
 	{
 		double fps, busy;
@@ -581,8 +856,64 @@ static void start_sound(void)
 
 - (void)size1:(id)s { (void)s; [self setScale:1]; }
 - (void)size2:(id)s { (void)s; [self setScale:2]; }
+/* the red, green and blue of the display on their own, or greys only */
+- (void)colourText:(id)s
+{
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+
+	(void)s;
+	[d setBool:![d boolForKey:@"greytext"] forKey:@"greytext"];
+}
+
 - (void)captureMouse:(id)s { (void)s; [view capture:!view.captured]; }
 - (void)restart:(id)s { (void)s; host_reset(); }
+/* the Mac's text to GEM's clipboard, and Control-V for the program */
+- (void)pasteText:(id)s
+{
+	NSString *t = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+
+	(void)s;
+	if (!t.length || !clip_put([self driveFolder].fileSystemRepresentation, t.UTF8String))
+	{
+		NSBeep();
+		return;
+	}
+	host_keys_up();
+	host_key(0x1d, true);
+	host_key(0x2f, true);
+	host_key(0x2f, false);
+	host_key(0x1d, false);
+}
+
+/* for programs that do not know the clipboard: as if somebody typed it */
+- (void)pasteKeys:(id)s
+{
+	NSString *t = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+
+	(void)s;
+	if (!t.length)
+	{
+		NSBeep();
+		return;
+	}
+	host_keys_up();                 /* Command and Shift are still down */
+	clip_type(t.UTF8String);
+}
+
+- (void)watchClipboard
+{
+	char *t = clip_changed([self driveFolder].fileSystemRepresentation);
+	NSString *n = t ? [NSString stringWithUTF8String:t] : nil;
+
+	free(t);
+	if (!n.length)
+		return;
+	[NSPasteboard.generalPasteboard clearContents];
+	[NSPasteboard.generalPasteboard setString:n forType:NSPasteboardTypeString];
+}
+
+- (void)smallToggle:(id)s { (void)s; host_small_toggle(); }
+- (void)stopProgram:(id)s { (void)s; host_stop_program(); }
 - (void)pauseMachine:(id)s { (void)s; paused = !paused; host_pause(paused); }
 
 - (void)setFastRAM:(NSMenuItem *)i
@@ -684,6 +1015,8 @@ static void start_sound(void)
 		i.state = i.tag == [self bits] ? NSControlStateValueOn : NSControlStateValueOff;
 	if (i.action == @selector(setFalcon:))
 		i.state = [self bits] ? NSControlStateValueOff : NSControlStateValueOn;
+	if (i.action == @selector(colourText:))
+		i.state = [NSUserDefaults.standardUserDefaults boolForKey:@"greytext"] ? NSControlStateValueOff : NSControlStateValueOn;
 	if (i.action == @selector(captureMouse:))
 		i.state = view.captured ? NSControlStateValueOn : NSControlStateValueOff;
 	return YES;

@@ -13,7 +13,9 @@
 /* before the machine starts. planes: 16 or 32, or 0 to start with VIDEL's screen */
 void macvdi_init(int width, int height, int planes);
 /* what the machine shows now as 0xffRRGGBB; false: VIDEL has the screen */
-bool macvdi_picture(uint32_t **pixels, int *width, int *height);
+bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale);
+/* how fine letters can be: 1 or 2 pixels of the Mac for one of ours; red, green, blue apart? */
+void macvdi_dots(int n, bool apart);
 
 /*
  * A screen that is dragged down by its menu bar, with another workspace behind it.
@@ -24,5 +26,15 @@ bool macvdi_picture(uint32_t **pixels, int *width, int *height);
 bool macvdi_pointer(int *x, int *y, int at_y, bool button);
 /* the same for a mouse that only says how far it goes; false: it was for the screen */
 bool macvdi_pointer_by(int dy, bool button);
+
+/* is the machine's screen in a window of the picture? How large is it? */
+int macvdi_retina(void);        /* pixels of the Mac for one of ours, across: 1 or 2 */
+bool macvdi_small(int *width, int *height);
+/* for small.c: a workspace that is not shown; the same with finer letters; the pointer */
+bool macvdi_other(uint32_t base, int w, int h, int planes, uint32_t **pixels);
+bool macvdi_behind(uint32_t base, int w, int h, int planes, uint32_t **pixels, int *width, int *height, int *scale);
+void macvdi_arrow(uint32_t *d, int width, int height, int scale, int mx, int my);
+
+bool macvdi_size(uint32_t base, int *width, int *height);
 
 #endif

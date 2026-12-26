@@ -841,11 +841,11 @@ static void take(GUEST *g)
 static void give_picture(GUEST *g)
 {
 	static uint32_t *pixels, serial;
-	static int cap, w, h;
+	static int cap, w, h, scale;
 	static unsigned count;
 	unsigned n;
 
-	if (!host_picture(&pixels, &cap, &w, &h, &serial) || (int64_t)w * h > PIXELS)
+	if (!host_picture(&pixels, &cap, &w, &h, &scale, &serial) || (int64_t)w * h > PIXELS)
 		return;
 	n = ++count % 3;
 	memcpy(g->pic[n].pixel, pixels, (size_t)w * h * 4);

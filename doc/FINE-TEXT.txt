@@ -1,0 +1,40 @@
+FINE TEXT
+=========
+
+Letters with the resolution of the Mac's display, in programs that know nothing of
+it.  For text that is drawn with GDOS fonts, with XGDOSMAC.PRG in the AUTO folder (in
+place of XGDOS.PRG or XGDOSHI.PRG), 32 bits and windows as layers.
+
+  Retina, "Actual Size"     two pixels of the display for one of the Atari, both ways
+  an ordinary display       the same letters, smoothed
+  View, Colour Smoothing    the red, green and blue dots of the display are used on
+  of Text                   their own: three times as fine across.  Only if the window
+                            has a whole number of pixels for one of the Atari's
+
+For each program: Install application, "Fine text", Yes or No.  Without that: Yes.
+
+The system font (menus, MShell) and what programs draw as bitmaps stay as they are.
+
+HOW
+
+XGDOS lays the text out as for any screen, so no width changes, and draws each letter
+with six samples across and two down for each pixel.  It gives them to the Mac:
+
+  native feature SPRINTTOMAC, 43 (MV_FINE), the address of
+     long  the screen (_v_bas_ad of the program)
+     word  x, y, w, h  in halves of a pixel, all even
+     word  bytes from one row of samples to the next (at least 3 * w)
+     word  1: the background, too (replace mode), 0: not
+     long  colour of the letters, 0x00RRGGBB
+     long  colour of the background
+     long  address of the samples: 0 to 64, h rows of 3 * w bytes
+  Returns 1, or 0: draw it as always (no layer there, or the user doesn't want it).
+
+host/layer.c keeps the samples with the pixel (CELL) and puts their mean into the
+window.  Whatever is drawn over that pixel later makes it an ordinary one again, so
+nothing has to be told.  Copies inside of windows (scrolling) take the samples along,
+and XOR inverts them.  When the picture is made they are mixed with what is behind
+the letter, also where one sees through the window: layer_fine().
+
+44 (MV_FINEFOR): process, 0 or 1.  The AES says it for each program that it starts;
+shel_write(0x57, 12, 0, 0, 0) before it: not for the next one.

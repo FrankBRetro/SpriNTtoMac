@@ -1,0 +1,58 @@
+SMALL SCREENS: OLD PROGRAMS IN A WINDOW
+=======================================
+
+A program that only knows the ST's resolutions has a workspace of its own (Options >
+Install application > Runs in: Low, Med or Named).  Its screen is shown in a window on
+the workspace that it was started from, 320x200 twice as large, or as large as the
+whole picture.  The program sees no difference: its screen is the same one.
+
+From one to the other:
+
+  - the gadget at the right of the window's title
+  - the same gadget in the program's menu bar, left of the one for the workspaces
+  - the workspace menu at the top right: "In a window" below each small workspace
+  - View > Small Screen in a Window or Full (Command 3)
+  - a program without a menu bar: leave the mouse at the upper edge for a moment and the
+    gadget appears in the corner
+
+Install application says how it starts ("That opens as: Full screen / Window").  There,
+"This workspace" is the screen of the desktop as it is; ST Low, Medium and High are
+screens of its own in those resolutions, "Other..." any other one, also with a name.
+
+As large as the whole picture means scaled up to it, with sharp edges; the Mac's window
+keeps its size.  The menu bar pulls such a screen down, and one sees the desktop behind
+it.  The same with the desktop: behind it is the next workspace, also if that is a small
+one.
+
+A click beside the window brings the large workspace to the front; the small one is then
+below its windows, menus and dialogs, and above the desktop.  A program that has the
+machine for itself stands still as long as it is not in front.
+
+The first click on a small window in the background only brings it to the front.  Its
+menus do not come down when the mouse just passes: it has to stop there, or click.
+
+ALL WINDOWS, ALL WORKSPACES
+===========================
+
+The workspace menu at the top right shows them side by side: all windows of all
+workspaces, those of the program that has the menu bar, or the workspaces.  A click
+goes there; a click beside them or Escape goes back.
+
+Where windows are layers they are dragged as they are, not as an outline (shel_write
+0x57, 9, 0x0600 | 0 or 1: AIS_OPAQUE).
+
+Programs that hang with everything: Machine > End the Program That Hangs (Command .)
+
+For programs: shel_write(0x57, 13, 1, 0, 0): the next workspace that the caller opens
+starts in a window (0 is returned where that is not possible, as on an ST).
+The AES tells the Mac with native feature SPRINTTOMAC + 46, see host/small.c.
+
+COPY AND PASTE WITH THE MAC
+===========================
+
+Text that a program copies (SCRAP.TXT in C:\CLIPBRD, GEM's clipboard) is on the Mac's
+clipboard within a second.
+
+Edit > Paste (Command V) puts the Mac's text on GEM's clipboard and sends Control V to
+the program.  Edit > Paste as Keys (Shift Command V) types the text instead: for the
+shell, dialogs, TOS programs and all others that do not know the clipboard.

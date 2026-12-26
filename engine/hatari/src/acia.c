@@ -1043,6 +1043,12 @@ static void	ACIA_Clock_RX ( ACIA_STRUCT *pACIA )
 	uint8_t	rx_bit;
 
 
+#ifdef SPRINT_HOST
+	/* A machine that is busy reads late, and what came meanwhile would be lost: half a mouse packet, */
+	/* and its rest is taken for keys that never come up. The keyboard waits instead */
+	if ( ( pACIA == pACIA_IKBD ) && ( pACIA->RX_State == ACIA_STATE_STOP_BIT ) && ( pACIA->SR & ACIA_SR_BIT_RDRF ) )
+		return;
+#endif
 	rx_bit = pACIA->Get_Line_RX();
 
 	LOG_TRACE ( TRACE_ACIA, "acia %s clock_rx rx_state=%d bit=%d VBL=%d HBL=%d\n" , pACIA->ACIA_Name , pACIA->RX_State , rx_bit , nVBLs , nHBL );

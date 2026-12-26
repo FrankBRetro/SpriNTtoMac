@@ -1,0 +1,30 @@
+STAPLEY, THE OFFICE ASSISTANT NOBODY ASKED FOR
+==============================================
+
+A joke, only on SpriNTtoMac, and only when somebody starts him: double-click "Help" on the
+desktop, or C:\STAPLEY\STAPLEY.APP.  Double-click it again and he comes to help at once.
+He needs a workspace with 32 bits and windows as layers.
+
+What he knows: which program is on top and since when, the title of its window, which
+processes there are, how busy the machine is, and where the mouse is.  With STREX he asks a
+program that has a port, too, e.g. whether there are numbers in a sheet, or what a shell has
+answered.  Nothing of that leaves the machine; C:\STAPLEY\SEEN.TXT has the last mistakes in a
+shell that he has talked about, so that he does not do it twice.
+
+What he may do: harmless things.  Nothing in his scripts deletes, closes or ends anything.
+What he corrects in a shell he types without Return, and he does not type a command that
+deletes at all.
+
+C:\STAPLEY\STAPLEY.TXT has all that he says and does; its head explains how to add to it.
+
+The right button on him: "Can you help me?", "Please go away", "Detonate".
+
+FOR PROGRAMS (nobody has to do anything)
+----------------------------------------
+His port is STAPLEY.1.
+    DOING word    the user does that now: shows a tip with WHEN DOING word.  rc 5: he has none
+    SAY text      he says it; | is a new line
+    HELP          as a double-click on "Help"
+    DETONATE      the user has had enough
+    VERSION, QUIT
+Look whether the port is there first (show('P', 'STAPLEY.1')); it mostly isn't.

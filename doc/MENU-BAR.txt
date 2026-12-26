@@ -1,0 +1,32 @@
+PLACES IN THE MENU BAR
+======================
+
+Small programs can live in the menu bar, left of the workspace's name: a meter, a
+clock, the volume.  A program has a place in the workspace where it was started,
+if that has 32 bits a pixel.  PROCBAR.ACC is one of them: processor meters, and
+menus that go on while they are open.  To be rid of it: PROCBAR.ACX.
+
+For programs:
+
+    height = shel_write(0x57, 14, width, NULL, NULL);
+    height = shel_write(0x57, 14, width, pixels, NULL);
+    shel_write(0x57, 14, 0, NULL, NULL);
+
+The first only asks how high the picture has to be; 0: there are no places here.
+The second takes the place, or gives it a new picture: "pixels" are longs,
+0x00rrggbb, line by line, and each line is as long as the next multiple of 16.
+The AES makes a copy.  Do that as often as you like, 30 times a second for a meter,
+but only when something has changed.  The third gives the place back; so does the
+end of the program.
+
+A click there, with any button, comes as a message:
+
+    0x5754, workspace, 0, buttons, x and width of the place, x of the mouse,
+    the first line below the menu bar
+
+A menu is best a window of your own without gadgets (wind_create(0, ...)) between
+BEG_MCTRL and END_MCTRL: all others go on, and yours can change while it is open.
+sprint/acc/procbar.c does it like that.
+
+GEMDOS 0x1fe, spr_list(short what, void *buf, short max), is for meters: see
+src/kernfs.c and struct plist in src/sprint.h of SpriNT.

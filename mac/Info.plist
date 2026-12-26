@@ -7,10 +7,10 @@
 	<key>CFBundleIdentifier</key><string>com.frankbretro.sprinttomac</string>
 	<key>CFBundleExecutable</key><string>SpriNTtoMac</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.1</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>NSHighResolutionCapable</key><true/>
-	<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Francis C Bullen. GPL v2 or later. The engine is Hatari's, the ROM is EmuTOS.</string>
+	<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Francis C Bullen. GNU GPL v2 or later.</string>
 </dict>
 </plist>

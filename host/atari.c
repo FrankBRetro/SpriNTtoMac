@@ -99,6 +99,19 @@ void atari_resume(void)
 	SprintHost_Resume();
 }
 
+void atari_stop(void)
+{
+	extern void NMI(void);  /* newcpu.c */
+
+	NMI();
+}
+
+uint32_t atari_sr(void)
+{
+	MakeSR();
+	return regs.sr;
+}
+
 uint32_t atari_pc(void)
 {
 	return M68000_GetPC();

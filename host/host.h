@@ -26,15 +26,24 @@ bool host_start(void);
 void host_stop(void);
 void host_pause(bool pause);
 void host_reset(void);
+void host_small_toggle(void);           /* a program with a small screen: in a window or not */
+void host_stop_program(void);           /* end the one that has the processor and does not let go */
 bool host_off(void);                    /* has it switched itself off? */
 
 /* the picture: copies it if it is newer than *serial. 0xffRRGGBB */
-bool host_picture(uint32_t **buf, int *cap, int *w, int *h, uint32_t *serial);
+/* scale: 1, or 2 with finer letters: then it has twice as many pixels both ways */
+bool host_picture(uint32_t **buf, int *cap, int *w, int *h, int *scale, uint32_t *serial);
+/* for those: pixels of the display for one of the machine (1 if it is not 2), and may its
+ * red, green and blue be used on their own? Only if the picture is shown dot for dot */
+void host_dots(int n, bool colour);
 double host_rate(void);                 /* pictures per second */
 
 /* input, from any thread */
 void host_key(int stcode, bool down);   /* Atari scan code */
 void host_keys_up(void);                /* let go of everything (focus lost) */
+/* how the front end says whether a key is down at this moment, from any thread */
+void host_ask_key(bool (*down)(int stcode));
+bool host_key_let_go(int stcode);       /* for the machine: before it repeats a key */
 void host_button(int which, bool down); /* 0 left, 1 right */
 void host_mouse_at(double x, double y); /* 0..1 of the picture */
 void host_mouse_move(int dx, int dy);   /* captured mouse */

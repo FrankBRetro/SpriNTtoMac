@@ -1,0 +1,37 @@
+MSHELL UNDER HEAVY LOAD ON A 68000: A NOTE FOR THE MSHELL AGENT
+===============================================================
+
+STREX\STRESALL.REX on an emulated STE (68000, 8 MHz, 14 MB, medium resolution), with a load
+that lasts (see 2).  Seconds on average to switch a tab, MShell 2.2:
+
+                            2 busy tabs            4 busy tabs
+                         boost 0   boost 2      boost 0   boost 2
+   MultiTOS, as it is      10.8       8.3         38.7      19.5
+   SpriNT, as it is         8.7      17.5         39.4      21.9
+   MultiTOS, with 1.        7.1       4.7         20.0      17.0
+   SpriNT, with 1.          4.4       3.1          9.1       8.9
+
+1. drain() in src/term/mshell.c takes up to 4 x 2 KB from the tab in view before MShell looks
+   at a click or at STREX again.  On this machine 8 KB of text take about 12 seconds to
+   draw, so neither the kernel nor the priority boost can help: MShell itself is what one waits
+   for.  A limit in time is better than one in bytes:
+
+       int loops = is_visible(s) ? 32 : 4;
+       long most = 256L, t0 = hz200();
+       ...
+           total += n;
+           if (hz200() - t0 >= 20) break;          /* 100 ms */
+
+   A fast machine still takes 8 KB at a time.  This is what "with 1." has; nothing else was
+   changed.  It is not in the repository.
+
+2. STRESS.REX: its loads end too soon.  The log said "FAILED  the load was still running while it
+   was timed", so the last times were those of an idle machine.  The table is from a copy that
+   repeats them:  copies('gzip -6 -c' ... '> /dev/null; ', 20)'true'  and so on.  (msh has no
+   while.)
+
+3. "> /dev/null" did not work in msh on SpriNT: "Not a directory".  That was SpriNT's
+   fault: Drvmap() did not have U: in it, which cmini_have_u() asks.  It has now; nothing to do.
+
+4. Prenice() returned the nice value, not the priority, so MShell took its own boost for refused
+   (set_boost() wants >= 0) and did not put the shells back to normal.  Right in SpriNT now.

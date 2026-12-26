@@ -36,6 +36,9 @@ OBJ=$(find "$B/engine/src" -name '*.o' ! -path '*/gencpu.dir/*' ! -path '*/build
 echo "== our part"
 F="-O2 -Wall -Wextra -I$TOP/engine/libretro -I$TOP/host"
 $CC $F -c host/host.c -o "$B/obj/host.o"
+$CC $F -c host/clip.c -o "$B/obj/clip.o"
+$CC -O2 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
+	-c host/robot.c -o "$B/obj/robot.o"
 $CC -O2 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
 	-c host/atari.c -o "$B/obj/atari.o"
 $CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
@@ -49,7 +52,17 @@ $CC -O2 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug"
 $CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
 	-c host/layer.c -o "$B/obj/layer.o"
 $CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
+	-c host/theme.c -o "$B/obj/theme.o"
+$CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
 	-c host/wall.c -o "$B/obj/wall.o"
+$CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
+	-c host/small.c -o "$B/obj/small.o"
+$CC -O3 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
+	-c host/spread.c -o "$B/obj/spread.o"
+$CC $F -O3 -c host/gpu.c -o "$B/obj/gpu.o"
+$CC $F -O3 -c host/glsoft.c -o "$B/obj/glsoft.o"
+$CC -O2 -Wall -DSPRINT_HOST=1 -I"$B/engine" -I"$E/src/includes" -I"$E/src/debug" -I"$E/src/falcon" -I"$E/src/cpu" -Ihost \
+	-c host/gl.c -o "$B/obj/gl.o"
 $CC $F -c test/headless.c -o "$B/obj/headless.o"
 # the JIT, on a 64-bit ARM (every new Mac)
 JIT=
@@ -66,7 +79,7 @@ fi
 CC_LINK=${CC_LINK:-$CC}
 LIBS="-lz -lm -lpthread"
 [ "$(uname)" = Darwin ] && LIBS="$LIBS -framework Cocoa"
-$CC_LINK -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/layer.o" "$B/obj/wall.o" $OBJ $LIBS
+$CC_LINK -o "$B/headless" "$B/obj/headless.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/layer.o" "$B/obj/theme.o" "$B/obj/wall.o" "$B/obj/small.o" "$B/obj/spread.o" "$B/obj/clip.o" "$B/obj/robot.o" "$B/obj/gpu.o" "$B/obj/gl.o" "$B/obj/glsoft.o" $OBJ $LIBS
 
 [ "$(uname)" = Darwin ] || { echo "built $B/headless"; exit 0; }
 sh mac/bundle.sh "$B" "$OBJ"

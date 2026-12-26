@@ -19,8 +19,8 @@ hatari_mmu=disabled
 hatari_dsp_type=none
 hatari_blitter=enabled
 hatari_memory_size=14336
-# fast RAM in MB, 0 to 1024 (the menu Machine > Fast RAM has the last word)
-fastram=1024
+# fast RAM in MB, 0 to 3072: the Mac only gives what is used (the menu Machine > Fast RAM has the last word)
+fastram=3072
 # the Mac's network for programs in the machine: 0 is none
 network=1
 # the screen: width x height x 16 or 32 bits, or "falcon" to start with the Falcon's

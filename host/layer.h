@@ -17,10 +17,23 @@
  */
 #define L_CLEAR  0xff
 #define L_INVERT 0xfe
+#define L_SEE(f) ((f) >= 2 && (f) < 252)        /* 3D has drawn this much of it: see pixel.h */
+#define L_FINE   0x01           /* a letter that XGDOS has drawn finer: see CELL.  Whatever is drawn */
+                                /* there later has 0 again, so a CELL is good as long as this is there */
 
 #define GLASS_BLUR 1            /* what is below is blurred */
 #define GLASS_MOST 4            /* the colour is the one there is most of */
 #define GLASS_ALL  2            /* one sees through all of it, not only through the colour */
+
+/*
+ * One of the machine's pixels in a letter: six steps across and two down of how much of
+ * it the letter covers, 0 to 64, and the two colours.  The pixel itself has the mean.
+ */
+typedef struct
+{
+	uint8_t c[2][6];
+	uint32_t fg, bg;
+} CELL;
 
 typedef struct
 {
@@ -28,12 +41,18 @@ typedef struct
 	int x, y, w, h;         /* on the screen */
 	int bw, bh;             /* the buffer: at least so big */
 	uint8_t *p;
+	CELL *f;                /* as many as pixels, or NULL: nothing finer yet */
 	bool stray;             /* outlines and other drawing outside of windows */
 	bool seen;
 	int opaque;             /* 0 to 100: how much one sees of ... */
 	int flags;              /* GLASS_xxx */
 	uint8_t key[3];         /* ... this colour, */
 	int gx, gy, gw, gh;     /* in this part of the window */
+	int moved;              /* it is dragged, and shown at ... 1: now; more: pictures since then */
+	int mx, my;             /* ... this place */
+	int tw, th;             /* the title bar; if it is less wide than the window, there is nothing beside it */
+	int theme, cell, at[4]; /* of the title bar: see themed() */
+	uint32_t tint;          /* 0x01RRGGBB: its colour, or 0: as it is */
 } LAYER;
 
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret);
@@ -47,7 +66,24 @@ bool layer_there(uint32_t base);
 bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height);
 /* everything above the screen itself, into a picture of 0xffRRGGBB */
 void layer_compose(uint32_t base, uint32_t *out, int width, int height);
+const LAYER *layer_window(uint32_t base, int id);
+bool layer_covers(uint32_t base, int x, int y);
 void layer_reset(void);
+int layer_who(void);                    /* the number of the running process */
+uint32_t layer_running(void);           /* for the tests: where the kernel's 'curproc' is */
+/* for the next pictures: as layer_fine() will be asked for them */
+void layer_dots(int dots, bool colour);
+/*
+ * The finer letters, once the picture is ready: 'down' is how far it has been dragged.
+ * dots: pixels of the Mac for one of the machine, 1 or 2; colour: red, green and blue of
+ * the display apart.  With 2 it returns a picture twice as wide and high, else NULL.
+ */
+uint32_t *layer_fine(uint32_t *out, int width, int height, int down, int dots, bool colour);
+
+static inline CELL *layer_cell(const LAYER *l, int x, int y)
+{
+	return l->f + (int64_t)(y - l->y) * l->bw + (x - l->x);
+}
 
 static inline uint8_t *layer_pixel(const LAYER *l, int x, int y)
 {

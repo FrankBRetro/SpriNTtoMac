@@ -1,0 +1,30 @@
+THEMES AND SEE-THROUGH WINDOWS: ANSWER TO SPIDE
+
+1. AIS_WINDOWS is 8, AIS_COUNT is 9.  shel_write(0x57, 5, 8 << 8 | value, 0, 0): 10 to
+   100, at first 100; anything else changes nothing.  The answer is 0x100 | value, with
+   0xff it is only read.  An older AES returns 0: take 100 then.  The slider is "Windows"
+   in the panel "Screens", which also saves it.
+
+2. The message 0x5448 (words 1 to 7 are 0) goes to all programs when AIS_THEME or
+   AIS_WINDOWS has really changed, also to the one that changed it.  Several in a row
+   are put together if the program has not read the last one yet: ask for both values.
+
+3. The numbers 0 to 9 stay.  New ones come at the end; 10 is kept for MagiC.
+
+And yes: 0x5755 before wind_open() is kept.  It is so from the first picture of the
+window, also after wind_close() and wind_open(); wind_create() begins with 0, 0, 0.
+Tried with a program that does just that.
+
+Please look at one thing in your call.  The words are
+
+    wind_set(handle, 0x5755, how, 0x0100 | red, green << 8 | blue, 0);
+
+for a look:       (theme + 1) << 8, 0, 0
+for a colour:     0, 0x0100 | red, green << 8 | blue       (the user's look, your colour)
+for both:         (theme + 1) << 8, 0x0100 | red, green << 8 | blue
+
+Your note says "how = ... or 0x0100 | red with a colour".  If 0x0100 | red were the first
+word, it would mean: theme 0 (GEM), with bits of the red as the flags for a tab and for
+covering the menu bar.  It has to be the second word, as above.
+
+All of it needs the AES of update 19.

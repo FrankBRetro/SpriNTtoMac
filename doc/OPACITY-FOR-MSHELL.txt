@@ -1,0 +1,28 @@
+OPACITY FOR EACH WINDOW: A NOTE FOR MSHELL
+
+The user would like the opacity in MShell to belong to each window, not to all of them.
+
+The AES needs nothing for it: wind_set(handle, 0x5753, how solid, flags, red,
+green << 8 | blue) has always been for one window (SEE-THROUGH-FOR-SPIDE.txt).
+
+How SprWin does it now (sprint/sprwin/sprwin.c: struct win, set_glass(), tick_glass()):
+
+- Each window keeps its own value.  The setting in the menu is for the window on top, and
+  only that one gets wind_set().
+- The last one that was chosen is saved as the default: a new window begins with it.
+- The tick in the menu shows the value of the window on top, so it is set again when
+  another window comes to the top (after WM_TOPPED, WM_ONTOP, WM_UNTOPPED).
+
+Two things that are MShell's own:
+
+- GLASS= in its settings can stay as the default for new windows.  If the windows are saved
+  with their tabs (WINDOW, TAB, FONT lines), a value for each window would go well there;
+  without one, take the default.
+- The user can also set how solid the windows of programs are in general (panel "Screens",
+  "Windows"): shel_write(0x57, 5, 8 << 8 | 0xff, 0, 0) & 0xff, 10 to 100, 100 at first; an
+  older AES returns 0.  It would be a good default if GLASS= is not there.  When it
+  changes, the message 0x5448 comes (THEMES-FOR-SPIDE.txt); a window with a value of its
+  own should keep that.
+
+A tab has no value of its own for the AES, as it sees one window.  If each tab shall have one,
+call wind_set(0x5753) when the user goes to another tab.

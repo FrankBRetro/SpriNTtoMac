@@ -21,17 +21,22 @@
 #include "host.h"
 #include "atari.h"
 #include "macvdi.h"
+#include "small.h"
+#include "spread.h"
 #include "smp.h"
 #include "guest.h"
 #include "net.h"
 #include "layer.h"
+#include "gpu.h"
+#include "gl.h"
+#include "robot.h"
 #include "wall.h"
 
 #define MAXSET   64
 #define MAXEV    512            /* a power of two */
 #define SNDLEN   16384          /* stereo samples, a power of two */
 
-enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK };
+enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_STOP, EV_SMALL };
 typedef struct { int type, a, b; double x, y; } EVENT;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -47,6 +52,8 @@ static int verbose;
 
 static uint32_t *picture;
 static int pic_w, pic_h, pic_cap;
+static int mach_w, mach_h;      /* the machine's own screen, if it is only a part of the picture */
+static int pic_s = 1, next_s = 1;       /* how many pixels of the picture one of the machine's is */
 static uint32_t pic_serial;
 static bool own_picture;        /* it is the 16 or 32-bit screen */
 static double rate = 60.0;
@@ -163,6 +170,29 @@ static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, si
 
 	if (!data || !w || !h)
 		return;
+	if (!own_picture)
+	{
+		int zx, zy, bw, bh;
+		uint32_t *p = small_picture(data, (int)w, (int)h, (int)pitch, 0, &bw, &bh, &next_s);
+
+		mach_w = mach_h = 0;
+		if (p)
+		{
+			atari_zoom(&zx, &zy);
+			mach_w = (int)w / zx;
+			mach_h = (int)h / zy;
+			src = (const uint8_t *)p;
+			w = (unsigned)bw;
+			h = (unsigned)bh;
+			pitch = (size_t)w * 4;
+			n = (size_t)w * h;
+			if (small_same && picture && pic_w == bw && pic_h == bh)
+			{
+				next_s = 1;
+				return;
+			}
+		}
+	}
 	pthread_mutex_lock(&lock);
 	if ((int)n > pic_cap)
 	{
@@ -173,11 +203,17 @@ static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, si
 	if (picture)
 	{
 		for (y = 0; y < h; y++)
-			memcpy(picture + (size_t)y * w, src + y * pitch, w * 4);
-		for (i = 0; i < n; i++)
-			picture[i] |= 0xff000000u;
+		{
+			const uint32_t *s = (const uint32_t *)(src + y * pitch);
+			uint32_t *d = picture + (size_t)y * w;
+
+			for (i = 0; i < w; i++)
+				d[i] = s[i] | 0xff000000u;
+		}
 		pic_w = (int)w;
 		pic_h = (int)h;
+		pic_s = next_s;
+		next_s = 1;
 		pic_serial++;
 	}
 	pthread_mutex_unlock(&lock);
@@ -189,9 +225,11 @@ bool host_own_picture(void)
 	uint32_t *p;
 	int w, h;
 
-	own_picture = macvdi_picture(&p, &w, &h);
+	own_picture = macvdi_picture(&p, &w, &h, &next_s);
 	if (!own_picture)
 		return false;
+	if (!macvdi_small(&mach_w, &mach_h))
+		mach_w = mach_h = 0;
 	cb_video(p, (unsigned)w, (unsigned)h, (size_t)w * 4);
 	return true;
 }
@@ -237,8 +275,8 @@ static bool where_is_mouse(int *x, int *y, int *w, int *h)
 	if (!linea || !pic_w || !pic_h)
 		return false;
 	atari_zoom(&zx, &zy);
-	*w = own_picture ? pic_w : pic_w / zx;
-	*h = own_picture ? pic_h : pic_h / zy;
+	*w = mach_w ? mach_w : own_picture ? pic_w / pic_s : pic_w / zx;
+	*h = mach_w ? mach_h : own_picture ? pic_h / pic_s : pic_h / zy;
 	return atari_mouse(linea, x, y);
 }
 
@@ -247,6 +285,7 @@ static void mouse_step(void)
 {
 	int x, y, w, h, tx, ty, zx, zy;
 	static int last_w, last_h;
+	bool stay;
 
 	give_x = clamp(rel_x, 100);
 	give_y = clamp(rel_y, 100);
@@ -266,9 +305,10 @@ static void mouse_step(void)
 		last_h = h;
 		tx = (int)(at_x * w);
 		ty = (int)(at_y * h);
+		stay = !small_pointer(at_x, at_y, w, h, &tx, &ty);
 		tx = tx < 0 ? 0 : tx >= w ? w - 1 : tx;
 		ty = ty < 0 ? 0 : ty >= h ? h - 1 : ty;
-		if (own_picture && !macvdi_pointer(&tx, &ty, y, button[0]))
+		if (stay || (own_picture && !macvdi_pointer(&tx, &ty, y, button[0])))
 			tx = est_x, ty = est_y;
 		/* our own idea of where it is goes ahead of the Atari's, which
 		 * is a few pictures late; when it has settled, the Atari's counts */
@@ -370,12 +410,43 @@ static bool joystick_key(int code, bool down)
 	return false;
 }
 
+/* Control-Alternate-n: that is what gets through to the kernel, whatever program is there */
+static void show_workspace(int n)
+{
+	atari_key(0x1d, true);
+	atari_key(0x38, true);
+	atari_key(n + 1, true);
+	atari_key(n + 1, false);
+	atari_key(0x38, false);
+	atari_key(0x1d, false);
+}
+
 static void take_events(void)
 {
-	static int wait;
+	static int wait, again, target;
 	EVENT e;
-	int i;
+	int i, x, y, w, h;
 
+	/* a click beside a small window: up, until the other workspace is there, and down for that */
+	if (small_through(false) && !again)
+	{
+		button[0] = false;
+		again = 90;
+		return;
+	}
+	if (again)
+	{
+		/* a key can get lost among what the mouse says */
+		if (target && again % 15 == 0 && small_in_front())
+			show_workspace(target);
+		if (--again && (small_in_front() || !where_is_mouse(&x, &y, &w, &h)
+		    || abs((int)(at_x * w) - x) > 1 || abs((int)(at_y * h) - y) > 1))
+			return;
+		small_through(true);
+		button[0] = again > 0;
+		again = target = 0;
+		return;
+	}
 	/* a button waits until the mouse is where it was pressed */
 	for (;;)
 	{
@@ -388,9 +459,7 @@ static void take_events(void)
 		e = ev[ev_out % MAXEV];
 		if (e.type == EV_BUTTON && absolute && wait < 8)
 		{
-			int x, y, w, h;
-
-			if (where_is_mouse(&x, &y, &w, &h)
+			if (mach_w ? !small_ready() : where_is_mouse(&x, &y, &w, &h)
 			    && (abs((int)(at_x * w) - x) > 1 || abs((int)(at_y * h) - y) > 1))
 			{
 				wait++;
@@ -404,7 +473,7 @@ static void take_events(void)
 		switch (e.type)
 		{
 		case EV_KEY:
-			if (!joystick_key(e.a, e.b))
+			if (!spread_key(e.a, e.b) && !joystick_key(e.a, e.b))
 				atari_key(e.a, e.b);
 			break;
 		case EV_KEYS_UP:
@@ -415,6 +484,14 @@ static void take_events(void)
 			break;
 		case EV_BUTTON:
 			wait = 0;
+			i = absolute && !(e.a & 1) ? small_button(e.b) : 0;
+			if (i == 1)
+			{
+				i = small_wants();
+				if (i)
+					show_workspace(target = i);
+				return;
+			}
 			button[e.a & 1] = e.b;
 			return;         /* one a picture, or a quick click gets lost */
 		case EV_AT:
@@ -434,10 +511,21 @@ static void take_events(void)
 			guest_stop();
 			net_stop();
 			layer_reset();
+			gl_reset();
+			small_reset();
+			spread_reset();
+			robot_reset();
 			retro_reset();
 			break;
 		case EV_DISK:
 			atari_disk(e.a, disk[e.a]);
+			break;
+		case EV_SMALL:
+			small_toggle();
+			break;
+		case EV_STOP:
+			if (atari_long(0x7c) >= 0x800)
+				atari_stop();
 			break;
 		case EV_JOYSTICK:
 			joykeys = e.a;
@@ -468,6 +556,12 @@ bool host_init(const char *const *list)
 		static char ram[40];
 
 		/* screen=<width>x<height>x<bits>, or anything else for VIDEL's */
+		s = get_setting("gpu");         /* soft: its steps by the processor; check: compare */
+		if (s && (!strcmp(s, "soft") || !strcmp(s, "check")))
+		{
+			gpu = &gpu_soft;
+			gpu_check = *s == 'c';
+		}
 		s = get_setting("screen");
 		if (s && sscanf(s, "%dx%dx%d", &w, &h, &planes) != 3)
 			planes = 0;
@@ -480,7 +574,7 @@ bool host_init(const char *const *list)
 		atari_jit(s ? atoi(s) : 1);
 		/* fast RAM: what the user wants, and the memory for screens */
 		s = get_setting("fastram");
-		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 1024) + 32);
+		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 3072) + 32);
 		setting[settings++] = strdup(ram);
 	}
 	s = get_setting("network");
@@ -537,6 +631,7 @@ void host_frame(void)
 
 	if (find_linea && ++look % 25 == 0)     /* another TOS, or not up yet */
 		linea = atari_linea();
+	robot_step(host_rate());
 	take_events();
 	retro_run();
 	guest_picture();
@@ -638,6 +733,11 @@ void host_pause(bool p)
 	guest_hold(p);
 }
 
+void host_dots(int n, bool colour)
+{
+	macvdi_dots(n, colour);
+}
+
 extern bool Main_WantsQuit;             /* engine/hatari/src/retro/main_retro.c */
 
 bool host_off(void)
@@ -645,12 +745,22 @@ bool host_off(void)
 	return Main_WantsQuit;
 }
 
+void host_small_toggle(void)
+{
+	put(EV_SMALL, 0, 0, 0, 0);
+}
+
+void host_stop_program(void)
+{
+	put(EV_STOP, 0, 0, 0, 0);
+}
+
 void host_reset(void)
 {
 	put(EV_RESET, 0, 0, 0, 0);
 }
 
-bool host_picture(uint32_t **buf, int *cap, int *w, int *h, uint32_t *serial)
+bool host_picture(uint32_t **buf, int *cap, int *w, int *h, int *scale, uint32_t *serial)
 {
 	bool is_new = false;
 	int n;
@@ -661,8 +771,8 @@ bool host_picture(uint32_t **buf, int *cap, int *w, int *h, uint32_t *serial)
 		n = pic_w * pic_h;
 		if (n > *cap)
 		{
-			free(*buf);
-			*buf = malloc((size_t)n * 4);
+			gpu_drop(*buf);
+			*buf = gpu_room((size_t)n * 4);
 			*cap = *buf ? n : 0;
 		}
 		if (*buf)
@@ -670,6 +780,7 @@ bool host_picture(uint32_t **buf, int *cap, int *w, int *h, uint32_t *serial)
 			memcpy(*buf, picture, (size_t)n * 4);
 			*w = pic_w;
 			*h = pic_h;
+			*scale = pic_s;
 			*serial = pic_serial;
 			is_new = true;
 		}
@@ -688,15 +799,50 @@ double host_rate(void)
 	return r;
 }
 
+/*
+ * The machine repeats a key until it hears that it went up. That can be late, if
+ * the Mac's window has something else to do, or lost on the way. So it asks here
+ * before each repeat, and this does not wait for anybody.
+ */
+static _Atomic bool key_down[128];
+static bool (*ask_key)(int stcode);
+
+void host_ask_key(bool (*down)(int stcode))
+{
+	ask_key = down;
+}
+
+bool host_key_let_go(int stcode)
+{
+	static int times;
+	bool told;
+
+	if (stcode <= 0 || stcode > 127)
+		return false;
+	told = !key_down[stcode];
+	if (!told && (!ask_key || ask_key(stcode)))
+		return false;
+	if (times++ < 200)
+		fprintf(stderr, "key %02x: no repeat, it is up (%s)\n", stcode,
+		        told ? "the machine did not notice" : "the window did not hear of it yet");
+	return true;
+}
+
 /* what a guest in front does not take is the machine's */
 void host_key(int stcode, bool down)
 {
+	if (stcode > 0 && stcode < 128)
+		key_down[stcode] = down;
 	if (!guest_key(stcode, down))
 		put(EV_KEY, stcode, down, 0, 0);
 }
 
 void host_keys_up(void)
 {
+	int i;
+
+	for (i = 0; i < 128; i++)
+		key_down[i] = false;
 	guest_keys_up();
 	put(EV_KEYS_UP, 0, 0, 0, 0);
 }
@@ -709,6 +855,7 @@ void host_button(int which, bool down)
 
 void host_mouse_at(double x, double y)
 {
+	robot_saw(x, y);
 	guest_at();
 	put(EV_AT, 0, 0, x, y);
 }

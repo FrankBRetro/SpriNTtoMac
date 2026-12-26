@@ -1,0 +1,823 @@
+/*
+ * small.c - a workspace with a small screen, in a window on top of a larger one
+ *
+ * SpriNTtoMac. Copyright (C) 2026 Francis C Bullen
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * Programs that only know the ST's resolutions have a workspace of their own, and the
+ * machine shows one workspace at a time.  Here the picture of such a one is put into a
+ * frame, twice as large, on top of the workspace that it was started from, which goes
+ * on working behind it.  A click beside it brings that one to the front.  The small one
+ * stays where it is then: a program that has the machine for itself stands still, and
+ * one sees its last picture.  A click on that goes back.
+ *
+ * The gadget at the right of the title, the same one in the workspace's menu bar and the
+ * Mac's View menu let it have the whole picture instead, and back: it is always the
+ * same small screen for the program.
+ *
+ * The AES says which workspaces are small: native feature 46, see small_native().
+ */
+#include "main.h"
+#include "configuration.h"
+#include "stMemory.h"
+#include "macvdi.h"
+#include "layer.h"
+#include "small.h"
+#include "spread.h"
+
+enum { MV_SMALL = 46 };         /* number, behind it, 1 in front or 0 or -1 gone or 2 toggle or 3 full? or 4 has the gadget, */
+                                /* its width << 16 | height, its planes, name, own base, font */
+enum { MOST = 8, EDGE = 3, BAR = 20 };
+
+typedef struct
+{
+	int number;                     /* 0: free */
+	int behind;                     /* the number of the other one */
+	bool front, tos;
+	bool gadget;                    /* its menu bar has ours */
+	bool full;                      /* it has the whole picture now, */
+	bool pulled;                    /* or it has been pulled down from there */
+	int wx, wy;                     /* where its window was meanwhile */
+	uint32_t base, own;             /* the screen of the other one, and ours if it is not VIDEL's */
+	int width, height, planes;
+	char name[24];
+	int x, y;                       /* the frame, in the large one's pixels */
+	bool placed;
+	uint32_t *p;                    /* the last picture */
+	int w, h, room;
+	int cw, ch;                     /* its size there */
+} SMALL;
+
+static SMALL list[MOST];
+static const uint8_t *font;             /* 8x16, 256 bytes for a line of all characters */
+static uint32_t shown;                  /* the base of what the machine shows, 0: VIDEL's */
+static int big_w, big_h;                /* the picture */
+
+static struct
+{
+	int x, y;                       /* the mouse in the picture */
+	SMALL *over, *moves;
+	bool grab;                      /* it is dragged from now on: dy is not known yet */
+	int dx, dy;                     /* where the title has been taken */
+	int held;                       /* the button is down: what small_button() said */
+	int want, click;
+	bool in_bar, force;             /* the pointer may be in the small one's menu bar */
+	int still, last_x, last_y;      /* pictures that it has not moved for */
+	bool through;                   /* the click is also for what is below */
+	double fx, fy;
+	int rests;                      /* pictures that it has been at the upper edge for */
+} mouse;
+
+const uint8_t *small_memory(uint32_t addr, int64_t len)
+{
+	int64_t st = (int64_t)ConfigureParams.Memory.STRamSize_KB * 1024;
+	int64_t tt = (int64_t)ConfigureParams.Memory.TTRamSize_KB * 1024;
+
+	if (len < 0)
+		return NULL;
+	if (addr >= 0xe00000 && addr + len <= 0xf00000)
+		return STMemory_STAddrToPointer(addr);
+	if (addr >= 0x01000000 ? addr - 0x01000000LL + len > tt : addr + len > st)
+		return NULL;
+	return STMemory_STAddrToPointer(addr);
+}
+
+static SMALL *find(int number)
+{
+	int i;
+
+	for (i = 0; i < MOST; i++)
+		if (list[i].number == number)
+			return &list[i];
+	return NULL;
+}
+
+static void size(SMALL *s);
+static void set_full(SMALL *s, bool on)
+{
+	if (on && !s->pulled)
+	{
+		s->wx = s->x;
+		s->wy = s->y;
+	}
+	if (!on && (s->full || s->pulled))
+	{
+		s->x = s->wx;
+		s->y = s->wy;
+	}
+	s->full = on;
+	s->pulled = false;
+}
+
+static void drop(SMALL *s)
+{
+	free(s->p);
+	memset(s, 0, sizeof(*s));
+	if (mouse.over == s)
+		mouse.over = NULL;
+	if (mouse.moves == s)
+		mouse.moves = NULL;
+}
+
+void small_reset(void)
+{
+	int i;
+
+	for (i = 0; i < MOST; i++)
+		drop(&list[i]);
+	memset(&mouse, 0, sizeof(mouse));
+	font = NULL;
+}
+
+bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
+{
+	uint32_t a[9];
+	const uint8_t *p;
+	SMALL *s;
+	int i;
+
+	if (what != MV_SMALL)
+		return false;
+	for (i = 0; i < 9; i++)
+		a[i] = STMemory_ReadLong(stack + i * 4);
+	*ret = 0;
+	s = a[0] ? find((int)a[0]) : NULL;
+	if ((int32_t)a[2] < 0)
+	{
+		if (s)
+			drop(s);
+		return true;
+	}
+	if (a[2] == 2)
+	{
+		if (s)
+			set_full(s, !s->full);
+		*ret = s != NULL;
+		return true;
+	}
+	if (a[2] == 5)                          /* its menu bar is dragged */
+	{
+		if (s && s->full && s->p && s->front)
+		{
+			s->full = false;
+			s->pulled = true;
+			mouse.moves = s;
+			mouse.grab = true;
+			*ret = 1;
+		}
+		return true;
+	}
+	if (a[2] == 4)
+	{
+		if (s)
+			s->gadget = true;
+		return true;
+	}
+	if (a[2] == 3)
+	{
+		*ret = s && s->full;
+		return true;
+	}
+	if (!s)
+	{
+		if (!a[0] || !(s = find(0)))
+			return true;
+		s->full = (a[1] & 0x200) != 0;
+	}
+	s->number = (int)a[0];
+	s->behind = (int)a[1] & 0xff;
+	s->tos = (a[1] & 0x100) != 0;
+	s->front = a[2] != 0;
+	if (!s->front && s->pulled)
+	{
+		s->pulled = false;
+		s->full = true;
+	}
+	s->base = a[3];
+	s->width = (int)(a[4] >> 16);
+	s->height = (int)(a[4] & 0xffff);
+	s->planes = (int)a[5];
+	p = a[6] ? small_memory(a[6], sizeof(s->name)) : NULL;
+	for (i = 0; p && i < (int)sizeof(s->name) - 1 && p[i]; i++)
+		s->name[i] = (char)p[i];
+	if (p)
+		s->name[i] = 0;
+	s->own = a[7];
+	small_font(a[8]);
+	if (s->width < 200 || s->height < 200 || (s->planes != 16 && s->planes != 32))
+	{
+		drop(s);
+		return true;
+	}
+	*ret = 1;
+	return true;
+}
+
+/* ---- drawing: x, y in the large one's pixels, 'scale' of the picture's for one of them ---- */
+
+static uint32_t *to;
+static int to_w, to_h, to_s;
+
+void small_canvas(uint32_t *d, int width, int height, int scale)
+{
+	to = d;
+	to_w = width;
+	to_h = height;
+	to_s = scale;
+}
+
+/* the header of a GEM font: the data at 76, bytes for a line at 80, lines at 82 */
+void small_font(uint32_t addr)
+{
+	const uint8_t *p = addr ? small_memory(addr, 88) : NULL;
+
+	if (p && p[80] == 1 && p[81] == 0 && p[83] == 16)
+		font = small_memory((uint32_t)p[76] << 24 | (uint32_t)p[77] << 16 | (uint32_t)p[78] << 8 | p[79], 4096);
+}
+
+uint32_t *small_last(int number, int *w, int *h)
+{
+	SMALL *s = find(number);
+
+	if (!s || !s->p || !s->w)
+		return NULL;
+	*w = s->w;
+	*h = s->h;
+	return s->p;
+}
+
+void small_box(int x, int y, int w, int h, uint32_t c)
+{
+	int i, k;
+
+	x *= to_s; y *= to_s; w *= to_s; h *= to_s;
+	for (i = y < 0 ? 0 : y; i < y + h && i < to_h; i++)
+		for (k = x < 0 ? 0 : x; k < x + w && k < to_w; k++)
+			to[(size_t)i * to_w + k] = c;
+}
+
+void small_text(int x, int y, const char *t, uint32_t c)
+{
+	int i, k;
+
+	for ( ; font && *t; t++, x += 8)
+		for (i = 0; i < 16; i++)
+			for (k = 0; k < 8; k++)
+				if (font[i * 256 + (uint8_t)*t] & (0x80 >> k))
+					small_box(x + k, y + i, 1, 1, c);
+}
+
+/* how large it is there: the ST's pixels twice, and those of 640x200 twice as high */
+static void size(SMALL *s)
+{
+	int fx = s->w <= 400 ? 2 : 1, fy = s->h <= 256 ? 2 : 1;
+
+	if (s->full || s->pulled)
+	{
+		/* all of it, as a monitor does; unless the pixels would be far from square */
+		double wide = (double)s->width / (s->w * fx), high = (double)s->height / (s->h * fy);
+
+		if (wide > high * 1.25) wide = high * 1.25;
+		if (high > wide * 1.25) high = wide * 1.25;
+		s->cw = (int)(s->w * fx * wide + 0.5);
+		s->ch = (int)(s->h * fy * high + 0.5);
+		s->x = (s->width - s->cw) / 2 - EDGE;
+		if (s->full)
+			s->y = (s->height - s->ch) / 2 - BAR;
+		else if (s->y < -BAR)
+			s->y = -BAR;
+		else if (s->y > s->height - BAR - 30)
+			s->y = s->height - BAR - 30;
+		return;
+	}
+	s->cw = s->w * fx;
+	s->ch = s->h * fy;
+	if (!s->placed)
+	{
+		s->x = (s->width - s->cw) / 2 - EDGE + (s->number & 3) * 24 - 36;
+		s->y = (s->height - s->ch - BAR) / 2 + (s->number & 3) * 24 - 36;
+		s->placed = true;
+	}
+	if (s->x > s->width - 60) s->x = s->width - 60;
+	if (s->x < 60 - s->cw) s->x = 60 - s->cw;
+	if (s->y > s->height - BAR) s->y = s->height - BAR;
+	if (s->y < 20) s->y = 20;               /* below the menu bar */
+}
+
+static void frame(const SMALL *s, bool front)
+{
+	int w = s->cw + 2 * EDGE, h = s->ch + BAR + EDGE, len = (int)strlen(s->name), i, k, x, y, x1, y1;
+	uint32_t *d;
+
+	if (s->pulled)
+	{
+		small_box(0, s->y + BAR, s->width, s->height, 0xff000000);
+	}
+	else
+	{
+		small_box(s->x - 1, s->y - 1, w + 4, h + 4, 0xff404040);              /* a shadow */
+		small_box(s->x - 1, s->y - 1, w + 2, h + 2, 0xff000000);
+		small_box(s->x, s->y, w, h, 0xffffffff);
+		small_box(s->x + 1, s->y + 1, w - 1, h - 1, 0xff808080);
+		small_box(s->x + 1, s->y + 1, w - 2, h - 2, front ? 0xffbbbbbb : 0xffd8d8d8);
+		small_text(s->x + (w - len * 8) / 2, s->y + 2, s->name, front ? 0xff000000 : 0xff808080);
+		/* the gadget */
+		x = s->x + w - BAR;
+		small_box(x, s->y + 1, 1, BAR - 2, 0xff808080);
+		for (i = 0; i < 8; i++)
+		{
+			small_box(x + 10 - i / 2 - 1, s->y + 6 + i, 1, 1, front ? 0xff000000 : 0xff808080);
+			small_box(x + 10 + i / 2, s->y + 6 + i, 1, 1, front ? 0xff000000 : 0xff808080);
+		}
+		small_box(x + 6, s->y + 14, 8, 1, front ? 0xff000000 : 0xff808080);
+	}
+	x = (s->x + EDGE) * to_s;
+	y = (s->y + BAR) * to_s;
+	x1 = s->cw * to_s;
+	y1 = s->ch * to_s;
+	if (!s->p)
+	{
+		small_box(s->x + EDGE, s->y + BAR, s->cw, s->ch, 0xff000000);
+		return;
+	}
+	for (i = 0; i < y1; i++)
+	{
+		const uint32_t *p = s->p + (size_t)(i * s->h / y1) * s->w;
+
+		if (y + i < 0 || y + i >= to_h)
+			continue;
+		d = to + (size_t)(y + i) * to_w + x;
+		for (k = 0; k < x1; k++)
+			if (x + k >= 0 && x + k < to_w)
+				d[k] = 0xff000000u | p[k * s->w / x1];
+	}
+}
+
+/* those that go on working, before the picture is made */
+void small_fresh(void)
+{
+	int i;
+
+	for (i = 0; i < MOST; i++)
+	{
+		SMALL *s = &list[i];
+		uint32_t *p;
+		int w, h;
+
+		if (!s->number || s->full || s->front || !s->own)
+			continue;
+		if (!layer_screen(s->own, &(uint32_t){ 0 }, &w, &h) || !macvdi_other(s->own, w, h, 32, &p))
+			continue;
+		if (w * h > s->room)
+		{
+			free(s->p);
+			s->p = malloc((size_t)w * h * 4);
+			s->room = s->p ? w * h : 0;
+		}
+		if (s->p)
+		{
+			memcpy(s->p, p, (size_t)w * h * 4);
+			s->w = w;
+			s->h = h;
+		}
+	}
+}
+
+void small_under(uint32_t *d, int width, int height, uint32_t base)
+{
+	int i;
+
+	to = d;
+	to_w = width;
+	to_h = height;
+	to_s = 1;
+	for (i = 0; i < MOST; i++)
+	{
+		SMALL *s = &list[i];
+
+		if (!s->number || s->full || s->front || s->base != base || !s->p)
+			continue;
+		size(s);
+		frame(s, false);
+	}
+}
+
+/* for each of n pixels: the two of 'from' it lies between, and how much of the second */
+static void between(int *at, int *part, int n, int from)
+{
+	double step = (double)from / n;
+	int i;
+
+	for (i = 0; i < n; i++)
+	{
+		double u = (i + 0.5) * step - 0.5, f;
+		int k = (int)(u + 1) - 1;
+
+		/* sharp: only the one at the edge is a mixture */
+		f = (u - k - 0.5) / step + 0.5;
+		f = f < 0 ? 0 : f > 1 ? 1 : f;
+		if (k < 0)
+		{
+			k = 0;
+			f = 0;
+		}
+		if (k >= from - 1)
+		{
+			k = from - 1;
+			f = 0;
+		}
+		at[i] = k;
+		part[i] = (int)(f * 256);
+	}
+}
+
+static inline uint32_t mixed(uint32_t a, uint32_t b, int f)
+{
+	uint32_t rb = ((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f) >> 8 & 0xff00ff;
+	uint32_t g = ((a & 0xff00) * (256 - f) + (b & 0xff00) * f) >> 8 & 0xff00;
+
+	return 0xff000000u | rb | g;
+}
+
+/* s fills the whole picture, which is as large as when the other workspace is shown */
+bool small_same;                        /* the picture is the one of the last time */
+
+static uint32_t *large(SMALL *s, int *width, int *height, int *scale, bool same)
+{
+	static uint32_t *d;
+	static size_t room;
+	static int xs[8192], xf[8192], ys[8192], yf[8192];
+	int dots = macvdi_retina(), w = s->width * dots, h = s->height * dots, i, k, x0, y0, cw, ch;
+	size_t n = (size_t)w * h;
+
+	size(s);
+	x0 = (s->x + EDGE) * dots;
+	y0 = (s->y + BAR) * dots;
+	cw = s->cw * dots;
+	ch = s->ch * dots;
+	if (cw > 8192 || ch > 8192 || x0 < 0 || y0 < 0 || x0 + cw > w || y0 + ch > h)
+		return NULL;
+	if (n > room)
+	{
+		free(d);
+		d = malloc(n * 4);
+		room = d ? n : 0;
+		if (!d)
+			return NULL;
+	}
+	big_w = s->width;
+	big_h = s->height;
+	*width = w;
+	*height = h;
+	*scale = dots;
+	if (same)
+	{
+		small_same = true;
+		return d;
+	}
+	between(xs, xf, cw, s->w);
+	between(ys, yf, ch, s->h);
+	for (i = 0; i < (int)n; i++)
+		d[i] = 0xff000000u;
+	for (i = 0; i < ch; i++)
+	{
+		uint32_t *t = d + (size_t)(y0 + i) * w + x0;
+		const uint32_t *a = s->p + (size_t)ys[i] * s->w, *b = yf[i] ? a + s->w : a;
+
+		if (i && !yf[i] && !yf[i - 1] && ys[i] == ys[i - 1])
+		{
+			memcpy(t, t - w, (size_t)cw * 4);
+			continue;
+		}
+		for (k = 0; k < cw; k++)
+		{
+			uint32_t v = a[xs[k]], u;
+
+			if (xf[k])
+				v = mixed(v, a[xs[k] + 1], xf[k]);
+			if (yf[i])
+			{
+				u = b[xs[k]];
+				if (xf[k])
+					u = mixed(u, b[xs[k] + 1], xf[k]);
+				v = mixed(v, u, yf[i]);
+			}
+			t[k] = 0xff000000u | v;
+		}
+	}
+	return d;
+}
+
+uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t base, int *width, int *height, int *scale)
+{
+	static SMALL *was;              /* the one that filled the picture last time */
+	static int was_dots;
+	SMALL *s = NULL;
+	uint32_t *d;
+	bool same;
+	int i, y;
+
+	small_same = false;
+	small_fresh();
+	for (i = 0; i < MOST; i++)
+		if (list[i].number && list[i].front)
+			s = &list[i];
+	shown = base;
+	if (base)
+	{
+		big_w = w;
+		big_h = h;
+	}
+	if (!s || base == s->base || (s->own && s->own != base))
+		return NULL;
+	if (w * h > s->room)
+	{
+		free(s->p);
+		s->p = malloc((size_t)w * h * 4);
+		s->room = s->p ? w * h : 0;
+	}
+	if (!s->p)
+		return NULL;
+	same = s == was && s->w == w && s->h == h && was_dots == macvdi_retina();
+	for (y = 0; y < h; y++)
+	{
+		const uint8_t *from = (const uint8_t *)p + (size_t)y * pitch;
+
+		if (same && !memcmp(s->p + (size_t)y * w, from, (size_t)w * 4))
+			continue;
+		same = false;
+		memcpy(s->p + (size_t)y * w, from, (size_t)w * 4);
+	}
+	s->w = w;
+	s->h = h;
+	was = NULL;
+	if (s->full)
+	{
+		if (s->own)
+			return NULL;            /* that has finer letters of its own */
+		if (small_corner(s->p, w, h))
+			same = false;
+		else
+			was = s;
+		was_dots = macvdi_retina();
+		return large(s, width, height, scale, same);
+	}
+	if (!macvdi_behind(s->base, s->width, s->height, s->planes, &d, width, height, scale))
+		return NULL;
+	big_w = *width / *scale;
+	big_h = *height / *scale;
+	to = d;
+	to_w = *width;
+	to_h = *height;
+	to_s = *scale;
+	size(s);
+	frame(s, true);
+	if (mouse.over != s || mouse.y < s->y + BAR)
+		macvdi_arrow(d, to_w, to_h, to_s, mouse.x, mouse.y);
+	return d;
+}
+
+/* the one that has the whole picture and no menu bar with the gadget in it */
+static SMALL *bare(void)
+{
+	int i;
+
+	for (i = 0; i < MOST; i++)
+		if (list[i].number && list[i].front && list[i].full && !list[i].gadget && shown != list[i].base)
+			return &list[i];
+	return NULL;
+}
+
+bool small_corner(uint32_t *d, int w, int h)
+{
+	int i, high, wide, tall, at;
+
+	/* the mouse has to rest there: programs have things of their own at that edge */
+	if (!bare() || mouse.fy > (mouse.rests > 30 ? 0.09 : 0.008))
+		mouse.rests = 0;
+	else if (mouse.rests <= 30)
+		mouse.rests++;
+	if (mouse.rests <= 30)
+		return false;
+	to = d;
+	to_w = w;
+	to_h = h;
+	to_s = 1;
+	/* as high as the AES makes its menu bar there: a font of 8 or of 16 lines, with a line below */
+	high = h <= 256 ? 10 : h <= 512 ? 18 : 36;
+	wide = h <= 256 ? (w >= 640 ? 20 : 12) : high;
+	tall = high * 5 / 10;
+	at = w - wide / 2;
+	small_box(w - wide - 1, 0, wide + 1, high + 1, 0xff000000);
+	small_box(w - wide, 0, wide, high, 0xffbbbbbb);
+	for (i = 0; i <= tall; i++)
+	{
+		int k = i * (wide * 3 / 10) / tall;
+
+		small_box(at - k, (high - tall) / 2 + i, i == tall ? 2 * k + 1 : 1, 1, 0xff000000);
+		small_box(at + k, (high - tall) / 2 + i, 1, 1, 0xff000000);
+	}
+	return true;
+}
+
+/* ---- the mouse ---- */
+
+static SMALL *front(void)
+{
+	int i;
+
+	for (i = 0; i < MOST; i++)
+		if (list[i].number && list[i].front && !(list[i].full && list[i].own) && shown != list[i].base && big_w)
+			return &list[i];
+	return NULL;
+}
+
+static bool inside(const SMALL *s, int x, int y)
+{
+	if (s->full)
+		return true;
+	if (s->pulled)
+		return y >= s->y + BAR;
+	return x >= s->x && y >= s->y && x < s->x + s->cw + 2 * EDGE && y < s->y + s->ch + BAR + EDGE;
+}
+
+bool small_pointer(double fx, double fy, int w, int h, int *x, int *y)
+{
+	SMALL *f = front(), *s = NULL;
+	int i;
+
+	spread_pointer(fx, fy);
+	if (spread_on())
+		return false;
+	mouse.fx = fx;
+	mouse.fy = fy;
+	if (!big_w)
+		return true;
+	mouse.x = (int)(fx * big_w);
+	mouse.y = (int)(fy * big_h);
+	if (mouse.grab)
+	{
+		mouse.grab = false;
+		mouse.dx = 0;
+		mouse.dy = mouse.y + BAR;
+	}
+	if (mouse.moves)
+	{
+		mouse.moves->x = mouse.x - mouse.dx;
+		mouse.moves->y = mouse.y - mouse.dy;
+	}
+	if (f && inside(f, mouse.x, mouse.y))
+		s = f;
+	for (i = MOST - 1; i >= 0 && !s; i--)
+		if (list[i].number && !list[i].full && list[i].p && list[i].base == (f ? f->base : shown) && inside(&list[i], mouse.x, mouse.y)
+		    && !layer_covers(list[i].base, mouse.x, mouse.y))
+			s = &list[i];
+	if (!mouse.held)
+		mouse.over = s;
+	if (!f)
+		return true;                    /* the large one: as always */
+	i = mouse.x - f->x - EDGE;
+	*x = i < 0 ? 0 : i >= f->cw ? w - 1 : i * w / f->cw;
+	i = mouse.y - f->y - BAR;
+	*y = i < 0 ? 0 : i >= f->ch ? h - 1 : i * h / f->ch;
+	if (mouse.moves || s != f)
+	{
+		mouse.in_bar = mouse.force = false;
+		return false;                   /* its program does not see that one */
+	}
+	if (f->full || f->pulled)
+		return true;
+	/* on the way to the title or to the desktop no menu comes down: it has to stop there */
+	if (abs(mouse.x - mouse.last_x) + abs(mouse.y - mouse.last_y) > 1)
+		mouse.still = 0;
+	else
+		mouse.still++;
+	mouse.last_x = mouse.x;
+	mouse.last_y = mouse.y;
+	if (*y >= (h <= 256 ? 11 : 19))
+		mouse.in_bar = false;
+	else if (!mouse.in_bar)
+	{
+		if (mouse.still < 8 && !mouse.force)
+			return false;
+		mouse.in_bar = true;
+	}
+	mouse.force = false;
+	return true;
+}
+
+int small_button(bool down)
+{
+	SMALL *f = front(), *s = mouse.over;
+
+	if (!down)
+	{
+		int was = mouse.held;
+
+		if (mouse.moves && mouse.moves->pulled && mouse.moves->y < 8 - BAR)
+		{
+			set_full(mouse.moves, true);
+		}
+		mouse.held = 0;
+		mouse.moves = NULL;
+		return was;
+	}
+	mouse.click = 0;
+	if (spread_on())
+	{
+		spread_click();
+		return mouse.held = 1;
+	}
+	if (mouse.rests > 30 && bare() && mouse.fx > 0.94)
+	{
+		set_full(bare(), false);
+		mouse.rests = 0;
+		return mouse.held = 1;
+	}
+	if (!f && !s)
+		return 0;
+	if (s && s->full && s == f)
+		return 0;
+	if (s && mouse.y < s->y + BAR && mouse.x >= s->x + s->cw + 2 * EDGE - BAR)
+		set_full(s, true);              /* the gadget (and to the front, if it is not) */
+	else if (s && mouse.y < s->y + BAR)     /* the title: it is moved */
+	{
+		mouse.moves = s;
+		mouse.dx = mouse.x - s->x;
+		mouse.dy = mouse.y - s->y;
+	}
+	else if (s && s == f)
+	{
+		return 0;                       /* for its program */
+	}
+	mouse.held = 1;
+	if (s != f)
+	{
+		int n = s ? s->number : f->behind;
+
+		if (f && f->tos)
+			mouse.want = n;
+		else
+		{
+			mouse.click = n;
+			mouse.held = 2;
+		}
+		mouse.through = s == NULL;
+	}
+	return mouse.held;
+}
+
+void small_toggle(void)
+{
+	int i;
+
+	for (i = 0; i < MOST; i++)
+		if (list[i].number && list[i].front && shown != list[i].base)
+			set_full(&list[i], !list[i].full);
+}
+
+int small_wants(void)
+{
+	int n = mouse.want;
+
+	mouse.want = 0;
+	return n;
+}
+
+/* a click: is the pointer where the mouse is?  false: it goes there now, ask again */
+bool small_ready(void)
+{
+	SMALL *f = front();
+
+	if (!f || f->full || f->pulled || mouse.over != f || mouse.y < f->y + BAR || mouse.in_bar
+	    || mouse.y >= f->y + BAR + f->ch / (f->h <= 256 ? 18 : 20))
+		return true;
+	mouse.force = true;
+	return false;
+}
+
+/* the small one has gone to the back with a click on something below it */
+bool small_through(bool take)
+{
+	bool was = mouse.through;
+
+	if (take)
+	{
+		mouse.through = false;
+		mouse.held = 0;
+	}
+	return was;
+}
+
+bool small_in_front(void)
+{
+	return front() != NULL;
+}
+
+int small_clicked(void)
+{
+	int n = mouse.click;
+
+	mouse.click = 0;
+	return n;
+}

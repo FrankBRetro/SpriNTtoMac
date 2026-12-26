@@ -1,0 +1,46 @@
+SprGL: 3D BY THE MAC'S GPU, FOR PROGRAMS ON SPRINTTOMAC
+=======================================================
+
+What it is
+  sprgl.h, sprglop.h and sprgl.c: OpenGL 1.1's names for a GEM program, in plain C, under the
+  MIT licence, so that any program and any library (SpIDE's too) may have them inside.
+  example.c is a whole program in one page.
+
+How
+  sglOpen()          1: it is there. 0: not SpriNTtoMac, or an older one; then draw in some
+                     other way, or say so.
+  glXxx()            as in any book about OpenGL 1.1. The commands are collected and go to the
+                     Mac together, so many small calls are cheap.
+  sglShow(window)    the picture is complete: it goes into all of the window's work area.
+                     Also for a WM_REDRAW: just draw the next picture.
+  sglClose()         at the end. (SpriNTtoMac does it for a program that has crashed.)
+  sglGPU(0 or 1)     by the Mac's processor or by its GPU; sglIsGPU() says which.
+  sglTriangles()     how many were in the last picture.
+
+  The program needs sin, cos and sqrt from a maths library for gluPerspective(), gluLookAt().
+  The workspace needs 32 bits per pixel.  Anything else that is drawn in the window with the
+  VDI after sglShow() is on top of the picture.
+
+What is there
+  glBegin/glEnd with points, lines, line strips and loops, triangles, strips, fans, quads,
+  quad strips, polygons; arrays of floats with glDrawArrays and glDrawElements (8, 16 and 32
+  bit indices); display lists: what does not change belongs into one, as it stays in the
+  GPU's memory; matrices with a stack; 8 lights, material, colour material, fog; one texture
+  of any size, RGB or RGBA with bytes, the smaller ones are made for you; blending; depth;
+  culling; glViewport; glPointSize.
+
+What is different
+  Light is calculated for each pixel, not for each corner: a coarse object looks smooth.
+  Edges are smooth without asking (4 samples per pixel).
+  Highlights lie on top of the texture.  Textures always repeat, and are always filtered.
+  Points are round and soft.  glEnable(SGL_POINT_DISTANCE): glPointSize() is then for a
+  distance of 1, and what is further away is smaller.
+  Blending is one of three: alpha over what is there (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA),
+  light on top (GL_SRC_ALPHA, GL_ONE), and all of it on top (GL_ONE, GL_ONE).
+  Lines are one pixel wide.
+  Not there: stencil, accumulation, evaluators, selection, reading pixels back, glDrawPixels.
+
+Seeing through
+  With glClearColor(0, 0, 0, 0) and the window's WF_GLASS (0x5753) at less than 100, one sees
+  the desktop wherever nothing is drawn; edges, glows and glass in the picture lie on it as they
+  should.  glClearColor() with 1 at the end makes the window solid.

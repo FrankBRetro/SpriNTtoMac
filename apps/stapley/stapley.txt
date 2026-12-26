@@ -1,0 +1,1212 @@
+; STAPLEY.TXT - what Stapley says, when, and what he does about it.  Add your own!
+;
+; APP    the start of the program's name in the Desk menu, or several with commas; * is any
+; WHEN   TOP n     it has been the active program for n seconds
+;        BUSY n    n / 10 processors are busy (load average)
+;        FREE n    less than n MB of memory are free
+;        WINDOWS n so many windows are open
+;        IDLE n    the mouse has not moved for n seconds
+;        DOING w   a program has sent DOING w to STAPLEY.1
+;        RUNS name a command with this name has just been running, in a shell for instance
+; TITLE  this is in the title of the window, too
+; SAY    a line of the bubble; several times for several lines
+; AGAIN  not before so many seconds have gone (600)
+; IF     a script, up to END, that finds out whether it is true: "call yes" if so, else nothing
+;        call yes 'text', 'button'  - with another text and button;  call only 'text' - no button
+; DO     what is on the button; then the script, for STREX, up to END.  Without DO he only talks.
+;        In a script: call tell 'text' - he says that; | is a new line
+;                     port('EDWORD.1', 'C:\...\EDWORD.PRG') - starts it if need be; 0: no luck
+
+;
+; He is only allowed harmless things: nothing here deletes, closes, overwrites or ends anything,
+; and what he types into a shell has no Return.  Please keep it that way.
+
+; ---- EdWord ----
+
+APP EDW
+WHEN TOP 12
+TITLE Untitled
+SAY I notice you are trying to write a letter.
+SAY Can I help you with that?
+DO Start the letter
+address 'EDWORD.1'
+'CURSOR START'
+'TEXT' date()
+'NEWLINE'
+'NEWLINE'
+'TEXT Dear Sir or Madam,'
+'NEWLINE'
+'NEWLINE'
+'TEXT I am writing to you because my stapler has told me to.'
+'NEWLINE'
+'NEWLINE'
+'ACTIVATE'
+call tell 'There. The hard part is done.|The rest is only words.'
+END
+
+APP EDW
+WHEN TOP 40
+TITLE *
+SAY I noticed you have changed this
+SAY and not saved it. I notice things.
+SAY Can I help you with that?
+DO Save it
+address 'EDWORD.1'
+'FILENAME'
+if result = '' then 'SAVEAS'
+else do
+  'SAVE'
+  if rc = 0 then call tell 'Saved. You may breathe out now.'
+end
+END
+
+APP EDW
+WHEN TOP 60
+SAY I noticed your first line would like
+SAY to be a heading. It is too shy to ask.
+SAY Can I help you with that?
+DO Make it a heading
+address 'EDWORD.1'
+'CURSOR START'
+'SELECTPARA'
+'MENU HEAD1'
+'CURSOR END'
+if rc = 0 then call tell 'Much better. It stands up straight now.'
+END
+
+APP EDW
+WHEN TOP 90
+SAY I notice you are trying to look professional.
+SAY Page numbers are half of it.
+SAY Can I help you with that?
+DO Put them in
+address 'EDWORD.1'
+'FOOTER "Page {page} of {pages}" CENTRE 9'
+if rc = 0 then call tell 'Page numbers.|People will think you have a plan.'
+END
+
+APP EDW
+WHEN TOP 75
+SAY I notice you are trying to look tidy.
+SAY The right side of your text is all ragged.
+SAY Can I help you with that?
+DO Straighten it
+address 'EDWORD.1'
+'MENU SELALL'
+'MENU JFULL'
+'CURSOR END'
+if rc = 0 then call tell 'Straight as a staple.|Undo is in the Edit menu, if you were|attached to the ragged look.'
+END
+
+APP EDW
+WHEN TOP 55
+SAY I notice you are trying to end a letter.
+SAY That is the hardest part.
+SAY Can I help you with that?
+DO End it politely
+address 'EDWORD.1'
+'CURSOR END'
+'NEWLINE'
+'TEXT Yours faithfully,'
+'NEWLINE'
+'NEWLINE'
+'NEWLINE'
+'TEXT (please staple here)'
+'ACTIVATE'
+call tell 'I left room for your name.|And for me.'
+END
+
+APP EDW
+WHEN TOP 100
+SAY I notice you are trying to make a list.
+SAY Everything looks shorter as a list.
+SAY Can I help you with that?
+DO Start a list
+address 'EDWORD.1'
+'CURSOR END'
+'NEWLINE'
+'MENU BULLETS'
+'TEXT First things first'
+'NEWLINE'
+'TEXT Second things second'
+'ACTIVATE'
+if rc = 0 then call tell 'You take it from there.'
+END
+
+APP EDW
+WHEN TOP 120
+SAY I notice you are trying to send this to somebody
+SAY who has no Atari. It happens.
+SAY Can I help you with that?
+DO Make a PDF
+address 'EDWORD.1'
+'PDF C:\STAPLEY\LETTER.PDF'
+if rc = 0 then call tell 'It is C:\STAPLEY\LETTER.PDF.|You print it, I hold it together.'
+else call tell 'EdWord did not want to.'
+END
+
+; ---- FSheet ----
+
+APP FSH
+WHEN TOP 12
+SAY I noticed you are trying to sum some numbers.
+SAY Can I help you with that?
+IF
+/* are there two numbers in the column with the cursor, or in the next ones? */
+address 'FSHEET.1'
+do c = 1 to 6
+  col = substr('ABCDEF', c, 1)
+  n = 0
+  do row = 1 to 12
+    'GETCELL' col || row
+    if rc <> 0 then call no
+    if datatype(strip(result), 'N') then n = n + 1
+    else if n > 1 then leave
+    else n = 0
+  end
+  if n > 1 & strip(result) = '' then call yes
+end
+END
+DO Add them up
+address 'FSHEET.1'
+/* the column with the cursor first, then the others */
+'WHERE'
+cell = word(translate(result, ' ', ':'), 1)
+cols = left(cell, 1) || 'ABCDEF'
+found = 0
+do c = 1 to length(cols) while \found
+  col = substr(cols, c, 1)
+  n = 0
+  do row = 1 to 40
+    'GETCELL' col || row
+    if datatype(strip(result), 'N') then n = n + 1
+    else if n > 1 then leave
+    else n = 0
+  end
+  found = n > 1
+  last = row - 1
+end
+if \found then do
+  call tell 'I have looked at column' col 'very hard.|There are no numbers in it.|Zero, then. You are welcome.'
+  exit 0
+end
+first = last
+do while first > 1
+  'GETCELL' col || (first - 1)
+  if \datatype(strip(result), 'N') then leave
+  first = first - 1
+end
+'GETCELL' col || (last + 1)
+if strip(result) <> '' then do
+  call tell 'There is something written below the numbers.|I never write over anything.|I have been told what happens.'
+  exit 0
+end
+'SETCELL' col || (last + 1) '=SUM('col || first':'col || last')'
+'GETCELL' col || (last + 1)
+call tell 'I have added up' (last - first + 1) 'numbers.|It is' strip(result)'.|I used my fingers. I do not have fingers.'
+END
+
+APP FSH
+WHEN TOP 60
+SAY I noticed you are looking at numbers
+SAY as if they were going to change.
+SAY A picture would frighten people more.
+SAY Can I help you with that?
+DO Draw a chart
+address 'FSHEET.1'
+/* the first column with numbers, with what is left of it and above it */
+from = 0
+do c = 1 to 6 while from = 0
+  col = substr('ABCDEF', c, 1)
+  do row = 1 to 30
+    'GETCELL' col || row
+    if datatype(strip(result), 'N') then do
+      if from = 0 then from = row
+      last = row
+    end
+    else if from > 0 then leave
+  end
+  if from > 0 & last = from then from = 0
+end
+if from = 0 then do
+  call tell 'There are not enough numbers for one.|I need two. I am not greedy.'
+  exit 0
+end
+left = col
+if col > 'A' then left = translate(col, 'ABCDE', 'BCDEF')
+'SELECT' left || max(from - 1, 1)':'col || last
+'CHART BARS'
+if rc = 0 then call tell 'Look at them, all in a row.'
+END
+
+APP FSH
+WHEN TOP 8
+IF
+address 'FSHEET.1'
+do row = 1 to 4
+  do c = 1 to 4
+    'GETCELL' substr('ABCD', c, 1) || row
+    if rc <> 0 | strip(result) <> '' then call no
+  end
+end
+call yes
+END
+SAY I notice you are trying to fill an empty sheet.
+SAY The first number is the hardest.
+SAY Can I help you with that?
+DO Start a budget
+address 'FSHEET.1'
+'SETCELL A1 Budget'
+'SETCELL B1 A month'
+'SETCELL A2 Rent'
+'SETCELL B2 0'
+'SETCELL A3 Food'
+'SETCELL B3 0'
+'SETCELL A4 Staples'
+'SETCELL B4 250'
+'SETCELL A5 All of it'
+'SETCELL B5 =SUM(B2:B4)'
+call tell 'I have filled in the important one.|The others are up to you.'
+END
+
+APP FSH
+WHEN TOP 45
+IF
+address 'FSHEET.1'
+do c = 1 to 6
+  col = substr('ABCDEF', c, 1)
+  n = 0; sum = 0; most = ''
+  do row = 1 to 40
+    'GETCELL' col || row
+    if rc <> 0 then call no
+    v = strip(result)
+    if datatype(v, 'N') then do
+      n = n + 1; sum = sum + v
+      if most = '' then most = v
+      if v > most then most = v
+    end
+    else if n > 1 then leave
+  end
+  if n > 2 then call only 'I noticed column' col', if I may.|'n 'numbers. The average is' format(sum / n,, 2)',|and the largest is' most'.|I would keep an eye on that one.'
+end
+END
+
+; ---- FPaint ----
+
+APP FPA
+WHEN TOP 20
+SAY I noticed you are trying to draw something.
+SAY I can do curves. I do them all day.
+SAY Can I help you with that?
+DO Show me
+address REXX 'C:\APPS\FPAINT\STREX\SPIRO.REX' 'C:\STAPLEY\SPIRO.IMG'
+call tell 'Look at that. Not one straight line.|I am thinking of selling it.'
+END
+
+APP FPA
+WHEN TOP 45
+SAY I notice you are trying to find a model.
+SAY I can keep very still.
+SAY Can I help you with that?
+DO Draw yourself
+address 'FPAINT.1'
+'NEW 320 200 16'
+if rc = 0 then do
+  'RGB 1 0 0 0'
+  'RGB 2 20 170 160'
+  'RGB 3 60 64 76'
+  'RGB 4 200 206 216'
+  'RGB 5 255 255 255'
+  'RGB 6 255 246 178'
+  'CLEAR 6'
+  'PEN 3'; 'BOX 60 150 250 164 FILL'
+  'PEN 4'; 'BOX 80 118 240 126 FILL'
+  'PEN 2'; 'BOX 60 84 250 108 FILL'; 'BOX 226 84 250 150 FILL'
+  'PEN 5'; 'CIRCLE 92 72 18 FILL'; 'CIRCLE 128 72 18 FILL'
+  'PEN 1'; 'CIRCLE 92 72 18'; 'CIRCLE 128 72 18'
+  'CIRCLE 88 74 7 FILL'; 'CIRCLE 124 74 7 FILL'
+  'BOX 60 84 250 108'; 'BOX 60 150 250 164'
+  'TEXT 70 180 Self-portrait'
+  'ACTIVATE'
+  call tell 'It is called "Self-portrait".|I think I have caught the eyes.'
+end
+END
+
+APP FPA
+WHEN TOP 80
+SAY I noticed there is no sun in your picture.
+SAY Can I help you with that?
+DO A new one, with sun
+address 'FPAINT.1'
+'NEW 320 200 16'
+if rc = 0 then do
+  'RGB 1 255 220 90'; 'RGB 2 240 130 70'; 'RGB 3 90 60 120'; 'RGB 4 30 40 90'
+  'CLEAR 2'
+  'PEN 1'; 'CIRCLE 160 110 44 FILL'
+  'PEN 4'; 'BOX 0 118 319 199 FILL'
+  'PEN 1'
+  do i = 0 to 9
+    'LINE' 160 - 44 + i * 4 124 + i * 7 160 + 44 - i * 4 124 + i * 7
+  end
+  'ACTIVATE'
+  call tell 'It is going down. So is the paper stock.'
+end
+END
+
+; ---- TeXT ----
+
+APP TEXT,TXT0
+WHEN TOP 25
+SAY I notice you are trying to write a program.
+SAY A to-do list looks like progress
+SAY and is much quicker.
+SAY Can I help you with that?
+DO Make a list
+address 'TEXT.1'
+'NEW'
+'TEXT To do' date()
+'NEWLINE'
+'NEWLINE'
+'TEXT 1. Make a list'
+'NEWLINE'
+'TEXT 2. '
+'ACTIVATE'
+call tell 'You can cross off number 1 already.|That is the secret of lists.'
+END
+
+APP TEXT,TXT0
+WHEN TOP 45
+IF
+address 'TEXT.1'
+'LINES'
+if rc = 0 & datatype(result, 'N') then if result > 20 then call only 'I noticed your text has' result 'lines.|I have read all of them.|I liked the short one.'
+END
+
+APP TEXT,TXT0
+WHEN TOP 60
+IF
+address 'TEXT.1'
+'MODIFIED'
+if rc = 0 & (result = 1 | translate(result) = 'YES') then do
+  'FILENAME'
+  if result <> '' then call yes 'I noticed you have changed' result'|and not saved it.|Can I help you with that?', 'Save it'
+end
+END
+DO Save it
+address 'TEXT.1'
+'SAVE'
+if rc = 0 then call tell 'Saved.|I would have stapled it, but you know.'
+END
+
+APP TEXT,TXT0
+WHEN TOP 75
+SAY I notice you are trying to write a program.
+SAY All the great ones begin in the same way.
+SAY Can I help you with that?
+DO Begin
+address 'TEXT.1'
+'NEW'
+'TEXT #include <stdio.h>'
+'NEWLINE'
+'NEWLINE'
+'TEXT int main(void)'
+'NEWLINE'
+'TEXT {'
+'NEWLINE'
+'TEXT "    printf(""Hello, stapler!\n"");"'
+'NEWLINE'
+'TEXT "    return 0;"'
+'NEWLINE'
+'TEXT }'
+'NEWLINE'
+'ACTIVATE'
+call tell 'Only the rest is missing.'
+END
+
+; ---- MShell ----
+
+APP MSH
+WHEN TOP 3
+AGAIN 10
+IF
+/*
+ * What went wrong in a shell?  He looks at the last lines of each tab, and knows what the
+ * command is called there.  The rows: MSH (Unix), ASH (Amiga), VSH (VMS), CPM, DOS, and
+ * after the bar other names for it.  -: there is none; *: he does not type that for you.
+ */
+book.1 = 'ls|list|directory|dir|dir|ll l sl lsit dri lst cat? catalog'
+book.2 = 'cat|type|type|type|type|more less list? show print'
+book.3 = 'cp|copy|copy|-|copy|xcopy'
+book.4 = 'mv|rename|rename|ren|ren|move'
+book.5 = '*rm|*delete|*delete|*era|*del|erase'
+book.6 = 'cd|cd|set default|user|cd|chdir'
+book.7 = 'pwd|cd|show default|-|cd|cwd'
+book.8 = 'mkdir|makedir|create/directory|-|md|'
+book.9 = 'grep|search|search|-|find|gerp grpe findstr'
+book.10 = 'ps|status|show system|-|-|tasklist top? tasks'
+book.11 = 'df|info|show devices|stat|chkdsk|free'
+book.12 = 'date|date|show time|date|date|time?'
+book.13 = 'w|-|show users|-|-|who users finger'
+book.14 = 'exit|endcli|logout|-|exit|quit bye logoff lo endshell'
+book.15 = 'man|help|help|help|help|info? ?'
+book.16 = 'echo|echo|write sys$output|-|echo|say'
+book.17 = 'vi|ed|edit|ed|edit|emacs nano pico vim'
+book.18 = 'chmod|protect|set protection|-|attrib|'
+book.19 = 'sort|sort|sort|-|sort|'
+book.20 = 'history|history|recall/all|-|-|recall'
+book.21 = 'which|which|-|-|-|whereis where'
+book.22 = 'clear|cls|-|-|cls|clr'
+book.0 = 22
+kinds = 'MSH ASH VSH CPM DOS'
+people = 'Unix Amiga VMS CP/M DOS'
+address 'MSHELL.1'
+tabs = tabs()
+do while tabs <> ''
+  parse var tabs tab . kind . ';' tabs
+  k = wordpos(translate(kind), kinds)
+  if k = 0 then iterate
+  'STATUS' tab
+  if left(result, 6) <> 'prompt' then iterate
+  'GETTEXT' tab 'LINES 8'
+  if rc <> 0 then iterate
+  r = result
+  n = 0
+  do while r <> ''
+    parse var r one '0a'x r
+    one = strip(strip(one, 'T', '0d'x))
+    if one <> '' then do; n = n + 1; l.n = one; end
+  end
+  if n < 3 then iterate
+  if pos(right(l.n, 1), '>$%#') = 0 then iterate       /* something is typed there */
+  e = n - 1                             /* what was said last */
+  last = l.e
+  wrong = ''
+  select
+    when k = 1 & right(last, 19) = ': command not found' then parse var last 'msh: ' wrong ': command'
+    when k = 2 & right(last, 17) = ': Unknown command' then parse var last wrong ': Unknown'
+    when k = 3 & left(last, 1) = '\' & right(last, 1) = '\' then do
+      f = e - 1
+      if pos('IVVERB', l.f) > 0 then wrong = strip(last, 'B', '\')
+      e = f
+    end
+    when k = 4 & right(last, 1) = '?' & words(last) = 1 then wrong = left(last, length(last) - 1)
+    when k = 5 & last = 'Bad command or file name' then wrong = '='
+    otherwise nop
+  end
+  if wrong = '' then iterate
+  e = e - 1
+  typed = l.e
+  if wrong = '=' then parse var typed '>' typed
+  else do
+    p = pos(translate(wrong), translate(typed))
+    if p > 0 then typed = substr(typed, p)
+    else typed = wrong
+  end
+  typed = strip(typed)
+  low = translate(typed, 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+  verb = word(low, 1)
+  good = ''; from = 0
+  do b = 1 to book.0 while good = ''
+    parse var book.b c.1 '|' c.2 '|' c.3 '|' c.4 '|' c.5 '|' others
+    from = 0
+    do i = 1 to 5
+      j = word('1 5 2 3 4', i)
+      w = strip(c.j, 'L', '*')
+      if from = 0 & j <> k & w <> '-' then if subword(low, 1, words(w)) = w then do
+        from = j
+        verb = w
+      end
+    end
+    if from > 0 | wordpos(verb, translate(others, ' ', '?')) > 0 then good = c.k
+  end
+  rest = ''
+  do i = words(verb) + 1 to words(typed)              /* the switches are others there */
+    a = word(typed, i)
+    if left(a, 1) <> '-' & \(left(a, 1) = '/' & length(a) < 4 & k <> 1) then rest = rest a
+  end
+  if good = verb then iterate
+  if seen(tab typed time('H')) then iterate
+  here = word(people, k)
+  if from > 0 then hello = 'I notice you are trying to speak' word(people, from) 'to|a' here 'shell.'
+  else hello = 'I notice you are trying to type "'verb'".'
+  if good = '' then do
+    call note 'IDEA.TXT', tab 'help'
+    call yes hello'|It does not know that. Neither do I.|Can I show you what it does know?', 'Show me help'
+  end
+  if good = '-' then call only hello'|There is no word for that here.|We could both just look at it.'
+  if left(good, 1) = '*' then call only hello'|Here that is called "'substr(good, 2)'".|I am not going to type that one for you.'
+  call note 'IDEA.TXT', tab good || rest
+  call yes hello'|It is called "'good'" here.|Can I help you with that?', 'Type it for me'
+end
+call no
+END
+DO Type it for me
+address 'MSHELL.1'
+parse value noted('IDEA.TXT') with tab what
+if tab <> '' then do
+  'SELECT' tab
+  /* no Return: it is for the user to say */
+  'SEND' tab what
+  if rc = 0 then call tell 'There. I have not pressed Return.|I never press Return.'
+end
+END
+
+APP MSH
+WHEN TOP 6
+AGAIN 120
+IF
+/* a job that is stopped, and forgotten? */
+address 'MSHELL.1'
+tabs = tabs()
+do while tabs <> ''
+  parse var tabs tab . kind . ';' tabs
+  if kind <> 'MSH' then iterate
+  'JOBS' tab
+  if rc <> 0 then iterate
+  jobs = result
+  do while jobs <> ''
+    parse var jobs number state what '0a'x jobs
+    if state <> 'S' then iterate
+    if seen(tab number what) then iterate
+    call note 'IDEA.TXT', tab 'bg' number
+    call yes 'I notice you have put "'word(what, 1)'" to sleep.|It is still in there, dreaming.|"bg' number'" lets it go on, "fg' number'" brings it back.|Can I help you with that?', 'Type bg' number
+  end
+end
+END
+DO Type it
+address 'MSHELL.1'
+parse value noted('IDEA.TXT') with tab what
+if tab <> '' then do
+  'SELECT' tab
+  'SEND' tab what
+  if rc = 0 then call tell 'Return is the big key.|I leave it to you.'
+end
+END
+
+APP MSH
+WHEN TOP 6
+AGAIN 60
+IF
+address 'MSHELL.1'
+tabs = tabs()
+do while tabs <> ''
+  parse var tabs tab . kind . ';' tabs
+  'STATUS' tab
+  if left(result, 6) <> 'prompt' then iterate
+  'GETTEXT' tab 'LINES 4'
+  t = translate(result)
+  if pos('NO SUCH FILE', t) = 0 & pos('FILE NOT FOUND', t) = 0 then iterate
+  c = word('ls list directory dir dir', wordpos(kind, 'MSH ASH VSH CPM DOS'))
+  if seen(tab right(t, 60) time('H')) then iterate
+  call note 'IDEA.TXT', tab c
+  call yes 'I notice you are trying to use a file|that is not there. I do that, too.|Can I show you which ones are?', 'Show me ('c')'
+end
+END
+DO Show me
+address 'MSHELL.1'
+parse value noted('IDEA.TXT') with tab what
+if tab <> '' then do
+  'RUN' tab '"'what'"' 'TIMEOUT 30'
+  call tell 'These are the ones that are there.|The others are free.'
+end
+END
+
+APP MSH
+WHEN TOP 90
+SAY I notice you are trying to learn.
+SAY There is a tutorial in here,
+SAY and you have not even asked.
+DO Start it
+address 'MSHELL.1'
+'NEWWINDOW SHELL msh'
+if rc = 0 then do
+  tab = result
+  call delay 50
+  'SEND' tab 'tutorial\n'
+end
+END
+
+APP MSH
+WHEN TOP 110
+SAY I notice you are trying to find out
+SAY if this disk is full.
+SAY Can I help you with that?
+DO Have a look
+address 'MSHELL.1'
+'NEWTAB SHELL msh'
+tab = result
+call delay 50
+'RUN' tab '"df"' 'TIMEOUT 20'
+call tell 'There. Paper never had this problem.|It had others.'
+END
+
+APP MSH
+WHEN TOP 140
+SAY I noticed that everything here is white.
+SAY Can I help you with that?
+DO Colours!
+address 'MSHELL.1'
+'TABS'
+parse var result tab .
+'PRESET' tab 'AMBER'
+if rc = 0 then call tell 'Like 1983. It suits you.'
+else call tell 'It did not want to.'
+END
+
+APP MSH
+WHEN TOP 20
+SAY I noticed you are typing words to a computer.
+SAY It has no manners. It never says hello first.
+SAY Can I help you with that?
+DO What is running?
+address 'MSHELL.1'
+'NEWTAB SHELL msh'
+tab = result
+do 40
+  'STATUS' tab
+  if left(result, 6) = 'prompt' then leave
+  call delay 10
+end
+'RUN' tab '"ps"' 'TIMEOUT 30'
+call tell 'Those are all the programs.|I am the one with the nice eyes.'
+END
+
+APP MSH
+WHEN TOP 35
+SAY I notice you are trying to kill a Unix process.
+SAY Can I help you with that?
+DO I will hold it
+address 'MSHELL.1'
+'NEWTAB SHELL msh'
+tab = result
+do 40
+  'STATUS' tab
+  if left(result, 6) = 'prompt' then leave
+  call delay 10
+end
+'RUN' tab '"ps"' 'TIMEOUT 30'
+/* no Return: which one is for the user to say */
+'SEND' tab 'kill '
+call tell 'They are all in this new tab, and I have|typed "kill" for you. Which one? That is|your decision. I only do paper.'
+END
+
+APP MSH
+WHEN TOP 55
+SAY I notice you are trying to leave.
+SAY In vi it is Escape, then :q!
+SAY I thought I should say it now,
+SAY before it is too late.
+
+APP *
+WHEN RUNS vi
+SAY I notice you are trying to quit vi.
+SAY Escape, then :q and Return.
+SAY You are not the first one.
+
+APP *
+WHEN RUNS gzip
+SAY I notice you are trying to make something smaller.
+SAY I do that with one staple.
+
+APP *
+WHEN RUNS kill
+SAY I noticed you have killed a Unix process.
+SAY I saw nothing. We never spoke.
+
+APP *
+WHEN RUNS killall
+SAY I noticed you have killed all of them.
+SAY I am going to be very, very helpful now.
+
+APP *
+WHEN RUNS grep
+SAY I notice you are trying to find something.
+SAY It is always in the last place.
+SAY Can I look at the first one for you?
+
+APP *
+WHEN RUNS rm
+SAY I noticed you are deleting things.
+SAY I am not going to help you with that.
+SAY One of us has to be the grown-up.
+
+APP *
+WHEN RUNS selftest
+SAY I notice you are trying to test yourself.
+SAY You are doing very well.
+
+APP *
+WHEN RUNS top
+SAY I notice you are trying to see who works here.
+SAY Please do not look at my line.
+
+APP *
+WHEN RUNS man
+SAY I noticed you are reading the manual.
+SAY Nobody has ever done that before. I am moved.
+
+APP *
+WHEN RUNS tar
+SAY I notice you are trying to remember
+SAY the letters for tar.
+SAY It is xvf. It is always xvf.
+
+APP MSH
+WHEN TOP 70
+SAY I noticed you have only one window here.
+SAY Real experts have at least two.
+SAY Can I help you with that?
+DO Another window
+address 'MSHELL.1'
+'NEWWINDOW SHELL msh'
+if rc = 0 then call tell 'Now you look busy from across the room.'
+END
+
+; ---- the desktop ----
+
+APP EMUDESK
+WHEN TOP 15
+SAY I notice you are trying to find something to do.
+SAY Can I help you with that?
+DO Write a letter
+if port('EDWORD.1', 'C:\APPS\EDWORD\EDWORD.PRG') then do
+  address 'EDWORD.1' 'ACTIVATE'
+  call tell 'Everybody has a letter in them somewhere.'
+end
+else call tell 'EdWord did not come when I called.|I know how that feels.'
+END
+
+APP EMUDESK
+WHEN WINDOWS 4
+SAY I noticed your windows are lying around
+SAY as if nobody lived here.
+SAY Can I help you with that?
+DO Show me all of them
+address 'AES.1' 'EXPOSE ALL'
+END
+
+APP EMUDESK
+WHEN TOP 45
+SAY I notice you are trying to remember
+SAY what you wanted to do today.
+SAY Can I help you with that?
+DO Put it in FCal
+if port('FCAL.1', 'C:\APPS\FCAL\FCAL.PRG') then do
+  address 'FCAL.1' 'ADDTASK - "Thank Stapley"'
+  address 'FCAL.1' 'SHOW TODAY'
+  call tell 'I have started the list for you.|There is only one thing on it.'
+end
+else call tell 'FCal is not in C:\APPS\FCAL.|So today is free. Congratulations.'
+END
+
+APP EMUDESK
+WHEN TOP 30
+SAY I notice you are trying to relax.
+SAY Can I help you with that?
+DO Show me something
+p = word('TEAPOT.APP FLIGHT.APP GALAXY.APP PLANET.APP WATER.APP FIRE.APP PLASMA.APP', random(1, 7))
+address command 'RUN C:\DEMOS\'p
+if rc = 0 then call tell 'Take your time.|I am not going anywhere.'
+END
+
+APP EMUDESK
+WHEN TOP 60
+SAY I notice you are trying to draw something.
+SAY I can see it in your eyes.
+SAY Can I help you with that?
+DO Fetch the paint
+if port('FPAINT.1', 'C:\APPS\FPAINT\FPAINT.PRG') then do
+  address 'FPAINT.1' 'NEW 320 200 16'
+  address 'FPAINT.1' 'ACTIVATE'
+  call tell 'Mind the carpet.'
+end
+else call tell 'FPaint did not come when I called.'
+END
+
+APP EMUDESK
+WHEN TOP 75
+SAY I notice you are trying to work out something.
+SAY Can I help you with that?
+DO Fetch a sheet
+if port('FSHEET.1', 'C:\APPS\FSHEET\FSHEET.PRG') then do
+  address 'FSHEET.1' 'NEW'
+  call tell 'It has little boxes.|You put numbers in them. I love it.'
+end
+else call tell 'FSheet did not come when I called.'
+END
+
+APP EMUDESK
+WHEN TOP 90
+SAY I notice you are trying to look at the time.
+SAY Can I help you with that?
+DO What time is it?
+call tell 'It is' left(time(), 5)'.|Later than you think. It always is.'
+END
+
+APP EMUDESK
+WHEN TOP 120
+SAY I notice you are trying to use a real computer.
+SAY Can I help you with that?
+DO Give me a prompt
+if port('MSHELL.1', 'C:\APPS\MSHELL\MSHELL.PRG') then call tell 'Unix, Amiga, VMS, CP/M and DOS are in|its menu. I speak all of them, badly.'
+else call tell 'MShell did not come when I called.'
+END
+
+; ---- the others ----
+
+APP TASKMAN,TMAN
+WHEN TOP 20
+SAY I notice you are trying to kill a process.
+SAY Can I help you with that?
+DO Who is the busiest?
+address 'TASKMAN.1'
+'TASKS'
+list = result
+best = 0; who = ''
+do while list <> ''
+  parse var list pid name cpu ';' list
+  if datatype(cpu, 'N') then if cpu > best & translate(left(name, 7)) <> 'STAPLEY' then do
+    best = cpu; who = name
+  end
+end
+if who = '' then call tell 'Everybody is asleep.|I would not wake them.'
+else call tell 'It is' who', with' best 'per cent.|I will not do anything to it.|I only wanted you to know.'
+END
+
+APP FVI,FVW,FCV
+WHEN TOP 15
+SAY I notice you are trying to look at a picture.
+SAY Can I help you with that?
+DO Count its colours
+address 'FVIEW.1'
+'COUNT'
+parse var result real seen .
+if rc = 0 then call tell 'It has' real 'colours.|My favourite is teal. No reason.'
+else call tell 'There is no picture yet.|I have counted that, too.'
+END
+
+APP FAR
+WHEN TOP 15
+SAY I notice you are trying to pack things together.
+SAY That is my job.
+SAY I am not upset. I am just mentioning it.
+
+APP FCAL
+WHEN TOP 15
+SAY I notice you are trying to organise your life.
+SAY Can I help you with that?
+DO Plan a break
+address 'FCAL.1'
+'ADD TODAY 16:00 15 Tea, and a word of thanks to the stapler'
+'SHOW TODAY'
+if rc = 0 then call tell 'Four o' || "'" || 'clock. Do not be late.|I will be there. I am always there.'
+END
+
+APP FCON
+WHEN TOP 15
+SAY I notice you are trying to find a friend.
+SAY Can I help you with that?
+DO Whose birthday is next?
+address 'FCONTACT.1'
+'BIRTHDAYS 60'
+if rc = 0 & result <> '' then do
+  parse var result . when age name '0a'x .
+  call tell 'It is' strip(name)', on' when'.|Paper is a lovely present.'
+end
+else call tell 'Nobody has one in the next 60 days.|Mine is today. It is fine.'
+END
+
+APP FFR
+WHEN TOP 20
+SAY I notice you are trying to find the end of it.
+SAY There is none. I can help you to look, though.
+DO Somewhere nice
+address 'FFRACT.1'
+'KIND MANDELBROT'
+'VIEW -0.7436 0.1318 0.006'
+'COLOURS OCEAN'
+call tell 'Seahorses. I come here to think.'
+END
+
+APP FDIFF
+WHEN TOP 12
+SAY I notice you are trying to spot the difference.
+SAY Can I help you with that?
+DO How many are there?
+address 'FDIFF.1'
+'DIFFERENCES'
+n = 0; r = result
+do while r <> ''
+  parse var r . '0a'x r
+  n = n + 1
+end
+if rc = 0 & n = 0 then call tell 'None. Or there are no files in it.|It looks the same to me.'
+else if rc = 0 then call tell 'I have found' n'.|The left one looks more honest.'
+END
+
+APP DEB
+WHEN TOP 15
+SAY I notice you are trying to ask a database.
+SAY Can I help you with that?
+DO How much is in it?
+address 'DEBASE.1'
+'TABLES'
+t = word(result, 1)
+if rc = 0 & t <> '' then do
+  'COUNT' t
+  call tell 'The table' t 'has' result 'records.|In a cabinet that would be one drawer.'
+end
+else call tell 'There are no tables in it.|I have looked under the desk, too.'
+END
+
+APP FSO,FSN
+WHEN TOP 15
+SAY I notice you are trying to make some noise.
+SAY I can do "ka-chunk".
+SAY It is my whole range.
+
+APP YCOPY
+WHEN TOP 15
+SAY I notice you are trying to copy a floppy disk.
+SAY It is 720 KB. I could write it down for you.
+
+APP EDC
+WHEN TOP 15
+SAY I notice you are trying to save money.
+SAY Staples are very cheap.
+SAY I am only thinking of you.
+
+APP FCAP
+WHEN TOP 10
+SAY I notice you are trying to take my picture.
+SAY This is my better side.
+
+APP DOZE
+WHEN TOP 15
+SAY I notice you are trying to run another computer
+SAY inside this computer.
+SAY Does it have a stapler?
+
+APP SPECS,GEORGE
+WHEN TOP 20
+SAY I notice you are trying to work.
+SAY On a computer with 48K and rubber keys.
+SAY I will not tell anybody.
+
+APP SPIDE
+WHEN TOP 20
+SAY I notice you are trying to write a program.
+SAY Make sure it has a stapler in it.
+SAY They are very popular just now.
+
+APP FBENCH
+WHEN TOP 12
+SAY I notice you are trying to go faster.
+SAY Than whom?
+
+APP PROC
+WHEN TOP 5
+SAY I noticed you are looking at the meters.
+SAY I am 0 per cent. I am very efficient.
+
+APP TASKMAN,TMAN
+WHEN TOP 40
+SAY I notice you are trying to find out
+SAY where your memory has gone.
+SAY Can I help you with that?
+DO Where is it?
+address 'TASKMAN.1'
+'MEM'
+parse var result used st tt .
+if rc = 0 then call tell strip(used,, '%')' per cent of it is used.|There are' ((st + tt) % 1048576) 'MB left.|On an ST that would be a village.'
+END
+
+APP FVI,FVW,FCV
+WHEN TOP 35
+SAY I notice you are trying to guess how big it is.
+SAY Can I help you with that?
+DO Measure it
+address 'FVIEW.1'
+'INFO'
+parse var result w h kind .
+if rc = 0 then call tell 'It is' w 'by' h 'dots.|I went round it twice.'
+else call tell 'There is no picture here.|It measures nothing.'
+END
+
+APP FCAL
+WHEN TOP 40
+SAY I notice you are trying to forget something.
+SAY Can I help you with that?
+DO What is still to do?
+address 'FCAL.1'
+'VIEW TASKS'
+'TASKS'
+if rc = 0 then do
+  n = 0; r = result
+  do while r <> ''
+    parse var r one '0a'x r
+    if strip(one) <> '' then n = n + 1
+  end
+  if n = 0 then call tell 'Nothing at all.|Either you are very good, or very new.'
+  else call tell 'Still to do:' n'. I have put it in front of you.|Start with what you like least.'
+end
+END
+
+APP FFR
+WHEN TOP 45
+SAY I notice you are trying to warm your hands.
+SAY Can I help you with that?
+DO Set it on fire
+address 'FFRACT.1'
+'KIND JULIA'
+'JULIA -0.8 0.156'
+'COLOURS FIRE'
+call tell 'Do not touch it.'
+END
+
+APP FSO,FSN
+WHEN TOP 30
+SAY I notice you are trying to hear something.
+SAY Can I help you with that?
+DO Play it
+address 'FSOUND.1'
+'PLAY'
+if rc = 0 then call tell 'I tapped my foot. I only have one.'
+else call tell 'There is nothing in it yet.|Very modern.'
+END
+
+APP FCON
+WHEN TOP 40
+SAY I notice you are trying to count your friends.
+SAY Can I help you with that?
+DO How many are there?
+address 'FCONTACT.1'
+'COUNT'
+if rc = 0 then call tell result', without me.|I am sure that was an oversight.'
+END
+
+APP BACKER
+WHEN TOP 15
+SAY I notice you are trying to be careful.
+SAY I have nothing to add. I am just proud.
+
+; ---- the demos ----
+
+APP TEAPOT
+WHEN TOP 10
+SAY I notice you are trying to make tea.
+SAY It will take a while with that one.
+SAY Another colour might help.
+DO Change the colour
+address 'AES.1' 'MENU Options Other'
+call tell 'Still no tea.'
+END
+
+APP PLANET
+WHEN TOP 12
+SAY I noticed you are looking at the whole world.
+SAY Have you got permission for that?
+
+APP WATER
+WHEN TOP 12
+SAY I notice you are playing with water
+SAY next to a computer.
+SAY I am made of metal. I am just saying.
+
+APP PULSE
+WHEN TOP 15
+SAY I noticed you are counting processors.
+SAY I have none. I have springs.
+
+APP TEAPOT,FLIGHT,GALAXY,PLANET,WATER,FIRE,PLASMA,SHAPES,LINES
+WHEN TOP 30
+SAY I notice you are trying to see
+SAY how slow a 68030 would be.
+SAY Can I help you with that?
+DO Show me
+address 'AES.1'
+'MENU Draw 68030'
+if rc = 0 then call tell 'That is what we had.|It was wonderful, and we had time for tea.|The Draw menu has the others.'
+END
+
+; ---- any time ----
+
+APP *
+WHEN WINDOWS 7
+SAY I noticed you have lost a window.
+SAY Can I help you with that?
+DO Spread them out
+address 'AES.1' 'EXPOSE ALL'
+END
+
+APP *
+WHEN TOP 170
+SAY I notice you are trying to see through things.
+SAY Can I help you with that?
+DO See-through menus
+address 'AES.1' 'SETTING MENUS 65'
+if rc = 0 then call tell 'Open one and look.|It is on the Screens page of the|control panel, if you change your mind.'
+END
+
+APP *
+WHEN TOP 240
+SAY I notice you have been sitting there for a while.
+SAY Stand up, look out of the window,
+SAY and staple something.
+
+APP *
+WHEN BUSY 60
+SAY I noticed your processors are sweating.
+SAY Can I help you with that?
+DO Who is it?
+address command 'RUN C:\APPS\TASKMAN\TASKMAN.APP'
+call tell 'The one at the top. It is always|the one at the top.'
+END
+
+APP *
+WHEN IDLE 60
+SAY I notice you are trying to sit very still.
+SAY You are very good at it.
+
+APP *
+WHEN TOP 100
+SAY I noticed your title bars are all the same.
+SAY Can I help you with that?
+DO Surprise me
+address 'AES.1'
+'SETTING THEME'
+was = result
+new = (was + random(1, 9)) // 10
+'SETTING THEME' new
+call tell 'That was number' was', this is number' new'.|You can put it back in the control panel.|I cannot. I have already forgotten.'
+END
+
+APP *
+WHEN TOP 130
+SAY I notice you are trying to concentrate.
+SAY Can I help you with that?
+DO Hide the rest
+address 'AES.1' 'HIDE OTHERS'
+call tell 'Everything else is hidden. I am not.|"Show all", in the menu at the top right,|brings it back.'
+END
+
+APP *
+WHEN TOP 80
+SAY I noticed you have not printed anything today.
+SAY Paper is lonely, too.
+
+APP *
+WHEN TOP 150
+SAY Did you know? I hold more things together
+SAY than most managers.
+
+APP *
+WHEN TOP 200
+SAY I notice you are trying to ignore me.
+SAY Can I help you with that?
+
+APP *
+WHEN TOP 60
+SAY Some people say that assistants like me
+SAY will replace them. I am a stapler.
+SAY Please think about that for a moment.
