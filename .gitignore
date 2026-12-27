@@ -5,6 +5,7 @@ SpriNTtoMac.app/
 apps/*/BUILD.*
 apps/*/FORMS.*
 apps/demos/*.app
+apps/sprshape/*.app
 apps/stapley/*.app
 apps/midi/*.app
 apps/mixer/*.app

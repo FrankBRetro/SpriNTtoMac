@@ -21,6 +21,7 @@
 #include "stMemory.h"
 #include "layer.h"
 #include "theme.h"
+#include "shape.h"
 #include "small.h"
 #include "gpu.h"
 #include "pixel.h"
@@ -760,7 +761,8 @@ void layer_box(uint32_t base, int x1, int y1, int x2, int y2)
 	SCREEN *s = find(base);
 	int n = who(), i;
 
-	if (!s || !s->pid[n].hold || s->pid[n].aim != NONE || n == s->shell || x2 - x1 < 15 || y2 - y1 < 7 || y2 < s->dy)
+	/* (walk 0: it goes through the parts of the desktop, which is its own) */
+	if (!s || !s->pid[n].hold || s->pid[n].aim != NONE || !s->pid[n].walk || n == s->shell || x2 - x1 < 15 || y2 - y1 < 7 || y2 < s->dy)
 		return;
 	for (i = 0; i < s->overs; i++)
 		if (s->over[i].pid == n && touches(&s->over[i], x1, y1, x2, y2))
@@ -984,6 +986,136 @@ static uint32_t fine_text(uint32_t op)
 	return 1;
 }
 
+/* ---- shapes: shape.c has the arithmetic ---- */
+
+typedef struct
+{
+	LAYER *l;                               /* NULL: into the screen itself */
+	uint32_t dst;
+	int wrap;
+	uint32_t pens, map;
+	bool fine;
+} SHAPES;
+
+static uint32_t shape_pen(void *arg, int pen)
+{
+	const SHAPES *s = arg;
+	const uint8_t *p = memory(s->map + (pen & 255) * 2, 2);
+
+	p = p ? memory(s->pens + (uint32_t)(word(p) & 255) * 4, 4) : NULL;
+	return p ? (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3] : 0;
+}
+
+static const char *shape_text(void *arg, uint32_t addr, uint32_t len)
+{
+	(void)arg;
+	return (const char *)memory(addr, len);
+}
+
+static void shape_put(void *arg, int x, int y, const float a[4], const uint32_t c[4])
+{
+	const SHAPES *s = arg;
+	uint8_t *d = s->l ? layer_pixel(s->l, x, y) : memory(s->dst + y * s->wrap + x * 4, 4);
+	uint32_t was, all = 0, sum[3] = { 2, 2, 2 };
+	bool shape, same = true;
+	CELL *f, n;
+	int i, k;
+
+	if (!d)
+		return;
+	was = d[0] == L_CLEAR ? c[0] : (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
+	f = s->fine ? layer_cell(s->l, x, y) : NULL;
+	shape = f && d[0] == L_FINE && f->fg >> 24 == 1;
+	n.bg = shape ? f->bg : was;
+	for (i = 0; i < 4; i++)
+	{
+		uint8_t *to = &n.c[i >> 1][(i & 1) * 3];
+		float before = shape ? (f->fg >> (18 - 6 * i) & 63) / 63.0f : 0, cover = a[i] + before * (1 - a[i]);
+		int part = (int)(cover * 63 + 0.5f);
+		uint32_t v;
+
+		for (k = 0; k < 3; k++)
+		{
+			float old = shape ? f->c[i >> 1][(i & 1) * 3 + k] : 0, new = c[i] >> (16 - 8 * k) & 255;
+
+			to[k] = cover > 0 ? (uint8_t)((new * a[i] + old * before * (1 - a[i])) / cover + 0.5f) : 0;
+		}
+		all |= (uint32_t)part << (18 - 6 * i);
+		n.fg = CELL_SHAPE | all;
+		v = px_quarter((const FINECELL *)&n, i >> 1, i & 1, n.bg, 0, 256);
+		for (k = 0; k < 3; k++)
+			sum[k] += v >> (16 - 8 * k) & 255;
+		same = same && !memcmp(to, n.c[0], 3);
+	}
+	if (!all)
+		return;
+	d[0] = f && !(all == 0xffffff && same) ? L_FINE : 0;    /* one colour for all of it: a pixel like others */
+	for (k = 0; k < 3; k++)
+		d[k + 1] = sum[k] >> 2;
+	if (f)
+		*f = n;
+}
+
+/*
+ * The VDI's call, with 32 bits: MACOP (see macvid.h of EmuTOS), x1..y2 the clipping, sx, sy the
+ * origin, src and extra the list and its length in words, fg the colours of the pens, bg
+ * which of them a pen is
+ */
+uint32_t layer_shape(uint32_t op)
+{
+	const uint8_t *p = memory(op, 44), *list;
+	SHAPE_OUT o = { .put = shape_put };
+	SHAPES s = { .l = NULL };
+	int n, x, y;
+
+	if (!p || word(p + 6) != 32)
+		return 0;
+	s.dst = (uint32_t)word(p) << 16 | (uint16_t)word(p + 2);
+	s.wrap = word(p + 4);
+	s.pens = (uint32_t)word(p + 18) << 16 | (uint16_t)word(p + 20);
+	s.map = (uint32_t)word(p + 22) << 16 | (uint16_t)word(p + 24);
+	x = word(p + 32);
+	y = word(p + 34);
+	n = word(p + 38);
+	list = n > 0 ? memory((uint32_t)word(p + 26) << 16 | (uint16_t)word(p + 28), n * 2) : NULL;
+	if (!list)
+		return 0;
+	o.arg = &s;
+	shape_measure(&o);
+	if (!shape_list(list, n, x, y, &o, shape_pen, shape_text, &s))
+		return 0;
+	if (shape_nothing(&o))
+		return 1;
+	o.x1 = o.mx1 > word(p + 10) ? o.mx1 : word(p + 10);
+	o.y1 = o.my1 > word(p + 12) ? o.my1 : word(p + 12);
+	o.x2 = o.mx2 < word(p + 14) ? o.mx2 : word(p + 14);
+	o.y2 = o.my2 < word(p + 16) ? o.my2 : word(p + 16);
+	if (o.x1 > o.x2 || o.y1 > o.y2)
+		return 1;
+	if (find(s.dst))
+	{
+		layer_box(s.dst, o.x1, o.y1, o.x2, o.y2);
+		s.l = layer_at(s.dst, o.x1, o.y1, o.x2, o.y2);
+	}
+	if (s.l)
+	{
+		LAYER *l = s.l;
+
+		o.x1 = o.x1 < l->x ? l->x : o.x1;
+		o.y1 = o.y1 < l->y ? l->y : o.y1;
+		o.x2 = o.x2 >= l->x + l->w ? l->x + l->w - 1 : o.x2;
+		o.y2 = o.y2 >= l->y + l->h ? l->y + l->h - 1 : o.y2;
+		if (o.x1 > o.x2 || o.y1 > o.y2)
+			return 1;
+		if (!l->stray && !l->f)
+			l->f = gpu_room((size_t)l->bw * l->bh * sizeof(CELL));
+		s.fine = !l->stray && l->f;
+	}
+	o.measure = false;
+	shape_list(list, n, x, y, &o, shape_pen, shape_text, &s);
+	return 1;
+}
+
 /* the ones that can be seen, as compose finds them; those below others are found out later */
 typedef struct
 {
@@ -991,21 +1123,38 @@ typedef struct
 	uint32_t fg, bg;
 	const LAYER *l;
 	int x, y;
+	uint32_t under;                         /* a shape one sees through: px_quarter() */
+	int part;
 } LETTER;
 
 static LETTER *letter;
 static int letters, letter_room;
 
-static uint32_t note(const LAYER *l, int x, int y, int at, uint32_t fg, uint32_t bg)
+static uint32_t note(const LAYER *l, int x, int y, int at, uint32_t fg, uint32_t bg, uint32_t under, int part)
 {
 	const CELL *f = layer_cell(l, x, y);
 	int i, sum = 0;
 	uint32_t v;
 
-	for (i = 0; i < FINE_X; i++)
-		sum += f->c[0][i] + f->c[1][i];
-	sum = (sum + FINE_X) / (2 * FINE_X);
-	v = 0xff000000u | blend(bg, fg, sum, sum, sum);
+	if (f->fg >> 24 == 1)
+	{
+		uint32_t rb = 0x20002, g = 2;
+
+		for (i = 0; i < 4; i++)
+		{
+			v = px_quarter((const FINECELL *)f, i >> 1, i & 1, bg, under, part);
+			rb += v & 0xff00ff;
+			g += v >> 8 & 255;
+		}
+		v = 0xff000000u | (rb >> 18 & 255) << 16 | (g >> 2) << 8 | (rb >> 2 & 255);
+	}
+	else
+	{
+		for (i = 0; i < FINE_X; i++)
+			sum += f->c[0][i] + f->c[1][i];
+		sum = (sum + FINE_X) / (2 * FINE_X);
+		v = 0xff000000u | blend(bg, fg, sum, sum, sum);
+	}
 	if (letters == letter_room)
 	{
 		int n = letter_room ? letter_room * 2 : 65536;
@@ -1016,7 +1165,7 @@ static uint32_t note(const LAYER *l, int x, int y, int at, uint32_t fg, uint32_t
 		letter = more;
 		letter_room = n;
 	}
-	letter[letters++] = (LETTER){ (uint32_t)at, v, fg, bg, l, x, y };
+	letter[letters++] = (LETTER){ (uint32_t)at, v, fg, bg, l, x, y, under, part };
 	return v;
 }
 
@@ -1064,15 +1213,22 @@ static uint32_t *finer_letters(uint32_t *out, int width, int height, int down, i
 			continue;
 		x = at % width;
 		y = (int)(at / width);
+		if (f->fg >> 24 == 1)
+		{
+			for (k = 0; k < 4 && dots > 1; k++)
+				big[(size_t)(y * 2 + (k >> 1)) * width * 2 + x * 2 + (k & 1)] =
+				    0xff000000u | px_quarter((const FINECELL *)f, k >> 1, k & 1, t->bg, t->under, t->part);
+			continue;
+		}
 		/* with the ones to the left and to the right */
 		memset(s, 0, sizeof(s));
 		for (k = 0; k < 2; k++)
 			for (j = 0; j < FINE_X; j++)
 				s[k][FINE_X + j] = f->c[k][j];
-		if (colour && t->x > l->x && layer_pixel(l, t->x - 1, t->y)[0] == L_FINE)
+		if (colour && t->x > l->x && layer_pixel(l, t->x - 1, t->y)[0] == L_FINE && f[-1].fg >> 24 != 1)
 			for (j = 0; j < FINE_X; j++)
 				s[0][j] = f[-1].c[0][j], s[1][j] = f[-1].c[1][j];
-		if (colour && t->x + 1 < l->x + l->w && layer_pixel(l, t->x + 1, t->y)[0] == L_FINE)
+		if (colour && t->x + 1 < l->x + l->w && layer_pixel(l, t->x + 1, t->y)[0] == L_FINE && f[1].fg >> 24 != 1)
 			for (j = 0; j < FINE_X; j++)
 				s[0][2 * FINE_X + j] = f[1].c[0][j], s[1][2 * FINE_X + j] = f[1].c[1][j];
 		if (dots < 2)
@@ -1299,11 +1455,11 @@ static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, in
 			if (p[0] == L_FINE)
 			{
 				const CELL *f = layer_cell(l, x, y);
-				uint32_t fg = f->fg, bg = f->bg;
+				uint32_t fg = f->fg, bg = f->bg, under = 0;
 
 				if (t->opaque < 100)
 				{
-					uint32_t under = soft && t->flags & GLASS_BLUR ? blur_at(x, y) : *d & 0xffffff;
+					under = soft && t->flags & GLASS_BLUR ? blur_at(x, y) : *d & 0xffffff;
 					int part = t->opaque * 256 / 100;
 
 					if (t->flags & GLASS_ALL)
@@ -1312,7 +1468,8 @@ static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, in
 					    && abs((int)(bg >> 8 & 255) - t->key[1]) < 3 && abs((int)(bg & 255) - t->key[2]) < 3))
 						bg = mix(under, bg, part);
 				}
-				*d = note(l, x, y, (int)(d - out), fg, bg);
+				*d = note(l, x, y, (int)(d - out), fg, bg, under,
+				    t->opaque < 100 && t->flags & GLASS_ALL ? t->opaque * 256 / 100 : 256);
 				continue;
 			}
 			v = (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
@@ -1467,7 +1624,7 @@ static void themed(const LAYER *l, uint32_t *out, int width, int height, int top
 				p = layer_pixel(l, sx, sy);
 				if (p[0] == L_FINE)
 				{
-					*d = note(l, sx, sy, (int)(d - out), ink, c & 0xffffff);
+					*d = note(l, sx, sy, (int)(d - out), ink, c & 0xffffff, 0, 256);
 					continue;
 				}
 				c = 0xff000000u | mix(c, ink, v + (v >> 7));
@@ -1529,7 +1686,7 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 			{
 				if (p[0] == L_FINE)
 					*d = note(l, x, y, (int)(d - out), tinted(layer_cell(l, x, y)->fg, l->tint, base),
-					    tinted(layer_cell(l, x, y)->bg, l->tint, base));
+					    tinted(layer_cell(l, x, y)->bg, l->tint, base), 0, 256);
 				else
 					*d = tinted((uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3], l->tint, base);
 				continue;
@@ -1543,7 +1700,7 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 					break;
 			}
 			if (p[0] == L_FINE)
-				*d = note(l, x, y, (int)(d - out), layer_cell(l, x, y)->fg, layer_cell(l, x, y)->bg);
+				*d = note(l, x, y, (int)(d - out), layer_cell(l, x, y)->fg, layer_cell(l, x, y)->bg, 0, 256);
 			else if (p[0] < L_INVERT)
 				*d = 0xff000000u | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 			else if (p[0] == L_INVERT)

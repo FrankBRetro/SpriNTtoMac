@@ -40,7 +40,7 @@ enum
 {
 	MV_INFO = 1, MV_SHOW,
 	MV_RECT = 16, MV_LINE, MV_GET, MV_PUT, MV_ENDS, MV_MONO, MV_TEXT,
-	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF, MV_POLY,
+	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF, MV_POLY, MV_SHAPE,
 	MV_DRAG = 38            /* 1, base, width, height, planes: begin; 0: over; 2: mouse behind it? */
 };
 
@@ -180,7 +180,15 @@ static inline void xor_pixel(uint8_t *p)
 	{
 		CELL *f = to->f + (p - to->p) / 4;
 
-		f->fg ^= 0xffffff;
+		if (f->fg >> 24)                /* a shape: fg is how much of it there is */
+		{
+			int k;
+
+			for (k = 0; k < 12; k++)
+				f->c[k / 6][k % 6] ^= 0xff;
+		}
+		else
+			f->fg ^= 0xffffff;
 		f->bg ^= 0xffffff;
 	}
 	p[1] ^= 0xff;
@@ -1113,6 +1121,11 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		return true;
 	if (layer_native(what, stack, ret) || wall_native(what, stack, ret))
 		return true;
+	if (what == MV_SHAPE)
+	{
+		*ret = layer_shape(arg);
+		return true;
+	}
 	if (what < MV_RECT || !get_op(arg, &o))
 		return true;
 	aim(what, &o);

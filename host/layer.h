@@ -28,12 +28,18 @@
 /*
  * One of the machine's pixels in a letter: six steps across and two down of how much of
  * it the letter covers, 0 to 64, and the two colours.  The pixel itself has the mean.
+ *
+ * Or a pixel of a shape (shape.c), if fg has CELL_SHAPE: then c has the colours of its four
+ * quarters, three bytes each, fg how much of them is covered, six bits each from the upper
+ * left on, and bg is what is below it.
  */
 typedef struct
 {
 	uint8_t c[2][6];
 	uint32_t fg, bg;
 } CELL;
+
+#define CELL_SHAPE 0x01000000u
 
 typedef struct
 {
@@ -62,6 +68,8 @@ LAYER *layer_at(uint32_t base, int x1, int y1, int x2, int y2);
 void layer_box(uint32_t base, int x1, int y1, int x2, int y2);
 void layer_rim(uint32_t base, int x1, int y1, int x2, int y2, const uint8_t *from);
 bool layer_there(uint32_t base);
+/* shapes: a list of commands (see shape.h) from the VDI; 0: draw it yourself */
+uint32_t layer_shape(uint32_t op);
 /* the screen with windows that this address is in */
 bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height);
 /* everything above the screen itself, into a picture of 0xffRRGGBB */

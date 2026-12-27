@@ -1,0 +1,128 @@
+SHAPES WITH ALL PIXELS OF THE MAC'S DISPLAY: A NOTE FOR SPIDE
+=============================================================
+
+What it is: one call of the VDI that draws round boxes, circles, paths, outlines,
+gradients, soft shadows and SVG in a window, as sharp as the Mac's own programs: two
+pixels of a Retina display for one of the Atari, both ways, with smooth edges.
+
+For the user's programs: one build for everything.  The library asks once whether the
+call is there.  If not (ST, STE, TT, Falcon, a screen with fewer than 32 bits) it draws
+its boxes as it does today.  Nothing changes on the ST but a question and an "if".
+
+Needs SpriNTtoMac of update 40.  Tried: SpriNTtoMac with and without XGDOSMAC;
+TOS 1.04, 1.62 (also with XGDOSHI) and 4.04 say "no" and do nothing else.
+
+
+1. THE FILES
+
+apps/sprshape/sprshape.h and sprshape.c are the call with a small library around it,
+under the MIT licence: take them into SpIDE's lib/ as they are, or write your own.
+apps/sprshape/example.c (SHAPES.APP) draws a button, a tick, a radio button and a folder
+both ways, one below the other.
+
+
+2. THE CALL
+
+An escape, "SH":
+
+    contrl[0] = 5     contrl[1] = 1     contrl[3] = words in the list
+    contrl[5] = 0x5348                  contrl[6] = workstation
+    ptsin[0], [1]     the origin, in pixels
+    intin             the list
+  returns contrl[4] = 1 and intout[0] = 1: done.  Anything else: nothing has been drawn.
+
+With contrl[3] = 0 it only says whether it can: ask once for each workstation, after
+v_opnvwk().  Set contrl[4] and intout[0] to 0 before the call: a TOS that doesn't know it
+leaves them alone.
+
+It uses the clipping and the pens of the workstation.  It does not use or change the
+writing mode, the fill or the line attributes.  Hide the mouse as for other drawing.
+
+All coordinates in the list are 16ths of a pixel from the origin: 8 is half a pixel, which
+is exactly one of a Retina display.  Largest: 2047 pixels.  At most 32767 words.
+
+    word    what follows
+    0       the end (also where the list ends)
+    1       pen                                 the colour of what comes next: a pen ...
+    2       0x00RR, 0xGGBB                      ... or any colour
+    3       a                                   how much of it: 0 to 256.  Stays until the next one
+    4       x1, y1, x2, y2, n, n colours        a gradient along that line
+    5       cx, cy, r, n, n colours             ... or from a middle outwards
+              each colour: where (0 to 256), a (0 to 256), 0x00RR, 0xGGBB;
+              or where, a, 0x8000, pen          at most 16
+    6                                           from now on shapes are filled (as at first)
+    7       width, corners                      ... or are outlines; corners 0 pointed, 1 round
+                                                (then ends of lines, too), 2 cut off
+    8       0 or 1                              1: holes where a path crosses itself (even-odd)
+    9       x, y                                another origin, from the one of the call
+    10      x, y, w, h                          box
+    11      x, y, w, h, r                       round box
+    12      x, y, w, h, r1, r2, r3, r4          ... each corner its own: upper left, upper
+                                                right, lower right, lower left
+    13      x, y, w, h                          ellipse in that box
+    14      n, n words                          path: 1 x y: go there, 2 x y: line,
+                                                3 x1 y1 x y: curve with one point, 4 x1 y1 x2
+                                                y2 x y: with two, 0: close
+    15      x, y, w, h, address, length         SVG text (both are longs), as large as fits
+                                                into the box.  "currentColor" is the colour
+                                                of 1 or 2
+    16      x, y, w, h, r, blur                 a round box with a soft edge: a shadow, a glow
+
+An unknown word or a wrong length: the answer is 0 and nothing has been drawn, not a part.
+
+An outline lies half inside and half outside of its line.  A line one pixel wide on the
+edge of a box of w x h: x + 8, y + 8, w - 16, h - 16 (and r - 8).  A width of 8 is a hair
+line on Retina.
+
+
+3. IN SPIDE'S LIBRARY: A PROPOSAL
+
+Everything goes through _theme_part(part, x, y, w, h, state) already, so nothing outside
+of the looks has to know about it:
+
+  - looks.c: a second routine for each look (or a common one with the look's colours) that
+    draws the same part with shapes.  In front of each switch:
+
+        if (shapes_there && (r = haiku_fine(part, x, y, w, h, state)) != 0) return r;
+
+    and the boxes stay below it as they are, for all other machines.
+  - shapes_there: shp_there(app_vdi), asked where the theme starts, and again whenever the
+    workstation is opened again.
+  - Keep each part's x, y, w, h and the answers 1, 2, 3 as they are: then the layout and the
+    text are the same everywhere, and only the edges are finer.  Text goes on top with
+    v_gtext() as now.
+  - Colours: with pens (word 1, or 0x8000 in a gradient) themes and the user's colours work
+    without anything new.  Gradients between two pens are smooth, there is no need for steps
+    or dots.
+  - glass.c: a background in PEN_GLASS stays see-through, also below the smooth edge of a
+    round button: draw the background first, as now, and the shape on it.
+
+What gains most: Aqua's drops and stripes, Platinum's round slabs, Haiku's buttons and
+tabs, the check marks and radio buttons of all looks, sliders and progress bars, the small
+triangle of a popup.  The looks that were made of square pixels (Atari, Windows 95, Amiga 1.3)
+are right with plain boxes, perhaps only with a finer tick and round radio buttons.
+
+  - Icons in tool bars, buttons and lists: let a project give an SVG next to its picture, for
+    example ICON.SVG beside ICON.PNG, put into the program as text, only if the project says so
+    (it costs memory on the ST).  15 draws it at any size, greyed with 3, 100.
+
+After that the user's programs need one build each, and no change in their projects.
+
+
+4. WHAT IT CANNOT DO
+
+  - Into a bitmap of your own (v_opnbm): the answer is 0, use your boxes.
+  - In a popup that a program draws itself on top of other windows (between
+    wind_update(BEG_UPDATE) and the end, outside of its own windows) and on a screen whose
+    windows are no layers: it is drawn and has smooth edges, but with the pixels of the
+    Atari.
+  - Text along a path, pictures in an SVG, its filters, masks and <use>: left out.
+  - Whatever is drawn over a shape later, with any call, replaces it there.  vro_cpyfm()
+    within a window (scrolling) takes the fine pixels along.
+
+
+5. HOW FAST
+
+A button with shadow, gradient and outline takes about 0.2 milliseconds, and so does a folder of
+80 x 80 pixels from SVG (measured on a slow PC, a Mac is faster).  One call for a whole
+control is better than one for each of its shapes.

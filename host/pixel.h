@@ -144,13 +144,47 @@ FN int px_near(uint a, uint b)
 
 FN int px_five(OWN const int *s) { return (s[-2] + 2 * s[-1] + 3 * s[0] + 2 * s[1] + s[2] + 4) / 9; }
 
-/* a pixel of a letter: gives what the picture gets, and notes down its finer parts */
-FN uint px_note(int x, int y, FIX STEP *o, DEV const uint *p, DEV const FINECELL *f, DEV uint *note, uint fg, uint bg)
+#define F_SHAPE(c) ((c).fg >> 24 == 1u)
+
+/* one quarter of a shape's pixel.  part: how much of its own colour one sees, of 256 */
+FN uint px_quarter(DEV const FINECELL *f, int k, int j, uint bg, uint under, int part)
+{
+	DEV const uchar *c = &f->c[k][j * 3];
+	int a = (int)(f->fg >> (18 - 6 * (k * 2 + j)) & 63u);
+	uint v = (uint)c[0] << 16 | (uint)c[1] << 8 | (uint)c[2];
+
+	if (part < 256)
+		v = px_mix(under, v, part);
+	return a == 63 ? v : a == 0 ? bg & 0xffffffu : px_mix(bg, v, (a * 256 + 31) / 63);
+}
+
+/* a pixel of a letter or a shape: gives what the picture gets, and notes down its finer parts */
+FN uint px_note(int x, int y, FIX STEP *o, DEV const uint *p, DEV const FINECELL *f, DEV uint *note, uint fg, uint bg,
+                uint under, int part)
 {
 	int at = (y - o->ly) * o->bw + (x - o->lx), sum = 0, i, k, j;
 	DEV uint *n = note + (y * o->width + x) * NOTE;
 	int s[2][18];
 	uint v;
+
+	if (F_SHAPE(f[at]))
+	{
+		uint rb = 0x20002u, g = 2u;
+
+		for (k = 0; k < 4; k++)
+		{
+			v = px_quarter(f + at, k >> 1, k & 1, bg, under, part);
+			rb += v & 0xff00ffu;
+			g += v >> 8 & 0xffu;
+			n[2 + k] = 0xff000000u | v;
+		}
+		v = 0xff000000u | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
+		n[0] = o->stamp;
+		n[1] = v;
+		if (o->dots < 2)
+			n[2] = v;
+		return v;
+	}
 
 	for (i = 0; i < 6; i++)
 		sum += f[at].c[0][i] + f[at].c[1][i];
@@ -160,8 +194,8 @@ FN uint px_note(int x, int y, FIX STEP *o, DEV const uint *p, DEV const FINECELL
 		for (j = 0; j < 6; j++)
 		{
 			s[k][6 + j] = f[at].c[k][j];
-			s[k][j] = o->colour && x > o->lx && P_FLAG(p[at - 1]) == F_FINE ? f[at - 1].c[k][j] : 0;
-			s[k][12 + j] = o->colour && x + 1 < o->lx + o->lw && P_FLAG(p[at + 1]) == F_FINE ? f[at + 1].c[k][j] : 0;
+			s[k][j] = o->colour && x > o->lx && P_FLAG(p[at - 1]) == F_FINE && !F_SHAPE(f[at - 1]) ? f[at - 1].c[k][j] : 0;
+			s[k][12 + j] = o->colour && x + 1 < o->lx + o->lw && P_FLAG(p[at + 1]) == F_FINE && !F_SHAPE(f[at + 1]) ? f[at + 1].c[k][j] : 0;
 		}
 	n[0] = o->stamp;
 	n[1] = v;
@@ -198,9 +232,9 @@ FN void px_plain(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DE
 	if (c == F_INVERT)
 		*d ^= 0x00ffffffu;
 	else if (c == F_FINE && o->base)
-		*d = px_note(x, y, o, p, f, note, px_tint(f[i].fg, o->tint, o->base), px_tint(f[i].bg, o->tint, o->base));
+		*d = px_note(x, y, o, p, f, note, px_tint(f[i].fg, o->tint, o->base), px_tint(f[i].bg, o->tint, o->base), 0u, 256);
 	else if (c == F_FINE)
-		*d = px_note(x, y, o, p, f, note, f[i].fg, f[i].bg);
+		*d = px_note(x, y, o, p, f, note, f[i].fg, f[i].bg, 0u, 256);
 	else if (o->base)
 		*d = px_tint(P_RGB(v), o->tint, o->base);
 	else
@@ -307,7 +341,7 @@ FN void px_glass(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DE
 			fg = px_mix(under, fg, opaque * 256 / 100);
 		if (opaque < 100 && (flags & F_ALL || px_near(bg, key)))
 			bg = px_mix(under, bg, opaque * 256 / 100);
-		*d = px_note(x, y, o, p, f, note, fg, bg);
+		*d = px_note(x, y, o, p, f, note, fg, bg, under, opaque < 100 && flags & F_ALL ? opaque * 256 / 100 : 256);
 		return;
 	}
 	v = P_RGB(v);
@@ -338,7 +372,7 @@ FN void px_bar(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DEV 
 	{
 		if (P_FLAG(p[(y - o->ly) * o->bw + (x - o->lx)]) == F_FINE)
 		{
-			*d = px_note(x, y, o, p, f, note, o->ink, c & 0xffffffu);
+			*d = px_note(x, y, o, p, f, note, o->ink, c & 0xffffffu, 0u, 256);
 			return;
 		}
 		c = 0xff000000u | px_mix(c, o->ink, v + (v >> 7));
