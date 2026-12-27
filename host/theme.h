@@ -1,5 +1,6 @@
 /*
- * theme.h - title bars of windows in the manner of other systems
+ * theme.h - the frames of windows in the manner of other systems, with all pixels of the
+ * display: title bar and gadgets, the line for information, scroll bars, size box, shadow
  *
  * SpriNTtoMac.  Copyright (C) 2026 Francis C Bullen
  * GNU GPL, version 2 or (at your option) any later version: see COPYING
@@ -9,31 +10,51 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "shape.h"
 
 /* as in the AES: AIS_THEME */
 enum { T_GEM, T_HAIKU, T_WIN95, T_AMIGA1, T_AMIGA3, T_CLASSIC, T_PLATINUM, T_AQUA, T_NEXT, T_RISCOS, THEMES };
 
 enum { G_CLOSE, G_FULL, G_ICON, G_DEPTH, G_GADGETS };
 
+/* the parts of a frame, as the AES tells them: MV_FRAME of layer.c.  P_BODY: the work area with the bars */
+enum { P_INFO, P_VBAR, P_UP, P_DOWN, P_VTHUMB, P_HBAR, P_LEFT, P_RIGHT, P_HTHUMB, P_SIZER, P_BODY, P_PARTS };
+
+typedef struct { short x, y, w, h; } PLACE;             /* w 0: it has none */
+
+/* all numbers in pixels of the machine, from the corner of the window */
 typedef struct
 {
 	int theme;
-	int w, h;
+	int w, h;                       /* the window without the AES's shadow */
+	int bar, tab;                   /* how high the title bar is, 0: there is none; how wide */
 	bool active;
 	uint32_t tint;                  /* 0x01RRGGBB: the program's own colour, or 0 */
 	int cell;                       /* how wide a gadget's place is */
 	int x[G_GADGETS];               /* where each one is, -1: there is none */
 	bool down[G_GADGETS];           /* pressed */
-	uint8_t *text;                  /* w * h: how much of each pixel its name covers, 0 to 255; a */
-	                                /* theme may take away some of it */
-} BAR;
+	int from, to;                   /* where its name is; to 0: there is none */
+	PLACE part[P_PARTS];
+} FRAME;
 
-#define BAR_MAX_H 64
+/* so far from the window there may be something: its shadow */
+#define THEME_LEFT  14
+#define THEME_ABOVE 8
+#define THEME_BELOW 20
+
+/* paints it; x, y: where the corner of the window is for o.  The names are not in it */
+void theme_frame(const FRAME *f, int x, int y, SHAPE_OUT *o);
 
 /*
- * Paints it into out, w * h pixels, 0xAARRGGBB: A is 0 where there is nothing, outside of a
- * round corner.  The name is not in it, only the ground that it stands on: *ink is its colour.
+ * What icons take from the theme (n: as AIS_THEME): in an SVG var(--folder, #ffe08a) and the
+ * like; the names are in doc/ICONS.txt
  */
-void theme_bar(const BAR *b, uint32_t *out, uint32_t *ink);
+void theme_icons(int n);
+
+/* the colours of the names: of the window, and in the line below it */
+void theme_ink(const FRAME *f, uint32_t *name, uint32_t *info);
+
+/* dots of a name that are missing if the window is not the active one, as on the Amiga */
+bool theme_ghost(const FRAME *f, int x, int y);
 
 #endif

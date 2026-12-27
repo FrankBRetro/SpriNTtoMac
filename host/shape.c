@@ -277,6 +277,8 @@ static uint32_t colour(const PAINT *p, float x, float y, float *alpha)
 	return mixed(p->stop[i - 1].rgb, p->stop[i].rgb, t);
 }
 
+static struct { uint32_t rgb; float part; } tint;        /* all colours are mixed with it */
+
 enum { NONZERO, EVENODD, AS_IT_IS };
 
 static void paint(SHAPE_OUT *o, const PAINT *p, int rule)
@@ -316,6 +318,8 @@ static void paint(SHAPE_OUT *o, const PAINT *p, int rule)
 				for (i = 0; i < 2; i++)
 				{
 					c[k * 2 + i] = colour(p, (ax + x + i + 0.5f) * 0.5f, (ay + y + k + 0.5f) * 0.5f, &part);
+					if (tint.part > 0)
+						c[k * 2 + i] = mixed(c[k * 2 + i], tint.rgb, tint.part);
 					a[k * 2 + i] = r[k][x + i] * part;
 				}
 			o->put(o->arg, (ax + x) >> 1, (ay + y) >> 1, a, c);
@@ -574,18 +578,25 @@ static uint32_t get2(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 enum
 {
 	SH_END, SH_PEN, SH_RGB, SH_ALPHA, SH_LINEAR, SH_RADIAL, SH_FILL, SH_STROKE, SH_RULE, SH_MOVE,
-	SH_BOX, SH_ROUND, SH_CORNERS, SH_ELLIPSE, SH_PATH, SH_SVG, SH_SHADOW
+	SH_BOX, SH_ROUND, SH_CORNERS, SH_ELLIPSE, SH_PATH, SH_SVG, SH_SHADOW, SH_FRESH, SH_TINT
 };
+
+void shape_tint(uint32_t rgb, float part)
+{
+	tint.rgb = rgb;
+	tint.part = part;
+}
 
 bool shape_list(const uint8_t *w, int n, int ox, int oy, SHAPE_OUT *o, SHAPE_PEN *pen, SHAPE_TEXT *text, void *arg)
 {
-	static const int8_t args[] = { 0, 1, 2, 1, 5, 4, 0, 2, 1, 2, 4, 5, 8, 4, 1, 8, 6 };
+	static const int8_t args[] = { 0, 1, 2, 1, 5, 4, 0, 2, 1, 2, 4, 5, 8, 4, 1, 8, 6, 4, 3 };
 	PAINT p = { .kind = 1, .rgb = 0, .alpha = 1 };
 	MATRIX m = same();
 	float width = 0, v[8], r[4];
 	bool evenodd = false;
 	int i = 0, k, op, joins = 0;
 
+	tint.part = 0;
 	p.back = same();
 	m.e = ox;
 	m.f = oy;
@@ -596,7 +607,7 @@ bool shape_list(const uint8_t *w, int n, int ox, int oy, SHAPE_OUT *o, SHAPE_PEN
 		i++;
 		if (op == SH_END)
 			break;
-		if (op < 0 || op > SH_SHADOW || i + args[op] > n)
+		if (op < 0 || op > SH_TINT || i + args[op] > n)
 			return false;
 		for (k = 0; k < args[op] && k < 8; k++)
 			v[k] = W(k) / 16.0f;
@@ -708,13 +719,23 @@ bool shape_list(const uint8_t *w, int n, int ox, int oy, SHAPE_OUT *o, SHAPE_PEN
 			uint32_t len = get2(w + 2 * (i + 6));
 			const char *t = text(arg, get2(w + 2 * (i + 4)), len);
 
+			o->picture = true;
 			if (!t || !shape_svg(t, len, v[0] + m.e, v[1] + m.f, v[2], v[3], p.rgb, p.alpha, o))
 				return false;
+			o->picture = false;
 			path_new();             /* it has drawn its own */
 			break;
 		}
 		case SH_SHADOW:
 			shadow(o, &p, v[0] + m.e, v[1] + m.f, v[2], v[3], v[4], v[5]);
+			break;
+		case SH_FRESH:
+			if (!o->measure && o->fresh)
+				o->fresh(o->arg, W(0) / 16 + ox, W(1) / 16 + oy, W(2) / 16, W(3) / 16);
+			break;
+		case SH_TINT:
+			tint.rgb = get2(w + 2 * i) & 0xffffff;
+			tint.part = W(2) < 0 ? 0 : W(2) > 256 ? 1 : W(2) / 256.0f;
 			break;
 		}
 		if (path.n && width > 0)
@@ -843,6 +864,8 @@ static float number(const char *s, const char *e, const char *name, float otherw
 }
 
 /* false: it is none of these */
+bool (*shape_colour)(const char *name, size_t len, uint32_t *rgb);
+
 static bool colour_of(const char *t, uint32_t ink, uint32_t *rgb)
 {
 	static const struct { const char *name; uint32_t rgb; } known[] = {
@@ -853,6 +876,22 @@ static bool colour_of(const char *t, uint32_t ink, uint32_t *rgb)
 	unsigned i, n;
 	uint32_t v;
 
+	/* var(--name, another colour): the theme may have one of that name */
+	if (!strncmp(t, "var(--", 6))
+	{
+		char other[64];
+
+		t += 6;
+		n = (unsigned)strcspn(t, ", )");
+		if (shape_colour && shape_colour(t, n, rgb))
+			return true;
+		t += n;
+		t += strspn(t, ", ");
+		for (n = 0; t[n] && n < sizeof(other) - 1 && (t[n] != ')' || strchr(t + n + 1, ')')); n++)
+			other[n] = t[n];
+		other[n] = '\0';
+		return n && colour_of(other, ink, rgb);
+	}
 	if (*t == '#')
 	{
 		for (n = 0; strchr("0123456789abcdefABCDEF", t[1 + n]) && t[1 + n]; n++)

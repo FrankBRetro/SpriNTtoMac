@@ -65,6 +65,20 @@ typedef struct
 } SEEPART;
 
 /*
+ * Waves on frosted glass: rings that have left the edge of an icon.  They are more SEEPARTs
+ * behind those of the window: x, y, w, h the icon, opaque how far they have come, in 16ths of
+ * a pixel, flags how high they are, 256: as usual
+ */
+#define RING_REACH 120.0f
+#define RING_LONG  12.0f                /* from one wave to the next */
+
+typedef struct
+{
+	int x, y;                       /* one sees what is so far away */
+	int light;
+} RINGS;
+
+/*
  * The waves that one window makes when it goes into the water or comes out: they begin at
  * its edge, with round corners, and go outwards, and inwards over the window
  */
@@ -91,6 +105,15 @@ typedef struct
 	int down;                       /* the picture has been dragged down */
 	int dots, colour;
 	uint stamp;
+	/*
+	 * px_fly(): the picture is sucked into a small place, or comes out of it.  Along the way
+	 * (across if 'along' is 1, down if 2) it reaches from g[2] to g[3], and it gets narrower
+	 * from g[0] to g[1], from its own two sides g[4], g[5] to those of the place g[6], g[7]:
+	 * by so much as g[8] says.  Negative: the picture is the other way round
+	 */
+	int along;
+	float g[9];
+	int rings;                      /* px_glass(): so many, behind the 'parts' */
 } STEP;
 
 /* what is kept for the finer letters, for each pixel: stamp, the pixel, and its four parts */
@@ -145,6 +168,7 @@ FN int px_near(uint a, uint b)
 FN int px_five(OWN const int *s) { return (s[-2] + 2 * s[-1] + 3 * s[0] + 2 * s[1] + s[2] + 4) / 9; }
 
 #define F_SHAPE(c) ((c).fg >> 24 == 1u)
+#define F_NOTHING(c) ((c).bg >> 24 == 2u)       /* the window has nothing below the shape */
 
 /* one quarter of a shape's pixel.  part: how much of its own colour one sees, of 256 */
 FN uint px_quarter(DEV const FINECELL *f, int k, int j, uint bg, uint under, int part)
@@ -234,7 +258,7 @@ FN void px_plain(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DE
 	else if (c == F_FINE && o->base)
 		*d = px_note(x, y, o, p, f, note, px_tint(f[i].fg, o->tint, o->base), px_tint(f[i].bg, o->tint, o->base), 0u, 256);
 	else if (c == F_FINE)
-		*d = px_note(x, y, o, p, f, note, f[i].fg, f[i].bg, 0u, 256);
+		*d = px_note(x, y, o, p, f, note, f[i].fg, F_NOTHING(f[i]) ? *d & 0xffffffu : f[i].bg, 0u, 256);
 	else if (o->base)
 		*d = px_tint(P_RGB(v), o->tint, o->base);
 	else
@@ -297,6 +321,61 @@ FN uint px_blurred(int x, int y, FIX STEP *o, DEV const uint *blur)
 	return v;
 }
 
+/* all of them at one point, where they add up; it stays within x1..y2 */
+FN RINGS px_rings(int x, int y, DEV const SEEPART *s, int n, int x1, int y1, int x2, int y2)
+{
+	RINGS r;
+	float ox = 0.0f, oy = 0.0f, l = 0.0f, dx, dy, ax, ay, d, e, v, far;
+	int k;
+
+	for (k = 0; k < n; k++)
+	{
+		/* from the edge of the icon, with round corners */
+		dx = (float)(x - s[k].x) - (float)s[k].w * 0.5f + 0.5f;
+		dy = (float)(y - s[k].y) - (float)s[k].h * 0.5f + 0.5f;
+		ax = (dx < 0.0f ? -dx : dx) - (float)s[k].w * 0.3f;
+		ay = (dy < 0.0f ? -dy : dy) - (float)s[k].h * 0.3f;
+		ax = ax < 0.0f ? 0.0f : ax;
+		ay = ay < 0.0f ? 0.0f : ay;
+		d = F_SQRT(ax * ax + ay * ay);
+		if (d < 0.5f)
+			continue;
+		far = d - (float)s[k].w * 0.2f;
+		if (far >= RING_REACH || far < -4.0f)
+			continue;
+		e = (far - (float)s[k].opaque * 0.0625f) / RING_LONG;
+		if (e > 2.4f || e < -2.4f)
+			continue;
+		v = 1.0f - (far < 0.0f ? 0.0f : far) / RING_REACH;
+		v = v * v * F_EXP(-0.9f * e * e) * F_SIN(e * 6.2831853f) * (float)s[k].flags * 0.00390625f;
+		ax = (dx < 0.0f ? -ax : ax) / d;
+		ay = (dy < 0.0f ? -ay : ay) / d;
+		ox += ax * v;
+		oy += ay * v;
+		l -= (ax * 0.6f + ay * 0.8f) * v;
+	}
+	k = x + (int)(ox * 14.0f);
+	r.x = k < x1 ? x1 : k >= x2 ? x2 - 1 : k;
+	k = y + (int)(oy * 14.0f);
+	r.y = k < y1 ? y1 : k >= y2 ? y2 - 1 : k;
+	l = l > 1.6f ? 1.6f : l < -1.6f ? -1.6f : l;
+	r.light = (int)(l * 34.0f);
+	return r;
+}
+
+FN uint px_lit(uint v, int add)
+{
+	uint r = 0;
+	int i, c;
+
+	for (i = 16; i >= 0; i -= 8)
+	{
+		c = (int)(v >> i & 255u) + add;
+		r = r << 8 | (uint)(c < 0 ? 0 : c > 255 ? 255 : c);
+	}
+	return r;
+}
+
 /* v is partly there, on top of b */
 FN uint px_over(uint v, uint flag, uint b)
 {
@@ -318,6 +397,7 @@ FN void px_glass(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DE
 	int i = (y - o->ly) * o->bw + (x - o->lx), k, t = 0, opaque, flags;
 	uint v = p[i], c = P_FLAG(v), key, under, fg, bg;
 	DEV uint *d = out + y * o->width + x;
+	RINGS ring;
 
 	if (c == F_CLEAR)
 		return;
@@ -332,15 +412,27 @@ FN void px_glass(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DE
 	opaque = part[t].opaque;
 	flags = part[t].flags;
 	key = part[t].key;
-	under = opaque < 100 && o->soft && flags & F_BLUR ? px_blurred(x, y, o, blur) : *d & 0xffffffu;
+	ring.light = 0;
+	if (opaque < 100 && o->soft && flags & F_BLUR)
+	{
+		ring.x = x;
+		ring.y = y;
+		if (o->rings)
+			ring = px_rings(x, y, part + o->parts, o->rings, o->x1, o->y1, o->x2, o->y2);
+		under = px_blurred(ring.x, ring.y, o, blur);
+	}
+	else
+		under = *d & 0xffffffu;
 	if (c == F_FINE)
 	{
 		fg = f[i].fg;
 		bg = f[i].bg;
 		if (opaque < 100 && flags & F_ALL)
 			fg = px_mix(under, fg, opaque * 256 / 100);
-		if (opaque < 100 && (flags & F_ALL || px_near(bg, key)))
-			bg = px_mix(under, bg, opaque * 256 / 100);
+		if (F_NOTHING(f[i]))
+			bg = *d & 0xffffffu;
+		else if (opaque < 100 && (flags & F_ALL || px_near(bg, key)))
+			bg = px_lit(px_mix(under, bg, opaque * 256 / 100), ring.light);
 		*d = px_note(x, y, o, p, f, note, fg, bg, under, opaque < 100 && flags & F_ALL ? opaque * 256 / 100 : 256);
 		return;
 	}
@@ -348,7 +440,7 @@ FN void px_glass(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DE
 	if (F_SEE(c) && opaque < 100 && !(flags & F_ALL))
 		v = px_over(v, c, px_mix(under, key, opaque * 256 / 100));
 	else if (opaque < 100 && (flags & F_ALL || px_near(v, key)))
-		v = px_mix(under, v, opaque * 256 / 100);
+		v = px_lit(px_mix(under, v, opaque * 256 / 100), ring.light);
 	*d = 0xff000000u | v;
 }
 
@@ -385,11 +477,63 @@ FN void px_bar(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DEV 
  * it is in the picture from one quarter of a pixel here to the next, 1/65536; parts: how
  * much one sees of it, 0 to 256; soft: how much of the water's colour, tint, is in it
  */
+FN void px_suck(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *pic)
+{
+	uint r = 0, g = 0, b = 0, seen = 0, v;
+	int i, sx, sy, across = o->along == 1 || o->along == -1;
+	DEV uint *d = out + y * o->width + x;
+	float u, w, q, k, a, e;
+
+	for (i = 0; i < 16; i++)
+	{
+		u = (float)x + ((float)(i & 3) + 0.5f) * 0.25f;
+		w = (float)y + ((float)(i >> 2) + 0.5f) * 0.25f;
+		if (!across)
+		{
+			q = u;
+			u = w;
+			w = q;
+		}
+		q = (u - o->g[2]) / (o->g[3] - o->g[2]);
+		if (!(q >= 0.0f && q < 1.0f))
+			continue;
+		k = (u - o->g[0]) / (o->g[1] - o->g[0]);
+		k = k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
+		k = k * k * (3.0f - 2.0f * k) * o->g[8];
+		a = o->g[4] + (o->g[6] - o->g[4]) * k;
+		e = o->g[5] + (o->g[7] - o->g[5]) * k;
+		w = (w - a) / (e - a);
+		if (!(w >= 0.0f && w < 1.0f))
+			continue;
+		if (o->along < 0)
+			q = 1.0f - q;
+		sx = (int)((across ? q : w) * (float)o->lw);
+		sy = (int)((across ? w : q) * (float)o->bw);
+		sx = sx < 0 ? 0 : sx >= o->lw ? o->lw - 1 : sx;
+		sy = sy < 0 ? 0 : sy >= o->bw ? o->bw - 1 : sy;
+		v = pic[sy * o->lw + sx];
+		if (!(v >> 24))
+			continue;
+		seen++;
+		r += v >> 16 & 255u;
+		g += v >> 8 & 255u;
+		b += v & 255u;
+	}
+	if (seen)
+		*d = 0xff000000u | px_mix(*d, r / seen << 16 | g / seen << 8 | b / seen, (int)seen * o->parts / 16);
+}
+
 FN void px_fly(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *pic)
 {
 	uint r = 0, g = 0, b = 0, seen = 0, v;
 	int i, k, sx, sy;
 	DEV uint *d = out + y * o->width + x;
+
+	if (o->along)
+	{
+		px_suck(x, y, o, out, pic);
+		return;
+	}
 
 	for (i = 0; i < 4; i++)
 	{

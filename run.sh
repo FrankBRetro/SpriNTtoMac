@@ -10,7 +10,7 @@ if [ -z "$D" ]
 then
 	D=$TOP/drive; mkdir -p "$D"
 	S=${SPRINT_C:-$TOP/../sprint/drives/distro}
-	[ -d "$S" ] && rsync -au --exclude /AUTO/SPRINT.PRG --exclude '/AUTO/XGDOS*' --exclude /GEM/GEMAES.SYS --exclude /EMUDESK.PRG --exclude /SPRPANEL.ACC "$S/" "$D/"
+	[ -d "$S" ] && rsync -au --exclude /AUTO/SPRINT.PRG --exclude '/AUTO/XGDOS*' --exclude /GEM/GEMAES.SYS --exclude /EMUDESK.PRG --exclude /SPRPANEL.ACC --exclude /LAUNCH.ACC "$S/" "$D/"
 	rsync -a "$TOP/system/" "$D/"	# this machine's own kernel, AES, desktop and XGDOS
 fi
 L=$TOP/build/run.log

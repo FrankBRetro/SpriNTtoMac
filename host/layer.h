@@ -40,6 +40,7 @@ typedef struct
 } CELL;
 
 #define CELL_SHAPE 0x01000000u
+#define CELL_NOTHING 0x02000000u        /* as bg: nobody has drawn there, one sees what is below the window */
 
 typedef struct
 {
@@ -68,6 +69,13 @@ LAYER *layer_at(uint32_t base, int x1, int y1, int x2, int y2);
 void layer_box(uint32_t base, int x1, int y1, int x2, int y2);
 void layer_rim(uint32_t base, int x1, int y1, int x2, int y2, const uint8_t *from);
 bool layer_there(uint32_t base);
+/* n characters (words) of the system font: see there; done: for each of them, 0: draw it as a bitmap */
+void layer_letters(uint32_t dst, int wrap, const uint8_t *str, int n, int first, int step, int y, int w, int h, int effects, int mode,
+	uint32_t fg, uint32_t bg, const int clip[4], uint8_t *done);
+/* its finer letters there get half as strong; false: there are none.  And: is this one of their pixels? */
+bool layer_fade(uint32_t dst, LAYER *l, int x1, int y1, int x2, int y2);
+bool layer_faded(uint32_t dst, const LAYER *l, int x, int y);
+void layer_inverted(uint32_t dst, int x, int y);
 /* shapes: a list of commands (see shape.h) from the VDI; 0: draw it yourself */
 uint32_t layer_shape(uint32_t op);
 /* the screen with windows that this address is in */

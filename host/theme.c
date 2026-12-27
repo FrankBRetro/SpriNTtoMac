@@ -1,566 +1,1005 @@
 /*
- * theme.c - title bars of windows in the manner of other systems: see theme.h
+ * theme.c - the frames of windows in the manner of other systems: see theme.h
  *
- * Each of them is drawn here, line by line; there is nothing from those systems in it.
+ * Each of them is drawn here, as shapes; there is nothing from those systems in it.
  *
  * SpriNTtoMac.  Copyright (C) 2026 Francis C Bullen
  * GNU GPL, version 2 or (at your option) any later version: see COPYING
  */
 #include "theme.h"
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
+#include <math.h>
 
-/* what is being painted */
-static uint32_t *pic;
-static int W, H;
+/* ---- a picture in SVG, piece by piece ---- */
 
-static uint32_t blend(uint32_t a, uint32_t b, int part)
+static char text[200000];
+static size_t used;
+static int grads;
+
+static void add(const char *form, ...)
 {
-	uint32_t rb = ((a & 0xff00ff) * (256 - part) + (b & 0xff00ff) * part) >> 8 & 0xff00ff;
-	uint32_t g = ((a & 0x00ff00) * (256 - part) + (b & 0x00ff00) * part) >> 8 & 0x00ff00;
+	va_list a;
+	int n;
 
-	return 0xff000000u | rb | g;
+	va_start(a, form);
+	n = vsnprintf(text + used, sizeof(text) - used, form, a);
+	va_end(a);
+	if (n > 0 && used + n < sizeof(text) - 20)
+		used += n;
 }
 
-static void dot(int x, int y, uint32_t c, int part)
+/* the colours of what comes next: a "fill" */
+static char paints[8][24];
+static int paint_at;
+
+static const char *flat(uint32_t c)
 {
-	if (x >= 0 && y >= 0 && x < W && y < H && part > 0)
-		pic[y * W + x] = part >= 256 ? 0xff000000u | c : blend(pic[y * W + x], c, part);
+	char *p = paints[paint_at++ & 7];
+
+	snprintf(p, 24, "#%06x", c & 0xffffff);
+	return p;
 }
 
-static void box(int x, int y, int w, int h, uint32_t c)
+/* from a at the top to b at the bottom, or from the left to the right */
+static const char *shade3(uint32_t a, uint32_t m, int at, uint32_t b, bool across)
 {
-	int i, k;
+	char *p = paints[paint_at++ & 7];
 
-	for (i = y < 0 ? 0 : y; i < y + h && i < H; i++)
-		for (k = x < 0 ? 0 : x; k < x + w && k < W; k++)
-			pic[i * W + k] = 0xff000000u | c;
+	add("<linearGradient id=\"g%d\" x1=\"0\" y1=\"0\" x2=\"%d\" y2=\"%d\"><stop offset=\"0\" stop-color=\"#%06x\"/>", grads, across, !across, a & 0xffffff);
+	if (at > 0)
+		add("<stop offset=\"%d%%\" stop-color=\"#%06x\"/>", at, m & 0xffffff);
+	add("<stop offset=\"1\" stop-color=\"#%06x\"/></linearGradient>", b & 0xffffff);
+	snprintf(p, 24, "url(#g%d)", grads++);
+	return p;
 }
 
-/* its edges: light at the top and the left, dark at the bottom and the right */
-static void edges(int x, int y, int w, int h, uint32_t light, uint32_t dark)
+static const char *shade(uint32_t a, uint32_t b, bool across)
 {
-	box(x, y, w, 1, light);
-	box(x, y, 1, h, light);
-	box(x, y + h - 1, w, 1, dark);
-	box(x + w - 1, y, 1, h, dark);
+	return shade3(a, 0, 0, b, across);
 }
 
-static void outline(int x, int y, int w, int h, uint32_t c)
+static void box(double x, double y, double w, double h, double r, const char *fill)
 {
-	edges(x, y, w, h, c, c);
+	if (w > 0 && h > 0)
+		add("<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" rx=\"%.2f\" fill=\"%s\"/>", x, y, w, h, r, fill);
 }
 
-/* two diagonals, 'thick' wide */
-static void cross(int x, int y, int size, int thick, uint32_t c)
+/* its outline, that lies inside of it */
+static void line(double x, double y, double w, double h, double r, uint32_t c, double thick)
 {
+	r = r > thick / 2 ? r - thick / 2 : 0;
+	if (w > thick && h > thick)
+		add("<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" rx=\"%.2f\" fill=\"none\" stroke=\"#%06x\" stroke-width=\"%.2f\"/>",
+		    x + thick / 2, y + thick / 2, w - thick, h - thick, r, c & 0xffffff, thick);
+}
+
+static void part(double x, double y, double w, double h, double r, uint32_t c, double how)
+{
+	if (w > 0 && h > 0)
+		add("<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" rx=\"%.2f\" fill=\"#%06x\" fill-opacity=\"%.2f\"/>", x, y, w, h, r, c & 0xffffff, how);
+}
+
+static void stroke(uint32_t c, double thick, bool round, const char *form, ...)
+{
+	char d[400];
+	va_list a;
+
+	va_start(a, form);
+	vsnprintf(d, sizeof(d), form, a);
+	va_end(a);
+	add("<path d=\"%s\" fill=\"none\" stroke=\"#%06x\" stroke-width=\"%.2f\"%s/>", d, c & 0xffffff, thick,
+	    round ? " stroke-linecap=\"round\" stroke-linejoin=\"round\"" : "");
+}
+
+static void fill(uint32_t c, const char *form, ...)
+{
+	char d[400];
+	va_list a;
+
+	va_start(a, form);
+	vsnprintf(d, sizeof(d), form, a);
+	va_end(a);
+	add("<path d=\"%s\" fill=\"#%06x\"/>", d, c & 0xffffff);
+}
+
+/* light from the top left: two edges of each */
+static void raised(double x, double y, double w, double h, uint32_t light, uint32_t dark, double t)
+{
+	box(x, y, w, t, 0, flat(light));
+	box(x, y, t, h, 0, flat(light));
+	box(x, y + h - t, w, t, 0, flat(dark));
+	box(x + w - t, y, t, h, 0, flat(dark));
+}
+
+static uint32_t mix(uint32_t a, uint32_t b, double how)
+{
+	uint32_t v = 0;
 	int i;
 
-	for (i = 0; i < size; i++)
+	for (i = 16; i >= 0; i -= 8)
+		v = v << 8 | (uint32_t)((a >> i & 255) * (1 - how) + (b >> i & 255) * how + 0.5);
+	return v;
+}
+
+/* the outline of the window: 'round' at the upper corners, 'below' at the others */
+static void outline(const FRAME *f, double round, double below, uint32_t c, double t)
+{
+	double h = t / 2, w = f->w - h, y = f->h - h, r = round, b = below;
+
+	if (f->bar && f->tab < f->w)
 	{
-		box(x + i, y + i, thick, 1, c);
-		box(x + size - 1 - i, y + i, thick, 1, c);
+		stroke(c, t, false, "M%.2f %.2fV%.2fa%.2f %.2f 0 0 1 %.2f %.2fH%.2fa%.2f %.2f 0 0 1 %.2f %.2fV%.2fH%.2fV%.2fH%.2fz", h, y, r + h, r, r, r, -r,
+		       f->tab - r - h, r, r, r, r, f->bar + h, w, y, h);
+		return;
 	}
+	stroke(c, t, false, "M%.2f %.2fV%.2fa%.2f %.2f 0 0 1 %.2f %.2fH%.2fa%.2f %.2f 0 0 1 %.2f %.2fV%.2fa%.2f %.2f 0 0 1 %.2f %.2fH%.2fa%.2f %.2f 0 0 1 %.2f %.2fz",
+	       h, y - b, r + h, r, r, r, -r, w - r, r, r, r, r, y - b, b, b, -b, b, b + h, b, b, -b, -b);
 }
 
-/* how much of the pixel x, y of a box of w, h with round corners is inside, 0 to 256 */
-static int inside(int x, int y, int w, int h, int r, bool below)
+/* the ground of the title bar, round at the top */
+static void ground(const FRAME *f, double r, const char *how)
 {
-	int i, k, n = 0, u, v, a, b;
-
-	if (x < 0 || y < 0 || x >= w || y >= h)
-		return 0;
-	for (i = 0; i < 4; i++)
-		for (k = 0; k < 4; k++)
-		{
-			u = x * 8 + i * 2 + 1;          /* in eighths of a pixel */
-			v = y * 8 + k * 2 + 1;
-			a = u < r * 8 ? r * 8 - u : u > (w - r) * 8 ? u - (w - r) * 8 : 0;
-			b = v < r * 8 ? r * 8 - v : below && v > (h - r) * 8 ? v - (h - r) * 8 : 0;
-			n += a * a + b * b <= r * r * 64;
-		}
-	return n * 16;
+	add("<path d=\"M0 %dV%.2fa%.2f %.2f 0 0 1 %.2f %.2fH%.2fa%.2f %.2f 0 0 1 %.2f %.2fV%dz\" fill=\"%s\"/>", f->bar + 1, r, r, r, r, -r, f->tab - r, r, r, r, r,
+	    f->bar + 1, how);
 }
 
-/* round corners at the top: there is nothing outside of them */
-static void round_top(int r)
-{
-	int x, y, in;
+/* ---- signs ---- */
 
-	for (y = 0; y < r && y < H; y++)
-		for (x = 0; x < W; x = x == r - 1 && W > 2 * r ? W - r : x + 1)
-		{
-			in = inside(x, y, W, H, r, false);
-			if (in < 256)
-				pic[y * W + x] = (uint32_t)(in * 255 / 256) << 24 | (pic[y * W + x] & 0xffffff);
-		}
+static void cross(double cx, double cy, double r, uint32_t c, double t)
+{
+	stroke(c, t, true, "M%.2f %.2fL%.2f %.2fM%.2f %.2fL%.2f %.2f", cx - r, cy - r, cx + r, cy + r, cx - r, cy + r, cx + r, cy - r);
 }
 
-/* from where to where the name goes; false: there is none */
-static bool name_at(const BAR *b, int *from, int *to)
+/* two windows, one behind the other */
+static void two(double cx, double cy, double r, uint32_t c, uint32_t back, uint32_t front, double t, double round)
 {
-	int x, y;
+	double a = r * 1.3, x = cx - r, y = cy - r;
 
-	*from = b->w;
-	*to = 0;
-	for (y = 0; y < b->h; y++)
-		for (x = 0; x < b->w; x++)
-			if (b->text[y * b->w + x] > 40)
-			{
-				if (x < *from)
-					*from = x;
-				if (x >= *to)
-					*to = x + 1;
-			}
-	return *to > *from;
+	box(x, y, a, a, round, flat(back));
+	line(x, y, a, a, round, c, t);
+	box(cx + r - a, cy + r - a, a, a, round, flat(front));
+	line(cx + r - a, cy + r - a, a, a, round, c, t);
+}
+
+/* where a gadget's middle is */
+static bool middle(const FRAME *f, int i, double *cx, double *cy)
+{
+	*cx = f->x[i] + f->cell / 2.0;
+	*cy = f->bar / 2.0;
+	return f->x[i] >= 0;
 }
 
 /* the part between the gadgets */
-static void middle(const BAR *b, int *from, int *to)
+static void between(const FRAME *f, int *from, int *to)
 {
 	int i;
 
 	*from = 0;
-	*to = b->w;
+	*to = f->tab;
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		if (b->x[i] < 0)
+		if (f->x[i] < 0)
 			continue;
-		if (b->x[i] < b->w / 2 && b->x[i] + b->cell > *from)
-			*from = b->x[i] + b->cell;
-		if (b->x[i] >= b->w / 2 && b->x[i] < *to)
-			*to = b->x[i];
+		if (f->x[i] < f->tab / 2 && f->x[i] + f->cell > *from)
+			*from = f->x[i] + f->cell;
+		if (f->x[i] >= f->tab / 2 && f->x[i] < *to)
+			*to = f->x[i];
 	}
 }
 
-/* one behind the other: 'back' and 'front' are what they are filled with */
-static void two(int x, int y, int size, uint32_t line, uint32_t back, uint32_t front)
-{
-	int a = size * 3 / 5 + 1;
+/* ---- the title bars ---- */
 
-	box(x, y, a, a, back);
-	outline(x, y, a, a, line);
-	box(x + size - a, y + size - a, a, a, front);
-	outline(x + size - a, y + size - a, a, a, line);
+static uint32_t tinted(const FRAME *f, uint32_t active, uint32_t other)
+{
+	return !f->active ? other : f->tint ? f->tint & 0xffffff : active;
 }
 
-/* ---- BeOS and Haiku ---- */
-
-static void haiku(const BAR *b, uint32_t *ink)
+static void bar_haiku(const FRAME *f)
 {
-	uint32_t t = b->tint ? b->tint & 0xffffff : b->active ? 0xffcb00 : 0xd8d8d8, line, c;
-	int size = H - 8 < b->cell - 6 ? H - 8 : b->cell - 6, x, y, i, gx, gy, in, dark, a = size * 4 / 9;
+	uint32_t t = tinted(f, 0xffcb00, 0xe4e4e4), c = mix(t, 0, .34);
+	double x, y, s = f->bar - 9.0;
+	int i, k;
 
-	line = blend(t, 0, b->active ? 130 : 90) & 0xffffff;
-	for (y = 0; y < H; y++)
+	ground(f, 0, flat(t));
+	box(1, 1, f->tab - 2, 1, 0, flat(mix(t, 0xffffff, .75)));
+	box(1, 1, 1, f->bar, 0, flat(mix(t, 0xffffff, .75)));
+	box(f->tab - 2, 1, 1, f->bar, 0, flat(mix(t, 0, .2)));
+	for (i = 0; i < G_GADGETS; i++)
 	{
-		c = blend(t, 0xffffff, 110 - y * 110 / H);
-		for (x = 0; x < W; x++)
+		if (!middle(f, i, &x, &y))
+			continue;
+		x -= s / 2;
+		y -= s / 2 - .5;
+		for (k = i == G_FULL || i == G_DEPTH ? 0 : 1; k < 2; k++)
 		{
-			in = inside(x - 1, y - 1, W - 2, H + 8, 5, false);
-			dot(x, y, y == 1 || (x == 1 && y > 4) ? blend(c, 0xffffff, 150) : c, 256);
-			dot(x, y, line, 256 - in);
+			/* the one to zoom: a small box behind a larger one; the depth: two of one size */
+			double a = i == G_FULL ? k ? s * .68 : s * .5 : i == G_DEPTH ? s * .64 : s, px = k ? x + s - a : x, py = k ? y + s - a : y;
+			bool d = f->down[i];
+
+			add("<linearGradient id=\"g%d\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#%06x\"/><stop offset=\"1\" stop-color=\"#%06x\"/></linearGradient>"
+			    "<rect x=\"%.2f\" y=\"%.2f\" width=\"%.2f\" height=\"%.2f\" fill=\"url(#g%d)\"/>", grads,
+			    d ? mix(t, 0, .25) : mix(t, 0xffffff, .9), d ? mix(t, 0xffffff, .5) : mix(t, 0, .06), px, py, a, a, grads);
+			grads++;
+			line(px, py, a, a, 0, c, .8);
 		}
+		if (i == G_ICON)
+			box(x + 3.5, y + s - 5.5, s - 7, 2, 0, flat(mix(t, 0, .55)));
 	}
+}
+
+/* what is around the work area, below the title: in the colour of the frame, raised, and a dent for what is in it */
+static void around(const FRAME *f, uint32_t g, uint32_t light, uint32_t dark, uint32_t inner)
+{
+	const PLACE *b = &f->part[P_BODY], *i = &f->part[P_INFO];
+	double y = f->bar, h = f->h - f->bar, top = i->w ? i->y : b->y, t = f->theme == T_HAIKU ? 1 : 0;
+
+	box(0, y, f->w, h, 0, flat(g));
+	if (t)
+		box(1, y + 1, f->w - 2, 1, 0, flat(light));
+	box(1, y, 1, h, 0, flat(light));
+	box(1, f->h - 2, f->w - 2, 1, 0, flat(dark));
+	box(f->w - 2, y, 1, h, 0, flat(dark));
+	if (b->x > 2)
+	{
+		box(b->x - 1, top - t, 1, b->y + b->h - top + t, 0, flat(dark));
+		if (t)
+			box(b->x - 1, top - 1, b->w + 2, 1, 0, flat(dark));
+	}
+	if (b->x + b->w < f->w - 2)
+		box(b->x + b->w, top - t, 1, b->y + b->h - top + t, 0, flat(light));
+	if (b->y + b->h < f->h - 2)
+		box(b->x - 1, b->y + b->h, b->w + 2, 1, 0, flat(light));
+	line(b->x, b->y, b->w, b->h, 0, inner, 1);
+}
+
+/* a stone, polished */
+static void marble(double x, double y, double w, double h)
+{
+	static const double turn[4] = { 1, -1, .4, -.6 };
+	uint32_t seed = 77;
+	int i, n = (int)(w * h / 90);
+
+	n = n > 260 ? 260 : n;
+	for (i = 0; i < n; i++)
+	{
+		double a, b, d;
+
+		seed = seed * 1103515245u + 12345u;
+		a = x + 2 + (seed >> 8 & 4095) / 4095.0 * (w - 8);
+		seed = seed * 1103515245u + 12345u;
+		b = y + 2 + (seed >> 8 & 4095) / 4095.0 * (h - 4);
+		d = turn[seed >> 20 & 3] * 2;
+		if (b + d < y + 1 || b + d > y + h - 1)
+			d = 0;
+		add("<path d=\"M%.1f %.1fl%.1f %.1f\" stroke=\"%s\" stroke-opacity=\"%s\" stroke-width=\"%.1f\" stroke-linecap=\"round\" fill=\"none\"/>", a, b, 2.0 + (seed >> 24 & 3), d,
+		    i & 1 ? "#ffffff" : "#606060", i & 1 ? ".34" : ".11", 1 + (seed >> 26 & 1) * .8);
+	}
+}
+
+static void bar_win95(const FRAME *f)
+{
+	uint32_t t = tinted(f, 0x000080, 0x808080);
+	/* smaller and larger touch each other, and the one to close it stands a little apart */
+	double x, y, w = f->cell - 3.0, h = f->bar - 7.0;
+	int i;
+
+	ground(f, 0, flat(0xc0c0c0));
+	box(1, 1, f->tab - 2, 1, 0, flat(0xffffff));
+	box(1, 1, 1, f->bar, 0, flat(0xffffff));
+	box(3, 3, f->tab - 6, f->bar - 3, 0, f->active ? shade(t, f->tint ? mix(t, 0xffffff, .5) : 0x1084d0, true) : shade(t, 0xb8b8b8, true));
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		if (b->x[i] < 0)
+		double d = f->down[i] ? .5 : 0;
+
+		if (!middle(f, i, &x, &y))
 			continue;
-		gx = b->x[i] + (b->cell - size) / 2;
-		gy = (H - size) / 2;
-		for (y = 0; y < size; y++)
-			for (x = 0; x < size; x++)
+		if (i == G_DEPTH && x < f->tab / 2)     /* a small window, where a program has its icon */
+		{
+			x += .5;
+			y += .5;
+			for (d = 0; d < 2; d++)
 			{
-				dot(gx + x, gy + y, line, inside(x, y, size, size, 4, true));
-				/* light falls on it from the top left */
-				dark = (x + y) * 220 / (2 * size);
-				if (b->down[i])
-					dark = 220 - dark;
-				dot(gx + x, gy + y, blend(blend(t, 0xffffff, 220 - dark), 0, dark / 5),
-				    inside(x - 1, y - 1, size - 2, size - 2, 3, true));
+				box(x - 7 + d * 4, y - 6 + d * 4, 10, 8, 0, flat(0xffffff));
+				box(x - 7 + d * 4, y - 6 + d * 4, 10, 2.5, 0, flat(d ? 0x1084d0 : 0x808080));
+				line(x - 7 + d * 4, y - 6 + d * 4, 10, 8, 0, 0, .75);
 			}
-		if (i == G_FULL)
-		{
-			outline(gx + 3, gy + 3, size - 6, size - 6, line);
-			box(gx + 3, gy + 4, size - 6, 1, line);
-		}
-		if (i == G_ICON)
-			box(gx + 4, gy + size - 6, size - 8, 2, line);
-		if (i == G_DEPTH)
-		{
-			outline(gx + 3, gy + 3, a, a, line);
-			box(gx + size - 3 - a, gy + size - 3 - a, a, a, line);
-		}
-	}
-	round_top(6);
-	*ink = b->active ? 0 : 0x606060;
-}
-
-/* ---- Windows 95 ---- */
-
-static void win95(const BAR *b, uint32_t *ink)
-{
-	uint32_t face = 0xc0c0c0;
-	int i, x, y, w = 16, h = H - 6 < 14 ? H - 6 : 14, d;
-
-	box(0, 0, W, H, face);
-	edges(0, 0, W, H + 2, 0xffffff, 0x808080);
-	box(2, 2, W - 4, H - 2, b->active ? b->tint ? b->tint & 0xffffff : 0x000080 : 0x808080);
-	if (w > b->cell - 1)
-		w = b->cell - 1;
-	for (i = 0; i < G_GADGETS; i++)
-	{
-		if (b->x[i] < 0)
 			continue;
-		x = b->x[i] + (b->cell - w) / 2 - (i == G_CLOSE ? 2 : 0);
-		y = 2 + (H - 2 - h) / 2;
-		box(x, y, w, h, face);
-		edges(x, y, w, h, b->down[i] ? 0 : 0xffffff, b->down[i] ? 0xffffff : 0);
-		edges(x + 1, y + 1, w - 2, h - 2, b->down[i] ? 0x808080 : face, b->down[i] ? face : 0x808080);
-		d = b->down[i];
+		}
+		x = i == G_CLOSE ? f->x[i] : i == G_FULL ? f->x[i] : i == G_ICON ? f->x[i] + 3 : f->x[i] + 1;
+		y = 5;
+		box(x, y, w, h, 0, flat(0xc0c0c0));
+		raised(x, y, w, h, f->down[i] ? 0 : 0xffffff, f->down[i] ? 0xffffff : 0, 1);
+		if (!f->down[i])
+		{
+			box(x + 1, y + h - 2, w - 2, 1, 0, flat(0x808080));
+			box(x + w - 2, y + 1, 1, h - 2, 0, flat(0x808080));
+		}
+		x += w / 2 - .5 + d;
+		y += h / 2 - .5 + d;
 		if (i == G_CLOSE)
-			cross(x + (w - 8) / 2 + d, y + (h - 7) / 2 + d, 7, 2, 0);
+			cross(x, y, 2.9, 0, 1.6);
 		if (i == G_FULL)
 		{
-			outline(x + (w - 9) / 2 + d, y + (h - 9) / 2 + d, 9, 9, 0);
-			box(x + (w - 9) / 2 + d, y + (h - 9) / 2 + d, 9, 2, 0);
+			line(x - 4.5, y - 4, 9, 8, 0, 0, 1);
+			box(x - 4.5, y - 4, 9, 2, 0, flat(0));
 		}
 		if (i == G_ICON)
-			box(x + 4 + d, y + h - 5 + d, 6, 2, 0);
+			box(x - 4, y + 2, 6, 2, 0, flat(0));
 		if (i == G_DEPTH)
-			two(x + (w - 9) / 2 + d, y + (h - 9) / 2 + d, 9, 0, face, 0xffffff);
+			two(x, y, 4.2, 0, 0xc0c0c0, 0xffffff, 1, 0);
 	}
-	*ink = b->active ? 0xffffff : face;
 }
 
-/* ---- Workbench 1.3 ---- */
-
-static void amiga1(const BAR *b, uint32_t *ink)
+static void bar_amiga1(const FRAME *f)
 {
-	uint32_t blue = b->tint ? b->tint & 0xffffff : 0x0055aa, white = 0xffffff, black = 0x000022;
-	int i, x, y, size = H - 6, from, to, nf, nt;
+	uint32_t blue = f->tint && f->active ? f->tint & 0xffffff : 0x0055aa;
+	double x, y, r = f->bar / 2.0 - 4;
+	int i, from, to;
 
-	box(0, 0, W, H, white);
-	middle(b, &from, &to);
-	if (name_at(b, &nf, &nt))
-		from = nt + 3;
-	else
-		nf = from += 4;
+	ground(f, 0, flat(0xffffff));
+	between(f, &from, &to);
+	from = f->to ? f->to + 4 : from + 4;
 	for (i = 0; i < 2; i++)                 /* it can be dragged by these */
-		box(from, H * (i ? 11 : 5) / 18, to - from - 3, H / 9 > 2 ? H / 9 : 2, blue);
-	if (!b->active)                         /* a ghost: some dots are missing in the name and in them */
-		for (y = 0; y < H; y++)
-			for (x = nf < from ? nf : from; x < to; x++)
-				if ((x & 3) == (y >> 1 & 1) * 2)
-				{
-					b->text[y * W + x] = 0;
-					dot(x, y, white, 256);
-				}
+	{
+		double k, h = f->bar / 8.0;
+
+		y = f->bar * (i ? .60 : .27);
+		if (f->active)
+			box(from, y, to - from - 4, h, 0, flat(blue));
+		for (k = from; !f->active && k < to - 5; k += 2)        /* a ghost */
+			box(k, y, 1, h, 0, flat(blue));
+	}
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		if (b->x[i] < 0)
+		if (!middle(f, i, &x, &y))
 			continue;
-		box(b->x[i], 0, 2, H, blue);
-		box(b->x[i] + b->cell - 2, 0, 2, H, blue);
-		x = b->x[i] + (b->cell - size) / 2;
-		y = 3;
-		if (b->down[i])
-			box(b->x[i] + 2, 1, b->cell - 4, H - 2, 0xff8800);
+		if (f->down[i])
+			box(f->x[i], 0, f->cell, f->bar, 0, flat(0xff8800));
+		box(f->x[i], 0, 1.5, f->bar, 0, flat(blue));
+		box(f->x[i] + f->cell - 1.5, 0, 1.5, f->bar, 0, flat(blue));
+		if (i == G_DEPTH)
+		{
+			double a = r * 1.3;
+
+			box(x - r, y - r, a, a, 0, flat(0x000022));
+			box(x + r - a, y + r - a, a, a, 0, flat(0xffffff));
+			line(x + r - a, y + r - a, a, a, 0, blue, 1.5);
+			continue;
+		}
+		line(x - r, y - r, 2 * r, 2 * r, 0, blue, 1.5);
+		if (i == G_CLOSE)
+			box(x - 1.75, y - 1.75, 3.5, 3.5, 0, flat(0x000022));
+		if (i == G_FULL)
+			box(x - r, y - r, r + .75, r + .75, 0, flat(0x000022));
+		if (i == G_ICON)
+			box(x - r + 3, y + r - 6, r, 3, 0, flat(0x000022));
+	}
+	box(0, f->bar - 1, f->tab, 1.5, 0, flat(blue));
+}
+
+static void bar_amiga3(const FRAME *f)
+{
+	uint32_t t = tinted(f, 0x6688bb, 0xaaaaaa);
+	double x, y, r = f->bar / 2.0 - 4.5;
+	int i;
+
+	ground(f, 0, flat(t));
+	raised(0, 0, f->tab, f->bar, 0xffffff, 0, 1);
+	for (i = 0; i < G_GADGETS; i++)
+	{
+		if (!middle(f, i, &x, &y))
+			continue;
+		if (f->down[i])
+			box(f->x[i], 1, f->cell, f->bar - 2, 0, flat(mix(t, 0, .35)));
+		raised(f->x[i], 0, f->cell, f->bar, f->down[i] ? 0 : 0xffffff, f->down[i] ? 0xffffff : 0, 1);
 		if (i == G_CLOSE)
 		{
-			outline(x, y, size, size, blue);
-			outline(x + 1, y + 1, size - 2, size - 2, blue);
-			box(x + size / 2 - 1, y + size / 2 - 1, 3, 3, black);
+			box(x - 2.5, y - r + .5, 5, 2 * r - 1, 0, flat(0xffffff));
+			line(x - 2.5, y - r + .5, 5, 2 * r - 1, 0, 0, 1);
 		}
 		if (i == G_FULL)
 		{
-			outline(x, y, size, size, blue);
-			outline(x + 1, y + 1, size - 2, size - 2, blue);
-			box(x, y, size / 2 + 1, size / 2 + 1, black);
+			line(x - r, y - r, 2 * r, 2 * r, 0, 0, 1);
+			box(x - r, y - r, r + .5, r + .5, 0, flat(0xffffff));
+			line(x - r, y - r, r + .5, r + .5, 0, 0, 1);
 		}
 		if (i == G_ICON)
 		{
-			outline(x, y, size, size, blue);
-			outline(x + 1, y + 1, size - 2, size - 2, blue);
-			box(x + 3, y + size - 6, size / 2 - 1, 3, black);
+			line(x - r, y - r, 2 * r, 2 * r, 0, 0, 1);
+			box(x - r + 1.5, y + r - 6, r + 1, 4.5, 0, flat(0xffffff));
+			line(x - r + 1.5, y + r - 6, r + 1, 4.5, 0, 0, 1);
 		}
 		if (i == G_DEPTH)
-		{
-			int a = size * 5 / 8;
-
-			box(x, y, a, a, black);
-			box(x + size - a, y + size - a, a, a, white);
-			outline(x + size - a, y + size - a, a, a, blue);
-			outline(x + size - a + 1, y + size - a + 1, a - 2, a - 2, blue);
-		}
+			two(x, y, r, 0, t, 0xffffff, 1, 0);
 	}
-	box(0, H - 1, W, 1, blue);
-	*ink = blue;
 }
 
-/* ---- Workbench 2 and 3 ---- */
-
-static void amiga3(const BAR *b, uint32_t *ink)
+static void bar_classic(const FRAME *f)
 {
-	uint32_t fill = b->active ? b->tint ? b->tint & 0xffffff : 0x6688bb : 0xaaaaaa;
-	int i, x, y, size = H - 8;
+	double x, y, r = 5.5;
+	int i;
 
-	box(0, 0, W, H, fill);
-	edges(0, 0, W, H, 0xffffff, 0);
+	ground(f, 0, flat(0xffffff));
+	box(0, f->bar - 1, f->tab, 1, 0, flat(f->active ? 0 : 0x888888));
+	if (!f->active)
+		return;
+	for (y = f->bar / 2.0 - 5.5; y < f->bar / 2.0 + 6; y += 2)
+		box(3, y, f->tab - 6, 1, 0, flat(f->tint ? f->tint & 0xffffff : 0x303030));
+	if (f->to)
+		box(f->from - 7, 1, f->to - f->from + 14, f->bar - 2, 0, flat(0xffffff));
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		if (b->x[i] < 0)
+		if (!middle(f, i, &x, &y))
 			continue;
-		x = b->x[i];
-		if (b->down[i])
-			box(x, 1, b->cell, H - 2, 0x445577);
-		edges(x, 0, b->cell, H, b->down[i] ? 0 : 0xffffff, b->down[i] ? 0xffffff : 0);
-		x += (b->cell - size) / 2;
-		y = 4;
-		if (i == G_CLOSE)
+		box(x - r - 1.5, 1, 2 * r + 3, f->bar - 2, 0, flat(0xffffff));
+		line(x - r, y - r, 2 * r, 2 * r, 0, 0, 1);
+		if (f->down[i])
 		{
-			box(x + size / 2 - 2, y + 1, 5, size - 2, 0xffffff);
-			outline(x + size / 2 - 2, y + 1, 5, size - 2, 0);
+			stroke(0, 1, true, "M%.2f %.2fv3M%.2f %.2fv3M%.2f %.2fh3M%.2f %.2fh3", x, y - 4, x, y + 1, x - 4, y, x + 1, y);
+			continue;
 		}
 		if (i == G_FULL)
-		{
-			outline(x, y, size, size, 0);
-			box(x + 1, y + 1, size / 2 - 1, size / 2 - 1, 0xffffff);
-			outline(x, y, size / 2 + 1, size / 2 + 1, 0);
-		}
+			line(x - r, y - r, 7, 7, 0, 0, 1);
 		if (i == G_ICON)
-		{
-			outline(x, y, size, size, 0);
-			box(x + 2, y + size - 5, size / 2, 3, 0xffffff);
-			outline(x + 1, y + size - 6, size / 2 + 2, 5, 0);
-		}
+			line(x - r, y - 1.5, 2 * r, 3, 0, 0, 1);
 		if (i == G_DEPTH)
-			two(x, y, size, 0, fill, 0xffffff);
+			two(x, y, 3, 0, 0xffffff, 0, .75, 0);
 	}
-	*ink = 0;
 }
 
-/* ---- the Macintosh, System 6 and 7 ---- */
-
-static void classic(const BAR *b, uint32_t *ink)
+static void bar_platinum(const FRAME *f)
 {
-	int i, y, size = 11, from, to, x;
+	uint32_t t = tinted(f, 0xcccccc, 0xdddddd);
+	double x, y, r = 6.5;
+	int i, from, to;
 
-	box(0, 0, W, H, 0xffffff);
-	if (b->active)
+	ground(f, 0, flat(t));
+	box(1, 1, f->tab - 2, 1, 0, flat(0xffffff));
+	box(1, 1, 1, f->bar, 0, flat(0xffffff));
+	if (!f->active)
+		return;
+	between(f, &from, &to);
+	for (y = f->bar / 2.0 - 6; y < f->bar / 2.0 + 5.5; y += 2)
 	{
-		for (y = (H - 11) / 2; y < (H - 11) / 2 + 12; y += 2)
-			box(2, y, W - 4, 1, b->tint ? b->tint & 0xffffff : 0x505050);
-		if (name_at(b, &from, &to))
-			box(from - 7, 1, to - from + 14, H - 2, 0xffffff);
-		for (i = 0; i < G_GADGETS; i++)
-		{
-			if (b->x[i] < 0)
-				continue;
-			x = b->x[i] + (b->cell - size) / 2;
-			y = (H - size) / 2;
-			box(x - 1, 1, size + 2, H - 2, 0xffffff);
-			outline(x, y, size, size, 0);
-			if (b->down[i])
-			{
-				cross(x + 2, y + 2, size - 4, 1, 0);
-				continue;
-			}
-			if (i == G_FULL)
-				outline(x, y, 7, 7, 0);
-			if (i == G_ICON)
-				outline(x, y + 4, size, 3, 0);
-			if (i == G_DEPTH)
-				two(x + 2, y + 2, 7, 0, 0xffffff, 0);
-		}
+		box(from + 3, y, to - from - 7, .75, 0, flat(mix(t, 0xffffff, .85)));
+		box(from + 3.5, y + .75, to - from - 7, .75, 0, flat(mix(t, 0, .42)));
 	}
-	outline(0, 0, W, H + 1, 0);
-	box(0, H - 1, W, 1, 0);
-	*ink = b->active ? 0 : 0x888888;
-}
-
-/* ---- Mac OS 8 and 9 ---- */
-
-static void platinum(const BAR *b, uint32_t *ink)
-{
-	uint32_t fill = b->active ? b->tint ? b->tint & 0xffffff : 0xcccccc : 0xdddddd;
-	int i, x, y, k, n, size = 13, from, to, nf, nt;
-
-	box(0, 0, W, H, fill);
-	edges(1, 1, W - 2, H + 2, 0xffffff, 0x999999);
-	if (b->active)
+	if (f->to)
+		box(f->from - 7, 2, f->to - f->from + 14, f->bar - 3, 0, flat(t));
+	for (i = 0; i < G_GADGETS; i++)
 	{
-		middle(b, &from, &to);
-		for (y = (H - 12) / 2; y < (H - 12) / 2 + 12; y += 2)
-		{
-			box(from + 3, y, to - from - 7, 1, blend(fill, 0xffffff, 200));
-			box(from + 4, y + 1, to - from - 7, 1, blend(fill, 0, 110));
-		}
-		if (name_at(b, &nf, &nt))
-			box(nf - 6, 2, nt - nf + 12, H - 3, fill);
-		for (i = 0; i < G_GADGETS; i++)
-		{
-			if (b->x[i] < 0)
-				continue;
-			x = b->x[i] + (b->cell - size) / 2;
-			y = (H - size) / 2;
-			edges(x, y, size, size, 0x808080, 0xffffff);
-			outline(x + 1, y + 1, size - 2, size - 2, 0x222222);
-			for (k = 0; k < size - 4; k++)
-				for (n = 0; n < size - 4; n++)
-					dot(x + 2 + n, y + 2 + k, blend(0x909090, 0xffffff,
-					    (b->down[i] ? 2 * size - 8 - n - k : n + k) * 200 / (2 * size - 8)), 256);
-			if (i == G_FULL)
-				outline(x + 1, y + 1, 7, 7, 0x222222);
-			if (i == G_ICON)
-				outline(x + 1, y + 5, size - 2, 3, 0x222222);
-			if (i == G_DEPTH)
-				two(x + 3, y + 3, 7, 0x222222, 0xcccccc, 0xffffff);
-		}
+		if (!middle(f, i, &x, &y))
+			continue;
+		raised(x - r, y - r, 2 * r, 2 * r, 0x808080, 0xffffff, .75);
+		box(x - r + .75, y - r + .75, 2 * r - 1.5, 2 * r - 1.5, 0, flat(0x202020));
+		add("<linearGradient id=\"g%d\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#%06x\"/><stop offset=\"1\" stop-color=\"#%06x\"/></linearGradient>"
+		    "<rect x=\"%.2f\" y=\"%.2f\" width=\"9.500\" height=\"9.500\" fill=\"url(#g%d)\"/>", grads, f->down[i] ? 0x606060 : 0x9a9a9a, f->down[i] ? 0xa0a0a0 : 0xffffff, x - 4.75, y - 4.75, grads);
+		grads++;
+		if (i == G_FULL)
+			line(x - r + .75, y - r + .75, 7, 7, 0, 0x202020, .8);
+		if (i == G_ICON)
+			line(x - r + .75, y - 1.5, 2 * r - 1.5, 3, 0, 0x202020, .8);
+		if (i == G_DEPTH)
+			two(x, y, 3.2, 0x202020, 0xcccccc, 0xffffff, .8, 0);
 	}
-	box(0, 0, W, 1, b->active ? 0 : 0x777777);
-	box(0, 0, 1, H, b->active ? 0 : 0x777777);
-	box(W - 1, 0, 1, H, b->active ? 0 : 0x777777);
-	*ink = b->active ? 0 : 0x888888;
 }
-
-/* ---- Mac OS X, the first ones ---- */
 
 /* a drop of glass */
-static void drop(int cx, int cy, int size, uint32_t c, bool down)
+static void drop(double x, double y, double r, uint32_t c, bool down)
 {
-	int x, y, in, v;
+	int g = grads;
 
-	for (y = 0; y < size; y++)
-		for (x = 0; x < size; x++)
-		{
-			dot(cx + x, cy + y, blend(c, 0, 130), inside(x, y, size, size, size / 2, true));
-			in = inside(x - 1, y - 1, size - 2, size - 2, (size - 2) / 2, true);
-			/* light collects at the bottom */
-			v = y * 170 / size;
-			dot(cx + x, cy + y, down ? blend(c, 0, 90) : blend(blend(c, 0, 40), 0xffffff, v), in);
-			if (y >= 2 && y < size * 2 / 5)         /* and there is a highlight at the top */
-				dot(cx + x, cy + y, 0xffffff,
-				    inside(x - 3, y - 2, size - 6, size * 2 / 5 - 1, (size * 2 / 5 - 1) / 2, true) * 3 / 4);
-		}
+	grads += 2;
+	if (down)
+		c = mix(c, 0, .3);
+	add("<radialGradient id=\"g%d\" cx=\".5\" cy=\"1\" r=\".95\"><stop offset=\"0\" stop-color=\"#%06x\"/><stop offset=\".55\" stop-color=\"#%06x\"/><stop offset=\"1\" stop-color=\"#%06x\"/></radialGradient>",
+	    g, mix(c, 0xffffff, .72), c, mix(c, 0, .28));
+	add("<linearGradient id=\"g%d\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#fff\" stop-opacity=\".95\"/><stop offset=\"1\" stop-color=\"#fff\" stop-opacity=\".12\"/></linearGradient>", g + 1);
+	add("<circle cx=\"%.2f\" cy=\"%.2f\" r=\"%.2f\" fill=\"#fff\" fill-opacity=\".6\"/>", x, y + .8, r);
+	add("<circle cx=\"%.2f\" cy=\"%.2f\" r=\"%.2f\" fill=\"url(#g%d)\" stroke=\"#%06x\" stroke-width=\".8\"/>", x, y, r - .4, g, mix(c, 0, .55));
+	add("<ellipse cx=\"%.2f\" cy=\"%.2f\" rx=\"%.2f\" ry=\"%.2f\" fill=\"url(#g%d)\"/>", x, y - r * .45, r * .62, r * .38, g + 1);
 }
 
-static void aqua(const BAR *b, uint32_t *ink)
+/* the fine lines of the first ones */
+static void pins(double x, double y, double w, double h)
 {
-	static const uint32_t glass[3] = { 0xf04038, 0x48c030, 0xf8b020 };      /* close, full, iconify */
-	int i, x, y, size = H - 6 < 13 ? H - 6 : 13;
-	uint32_t c;
+	double k;
 
-	for (y = 0; y < H; y++)
-	{
-		c = b->tint && b->active ? blend(b->tint & 0xffffff, 0xffffff, 150 - y * 80 / H) : 0xf4f4f4;
-		c = blend(c, 0, (y >> 1 & 1) * 9 + y * 14 / H);
-		box(0, y, W, 1, c & 0xffffff);
-	}
-	box(0, 0, W, 1, 0xaaaaaa);
-	box(1, 1, W - 2, 1, 0xffffff);
-	box(0, H - 1, W, 1, 0xa0a0a0);
+	for (k = 2; k < h - 1; k += 4)
+		part(x, y + k, w, 2, 0, 0x000000, .035);
+}
+
+static void bar_aqua(const FRAME *f)
+{
+	static const uint32_t glass[3] = { 0xf0443c, 0x4ac234, 0xf6b024 };      /* close, full, iconify */
+	double x, y;
+	int i;
+
+	if (f->active && f->tint)
+		ground(f, 7, shade(mix(f->tint, 0xffffff, .7), mix(f->tint, 0xffffff, .2), false));
+	else
+		ground(f, 7, f->active ? shade(0xffffff, 0xdcdcdc, false) : shade(0xffffff, 0xefefef, false));
+	pins(1, 2, f->tab - 2, f->bar - 2);
+	box(0, f->bar - 1, f->tab, 1, 0, flat(f->active ? 0x9a9a9a : 0xc0c0c0));
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		if (b->x[i] < 0)
+		if (!middle(f, i, &x, &y))
 			continue;
-		x = b->x[i] + (b->cell - size) / 2;
-		y = (H - size) / 2;
 		if (i < 3)
-			drop(x, y, size, b->active ? glass[i] : 0xd8d8d8, b->down[i]);
+		{
+			drop(x, y, 6.5, f->active ? glass[i] : 0xd4d4d4, f->down[i]);
+			if (f->active && f->down[i])
+			{
+				if (i == G_CLOSE)
+					cross(x, y, 2.2, 0x500000, 1.2);
+				else
+					stroke(0x403000, 1.2, true, i == G_FULL ? "M%.2f %.2fh5M%.2f %.2fv5" : "M%.2f %.2fh5", x - 2.5, y, x, y - 2.5);
+			}
+		}
+		else                            /* a clear pill */
+		{
+			x -= 1.5;
+			box(x - 8.5, y - 4, 17, 9, 4.5, "#ffffff");
+			box(x - 8.5, y - 4.5, 17, 9, 4.5, f->down[i] ? shade(0x9c9c9c, 0xd0d0d0, false) : shade3(0xc4c4c4, 0xe6e6e6, 45, 0xffffff, false));
+			line(x - 8.5, y - 4.5, 17, 9, 4.5, f->active ? 0x6c6c6c : 0xa8a8a8, .8);
+			part(x - 6, y - 3.2, 12, 2.6, 1.3, 0xffffff, .8);
+		}
+	}
+}
+
+static void bar_next(const FRAME *f)
+{
+	uint32_t t = tinted(f, 0x000000, 0xaaaaaa);
+	double x, y, r = 7.5;
+	int i;
+
+	ground(f, 0, flat(t));
+	raised(1, 1, f->tab - 2, f->bar - 1, f->active ? 0x888888 : 0xffffff, 0x555555, 1);
+	for (i = 0; i < G_GADGETS; i++)
+	{
+		bool d = f->down[i];
+
+		if (!middle(f, i, &x, &y))
+			continue;
+		box(x - r, y - r, 2 * r, 2 * r, 0, flat(d ? 0xffffff : 0xaaaaaa));
+		raised(x - r, y - r, 2 * r, 2 * r, d ? 0x555555 : 0xffffff, d ? 0xffffff : 0, 1);
+		if (!d)
+			raised(x - r + 1, y - r + 1, 2 * r - 2, 2 * r - 2, 0xaaaaaa, 0x555555, 1);
+		if (i == G_CLOSE)
+		{
+			cross(x - .25, y - .25, 2.7, 0xffffff, 3);
+			cross(x - .25, y - .25, 2.7, 0x101010, 1.7);
+		}
+		if (i == G_FULL)
+			line(x - 4, y - 4, 8, 8, 0, 0x101010, 1.2);
+		if (i == G_ICON)
+		{
+			line(x - 4, y - 3.5, 8, 7, 0, 0x101010, 1);
+			box(x - 4, y - 3.5, 8, 2.2, 0, flat(0x101010));
+		}
+		if (i == G_DEPTH)
+			two(x - .25, y - .25, 4, 0x101010, 0xaaaaaa, 0xffffff, 1, 0);
+	}
+}
+
+static void bar_riscos(const FRAME *f)
+{
+	uint32_t t = tinted(f, 0xeeeebb, 0xdddddd), c = 0x606060;
+	double x, y;
+	int i;
+
+	ground(f, 0, flat(t));
+	marble(0, 0, f->tab, f->bar);
+	raised(0, 0, f->tab, f->bar, 0xffffff, 0x777777, 1);
+	for (i = 0; i < G_GADGETS; i++)
+	{
+		bool d = f->down[i];
+
+		if (!middle(f, i, &x, &y))
+			continue;
+		box(f->x[i], 0, f->cell, f->bar, 0, flat(d ? 0xeecc88 : 0xd8d8d8));
+		raised(f->x[i], 0, f->cell, f->bar, d ? 0x777777 : 0xffffff, d ? 0xffffff : 0x777777, 1);
+		if (i == G_CLOSE)
+		{
+			cross(x + .7, y + .7, 3.6, 0xffffff, 1.4);
+			cross(x, y, 3.6, c, 1.4);
+		}
+		if (i == G_FULL)
+		{
+			line(x - 4.5, y - 4.5, 9, 9, 0, c, 1);
+			line(x - 2, y - 2, 4, 4, 0, c, 1);
+		}
+		if (i == G_ICON)
+		{
+			line(x - 5, y - 4.5, 10, 9, 0, c, 1);
+			box(x - 3, y + 1, 5, 1.6, 0, flat(c));
+		}
+		if (i == G_DEPTH)
+			two(x, y, 4.8, c, 0xdddddd, 0xf4f4f4, 1, 0);
+	}
+}
+
+/* ---- what is the same in all of them, with other colours ---- */
+
+enum { FLAT, RAISED, DOUBLE, PILL };    /* how buttons and the slider are made */
+
+typedef struct
+{
+	void (*bar)(const FRAME *f);
+	double round, below;            /* corners */
+	uint32_t edge, edge_off;        /* the outline: of the active one, and of others */
+	double thick;
+	double dark;                    /* of the shadow */
+	uint32_t info, info2, info_ink; /* the line for information: from the top to the bottom */
+	uint32_t way, way2;             /* where the slider runs, from edge to edge */
+	uint32_t button, button2;       /* arrows and the like */
+	uint32_t thumb, thumb2;         /* the slider */
+	uint32_t light, shadow, sign;   /* of these */
+	int made, thumb_round, grip;
+	uint32_t ink, ink_off;          /* the name */
+} LOOK;
+
+static const LOOK looks[THEMES] =
+{
+	{ 0 },
+	{ bar_haiku, 0, 0, 0x5c5c5c, 0x8c8c8c, 1, .34, 0xececec, 0xdcdcdc, 0x202020, 0xb8b8b8, 0xd4d4d4, 0xffffff, 0xcccccc,
+	  0xf4f4f4, 0xd0d0d0, 0xffffff, 0x8a8a8a, 0x707070, FLAT, 0, 3, 0x000000, 0x505050 },
+	{ bar_win95, 0, 0, 0x202020, 0x606060, 1, .26, 0xc0c0c0, 0xc0c0c0, 0x000000, 0xdfdfdf, 0xdfdfdf, 0xc0c0c0, 0xc0c0c0,
+	  0xc0c0c0, 0xc0c0c0, 0xffffff, 0x404040, 0x000000, DOUBLE, 0, 0, 0xffffff, 0xd0d0d0 },
+	{ bar_amiga1, 0, 0, 0x0055aa, 0x0055aa, 1, .22, 0xffffff, 0xffffff, 0x0055aa, 0x0055aa, 0x0055aa, 0xffffff, 0xffffff,
+	  0xffffff, 0xffffff, 0x0055aa, 0x0055aa, 0x0055aa, FLAT, 0, 0, 0x0055aa, 0x0055aa },
+	{ bar_amiga3, 0, 0, 0x000000, 0x303030, 1, .24, 0xaaaaaa, 0xaaaaaa, 0x000000, 0x8c8c8c, 0x9c9c9c, 0xaaaaaa, 0xaaaaaa,
+	  0x6688bb, 0x6688bb, 0xffffff, 0x000000, 0x000000, RAISED, 0, 0, 0x000000, 0x000000 },
+	{ bar_classic, 0, 0, 0x000000, 0x707070, 1, .2, 0xffffff, 0xffffff, 0x000000, 0xc8c8c8, 0xc8c8c8, 0xffffff, 0xffffff,
+	  0xffffff, 0xffffff, 0x000000, 0x000000, 0x000000, FLAT, 0, 0, 0x000000, 0x888888 },
+	{ bar_platinum, 0, 0, 0x000000, 0x707070, 1, .28, 0xdddddd, 0xd4d4d4, 0x000000, 0x9c9c9c, 0xb8b8b8, 0xe6e6e6, 0xcccccc,
+	  0xccccff, 0x9c9cf0, 0xffffff, 0x666688, 0x000000, RAISED, 0, 1, 0x000000, 0x888888 },
+	{ bar_aqua, 7, 0, 0x6c6c6c, 0x9c9c9c, .8, .42, 0xfafafa, 0xe8e8e8, 0x303030, 0xd2d2d2, 0xfafafa, 0xffffff, 0xd8d8d8,
+	  0x8cc0ff, 0x2f78e6, 0xffffff, 0x9a9a9a, 0x505050, PILL, 6, 0, 0x101010, 0x808080 },
+	{ bar_next, 0, 0, 0x000000, 0x202020, 1, .24, 0xaaaaaa, 0xaaaaaa, 0x000000, 0x6c6c6c, 0x808080, 0xaaaaaa, 0xaaaaaa,
+	  0xaaaaaa, 0xaaaaaa, 0xffffff, 0x303030, 0x101010, DOUBLE, 0, 2, 0xffffff, 0x000000 },
+	{ bar_riscos, 0, 0, 0x404040, 0x606060, 1, .28, 0xe6e6e6, 0xd8d8d8, 0x000000, 0xa8a8a8, 0xb8b8b8, 0xeeeeee, 0xcccccc,
+	  0xe4e4e4, 0xc4c4c4, 0xffffff, 0x777777, 0x505050, RAISED, 0, 0, 0x000000, 0x303030 }
+};
+
+/* a button: a, b: its colours */
+static void made(const LOOK *l, double x, double y, double w, double h, double r, uint32_t a, uint32_t b, bool across, uint32_t edge)
+{
+	if (w <= 0 || h <= 0)
+		return;
+	box(x, y, w, h, r, a == b ? flat(a) : shade(a, b, across));
+	if (l->made == FLAT || l->made == PILL)
+	{
+		line(x, y, w, h, r, edge, l->made == PILL ? .7 : 1);
+		if (l->made == FLAT && l->light == 0xffffff)
+			line(x + 1, y + 1, w - 2, h - 2, r > 1 ? r - 1 : 0, mix(a, 0xffffff, .7), .75);
+		return;
+	}
+	line(x, y, w, h, r, edge, 1);
+	raised(x + 1, y + 1, w - 2, h - 2, l->light, l->shadow, 1);
+}
+
+static void arrow(double cx, double cy, double r, int way, uint32_t c)
+{
+	static const signed char to[4][6] = { { -1, 1, 1, 1, 0, -1 }, { -1, -1, 1, -1, 0, 1 }, { 1, -1, 1, 1, -1, 0 }, { -1, -1, -1, 1, 1, 0 } };
+	const signed char *t = to[way];
+	double u = way < 2 ? r : r * .62, v = way < 2 ? r * .62 : r;
+
+	fill(c, "M%.2f %.2fL%.2f %.2fL%.2f %.2fz", cx + t[0] * u, cy + t[1] * v, cx + t[2] * u, cy + t[3] * v, cx + t[4] * u, cy + t[5] * v);
+}
+
+static void scroll(const FRAME *f, const LOOK *l, int first, bool across, uint32_t edge)
+{
+	const PLACE *b = &f->part[first], *t = &f->part[first + 3], *a;
+	bool on = f->active || f->theme == T_AMIGA1;
+	uint32_t sign = f->active ? l->sign : mix(l->sign, l->button2, .6), c1 = l->thumb, c2 = l->thumb2;
+	/* side by side with the outline of the window */
+	double x = b->x, y = b->y, w = b->w, h = b->h, d, cx, cy;
+	int i;
+
+	if (!b->w)
+		return;
+	/* the slider runs across: light and shade go the other way */
+	box(x, y, w, h, 0, l->way == l->way2 ? flat(l->way) : shade(l->way, l->way2, !across));
+	if (f->theme == T_CLASSIC && f->active)
+		for (d = 1; d < (across ? w : h); d += 2)
+			part(across ? x + d : x, across ? y : y + d, across ? .75 : w, across ? h : .75, 0, 0x606060, .5);
+	for (i = 1; i <= 2; i++)
+	{
+		a = &f->part[first + i];
+		if (!a->w)
+			continue;
+		x = across ? a->x - 1 : b->x;
+		y = across ? b->y : a->y - 1;
+		w = across ? a->w + 2 : b->w;
+		h = across ? b->h : a->h + 2;
+		if ((across ? w / h : h / w) > 1.6)     /* a pair of them */
+		{
+			double half = (across ? w : h) / 2;
+			int k;
+
+			for (k = 0; k < 2; k++)
+			{
+				double px = across ? x + k * half : x, py = across ? y : y + k * half, pw = across ? half + .5 : w, ph = across ? h : half + .5;
+
+				made(l, px, py, pw, ph, 0, l->button, l->button2, false, edge);
+				stroke(sign, .9, true, across ? k ? "M%.2f %.2fl5 3-5 3z" : "M%.2f %.2fl-5 3 5 3z" : k ? "M%.2f %.2fl3 5 3-5z" : "M%.2f %.2fl3-5 3 5z",
+				       across ? px + pw / 2 + (k ? -2.5 : 2.5) : px + pw / 2 - 3, across ? py + ph / 2 - 3 : py + ph / 2 + (k ? -2.5 : 2.5));
+			}
+			continue;
+		}
+		cx = x + w / 2;
+		cy = y + h / 2;
+		if (l->made == PILL)
+		{
+			box(x, y, w, h, 0, shade3(0xffffff, 0xececec, 50, 0xffffff, !across));
+			box(across ? i == 1 ? x + w - .7 : x : x, across ? y : i == 1 ? y + h - .7 : y, across ? .7 : w, across ? h : .7, 0, flat(0xb4b4b4));
+		}
 		else
+			made(l, x, y, w, h, 0, l->button, l->button2, false, edge);
+		if (f->theme == T_CLASSIC)
+			stroke(sign, 1, false, across ? i == 1 ? "M%.2f %.2fl5 -5v3h4v4h-4v3z" : "M%.2f %.2fl-5 -5v3h-4v4h4v3z" : i == 1 ? "M%.2f %.2fl5 5h-3v4h-4v-4h-3z" : "M%.2f %.2fl5 -5h-3v-4h-4v4h-3z",
+			       across ? i == 1 ? cx - 4.5 : cx + 4.5 : cx, across ? cy : i == 1 ? cy - 4.5 : cy + 4.5);
+		else if (f->theme == T_AMIGA3)  /* thin ones */
+			stroke(0, 1.3, false, across ? i == 1 ? "M%.2f %.2fl-4 4 4 4" : "M%.2f %.2fl4 4-4 4" : i == 1 ? "M%.2f %.2fl4-4 4 4" : "M%.2f %.2fl4 4 4-4",
+			       across ? i == 1 ? cx + 2 : cx - 2 : cx - 4, across ? cy - 4 : i == 1 ? cy + 2 : cy - 2);
+		else if (f->theme == T_AMIGA1)  /* with a stem */
 		{
-			drop(x, y + 2, size - 4, 0xc8c8c8, b->down[i]);
-			drop(x + 4, y, size - 4, 0xe0e0e0, b->down[i]);
+			double u = across ? i == 1 ? -4.5 : 4.5 : 0, q = across ? 0 : i == 1 ? -4.5 : 4.5, m = across ? i == 1 ? 4 : -4 : 0, n = across ? 0 : i == 1 ? 4 : -4;
+
+			stroke(sign, 1.4, false, "M%.2f %.2fL%.2f %.2fL%.2f %.2fM%.2f %.2fL%.2f %.2f", cx + u + (across ? m : -4), cy + q + (across ? -4 : n), cx + u, cy + q,
+			       cx + u + (across ? m : 4), cy + q + (across ? 4 : n), cx + u, cy + q, cx - u, cy - q);
 		}
+		else if (f->theme == T_RISCOS)  /* they stand out */
+		{
+			arrow(cx + .8, cy + .8, 5.4, (across ? 2 : 0) + i - 1, 0x808080);
+			arrow(cx - .6, cy - .6, 5.4, (across ? 2 : 0) + i - 1, 0xffffff);
+			arrow(cx, cy, 4.6, (across ? 2 : 0) + i - 1, 0xc4c4c4);
+		}
+		else
+			arrow(cx, cy, (across ? h : w) < 18 ? 3.2 : 3.7, (across ? 2 : 0) + i - 1, sign);
 	}
-	round_top(8);
-	*ink = b->active ? 0 : 0x808080;
-}
-
-/* ---- NeXTSTEP ---- */
-
-static void next(const BAR *b, uint32_t *ink)
-{
-	int i, x, y, d, size = 15 < H - 4 ? 15 : H - 4;
-
-	box(0, 0, W, H, b->active ? b->tint ? b->tint & 0xffffff : 0 : 0xaaaaaa);
-	edges(0, 0, W, H, b->active ? 0x999999 : 0xffffff, 0x555555);
-	for (i = 0; i < G_GADGETS; i++)
+	if (t->w)
 	{
-		if (b->x[i] < 0)
-			continue;
-		x = b->x[i] + (b->cell - size) / 2;
-		y = (H - size) / 2;
-		d = b->down[i];
-		box(x, y, size, size, d ? 0xffffff : 0xaaaaaa);
-		edges(x, y, size, size, d ? 0x555555 : 0xffffff, d ? 0xffffff : 0x000000);
-		edges(x + 1, y + 1, size - 2, size - 2, d ? 0xffffff : 0xaaaaaa, d ? 0xffffff : 0x555555);
-		if (i == G_CLOSE)
-			cross(x + (size - 8) / 2, y + (size - 7) / 2, 7, 2, 0);
-		if (i == G_FULL)
-			outline(x + 3, y + 3, size - 6, size - 6, 0);
-		if (i == G_ICON)
+		x = across ? t->x - 1 : b->x;
+		y = across ? b->y : t->y - 1;
+		w = across ? t->w + 2 : b->w;
+		h = across ? b->h : t->h + 2;
+		if (!on)
 		{
-			outline(x + 3, y + 4, size - 7, size - 8, 0);
-			box(x + 3, y + 4, size - 7, 2, 0);
+			c1 = mix(l->button, l->way, .3);
+			c2 = mix(l->button2, l->way, .3);
 		}
-		if (i == G_DEPTH)
-			two(x + 3, y + 3, size - 6, 0, 0xaaaaaa, 0xffffff);
+		if (l->made == PILL)
+		{
+			double r = (across ? h : w) / 2 - 2.5;
+
+			x += across ? 1 : 2.5;
+			y += across ? 2.5 : 1;
+			w -= across ? 2 : 5;
+			h -= across ? 5 : 2;
+			box(x, y, w, h, r, on ? shade3(0xb8dcff, 0x3c86ec, 58, 0xa8dcff, !across) : shade3(0xffffff, 0xc8c8c8, 58, 0xf0f0f0, !across));
+			line(x, y, w, h, r, on ? 0x2450b0 : 0x8c8c8c, .8);
+			for (d = 6; on && d < (across ? w : h) - 5; d += 3)
+				part(across ? x + d : x + 1, across ? y + 1 : y + d, across ? 1 : w - 2, across ? h - 2 : 1, 0, 0x103890, .13);
+			part(x + (across ? 4 : 2), y + (across ? 2 : 4), across ? w - 8 : w * .28, across ? h * .28 : h - 8, 2, 0xffffff, .7);
+			return;
+		}
+		if (f->theme == T_AMIGA1)
+			made(l, x + 3, y + 3, w - 6, h - 6, 0, c1, c2, !across, edge);
+		else
+			made(l, x, y, w, h, l->thumb_round, c1, c2, !across, edge);
+		cx = x + w / 2;
+		cy = y + h / 2;
+		if (l->grip == 1 && f->active && (across ? w : h) > 24)
+			for (i = -1; i <= 1; i++)
+			{
+				if (across)
+				{
+					box(cx + i * 3 - .75, cy - 3.5, .75, 7, 0, flat(l->shadow));
+					box(cx + i * 3, cy - 3.5, .75, 7, 0, flat(0xffffff));
+				}
+				else
+				{
+					box(cx - 3.5, cy + i * 3 - .75, 7, .75, 0, flat(l->shadow));
+					box(cx - 3.5, cy + i * 3, 7, .75, 0, flat(0xffffff));
+				}
+			}
+		if (l->grip == 3 && (across ? w : h) > 30)      /* three studs */
+			for (i = -1; i <= 1; i++)
+			{
+				double px = cx - 2 + (across ? i * 6 : 0), py = cy - 2 + (across ? 0 : i * 6);
+
+				box(px, py, 4, 4, 0, flat(0xffffff));
+				raised(px, py, 4, 4, 0xffffff, 0x909090, .75);
+				line(px, py, 4, 4, 0, 0xb0b0b0, .5);
+			}
+		if (l->grip == 2 && (across ? w : h) > 16)
+			add("<circle cx=\"%.2f\" cy=\"%.2f\" r=\"2.6\" fill=\"#505050\"/><circle cx=\"%.2f\" cy=\"%.2f\" r=\"1.9\" fill=\"#d8d8d8\"/>", cx, cy, cx + .5, cy + .5);
 	}
-	*ink = b->active ? 0xffffff : 0;
 }
 
-/* ---- RISC OS ---- */
-
-static void riscos(const BAR *b, uint32_t *ink)
+static void sizer(const FRAME *f, const LOOK *l, uint32_t edge)
 {
-	uint32_t fill = b->active ? b->tint ? b->tint & 0xffffff : 0xeeeebb : 0xdddddd, line = 0x707070;
-	int i, x, d, m = H / 2;
+	const PLACE *b = &f->part[P_BODY], *s = &f->part[P_SIZER], *v = &f->part[P_VBAR], *u = &f->part[P_HBAR];
+	double x = v->w ? v->x : s->x - 1, y = u->w ? u->y : s->y - 1, w = b->x + b->w - x, h = b->y + b->h - y;
+	uint32_t c = f->active ? l->sign : mix(l->sign, l->button2, .6);
+	int i;
 
-	box(0, 0, W, H, fill);
-	for (i = 0; i < W * H; i += 7)          /* a stone, a little rough */
-		dot(i % W, i / W, (i * 31 >> 4 & 1) ? 0xffffff : 0, 14);
-	edges(0, 0, W, H, 0xffffff, 0x777777);
-	for (i = 0; i < G_GADGETS; i++)
+	if (!s->w)
+		return;
+	if (l->made == PILL)
+		box(x, y, w, h, 0, flat(0xf4f4f4));
+	else
+		made(l, x, y, w, h, 0, mix(l->button, l->button2, .5), l->button2, false, edge);
+	if (f->theme == T_CLASSIC || f->theme == T_AMIGA1)
 	{
-		if (b->x[i] < 0)
-			continue;
-		x = b->x[i];
-		d = b->down[i];
-		box(x, 0, b->cell, H, d ? 0xeecc88 : 0xdddddd);
-		edges(x, 0, b->cell, H, d ? 0x777777 : 0xffffff, d ? 0xffffff : 0x777777);
-		box(x + b->cell - 1, 0, 1, H, 0x333333);
-		x += b->cell / 2;
-		if (i == G_CLOSE)
-		{
-			cross(x - 4, m - 4, 9, 1, 0xffffff);
-			cross(x - 5, m - 5, 9, 1, line);
-		}
-		if (i == G_FULL)
-		{
-			outline(x - 4, m - 4, 8, 8, line);
-			outline(x - 2, m - 2, 4, 4, line);
-		}
-		if (i == G_ICON)
-		{
-			outline(x - 5, m - 4, 10, 9, line);
-			box(x - 3, m + 1, 5, 2, line);
-		}
-		if (i == G_DEPTH)
-			two(x - 5, m - 5, 10, line, 0xdddddd, 0xeeeeee);
+		line(x + 3, y + 3, w * .35, h * .35, 0, c, 1);
+		line(x + 6, y + 6, w - 9, h - 9, 0, c, 1);
+		return;
 	}
-	box(0, H - 1, W, 1, 0x333333);
-	*ink = 0;
+	if (f->theme == T_HAIKU)                /* studs in a triangle */
+	{
+		int k;
+
+		for (i = 0; i < 4; i++)
+			for (k = 0; k <= i; k++)
+			{
+				box(x + w - 4 - k * 2.8, y + h - 4 - (3 - i) * 2.8, 1.3, 1.3, 0, flat(0x808080));
+				box(x + w - 3.2 - k * 2.8, y + h - 3.2 - (3 - i) * 2.8, 1, 1, 0, flat(0xffffff));
+			}
+		return;
+	}
+	for (i = 0; i < 3; i++)
+	{
+		double d = 3 + i * (w < 18 ? 3 : 4);
+
+		stroke(0xffffff, 1.2, true, "M%.2f %.2fL%.2f %.2f", x + w - 3 - d + 1, y + h - 3 + .3, x + w - 3 + .3, y + h - 3 - d + 1);
+		stroke(mix(c, l->button, .25), 1, true, "M%.2f %.2fL%.2f %.2f", x + w - 3 - d, y + h - 3, x + w - 3, y + h - 3 - d);
+	}
 }
 
-void theme_bar(const BAR *b, uint32_t *out, uint32_t *ink)
-{
-	static void (*const paint[THEMES])(const BAR *, uint32_t *) = {
-		haiku, haiku, win95, amiga1, amiga3, classic, platinum, aqua, next, riscos };
+/* ---- the shadow ---- */
 
-	pic = out;
-	W = b->w;
-	H = b->h;
-	memset(out, 0xff, (size_t)W * H * 4);
-	paint[b->theme > 0 && b->theme < THEMES ? b->theme : 0](b, ink);
+static void shadow(const FRAME *f, const LOOK *l, int ox, int oy, SHAPE_OUT *o)
+{
+	double dark = f->active ? l->dark : l->dark * .5, blur = f->active ? 14 : 9, down = f->active ? 5 : 3, r = 6;
+	int x, y, k, x1 = ox - THEME_LEFT, y1 = oy - THEME_ABOVE, x2 = ox + f->w + THEME_LEFT, y2 = oy + f->h + THEME_BELOW;
+	int top = f->bar && f->tab < f->w ? f->bar : 0;
+
+	if (o->measure)
+		return;
+	x1 = x1 > o->x1 ? x1 : o->x1;
+	y1 = y1 > o->y1 ? y1 : o->y1;
+	for (y = y1; y < y2 && y <= o->y2; y++)
+		for (x = x1; x < x2 && x <= o->x2; x++)
+		{
+			static const uint32_t black[4];
+			float a[4], sum = 0;
+
+			if (x > ox + 8 && x < ox + f->w - 8 && y > oy + top + 8 && y < oy + f->h - 8)
+				continue;
+			for (k = 0; k < 4; k++)
+			{
+				double px = x - ox + (k & 1) * .5 + .25, py = y - oy + (k >> 1) * .5 + .25 - down;
+				double dx = fabs(px - f->w * .5) - f->w * .5 + r, dy = fabs(py - (f->h + top) * .5) - (f->h - top) * .5 + r;
+				double d = hypot(dx > 0 ? dx : 0, dy > 0 ? dy : 0) + (dx > dy ? dx < 0 ? dx : 0 : dy < 0 ? dy : 0) - r;
+				double t = .5 - d / (2 * blur);
+
+				t = t < 0 ? 0 : t > 1 ? 1 : t;
+				a[k] = (float)(t * t * (3 - 2 * t) * dark);
+				sum += a[k];
+			}
+			if (sum > .01f)
+				o->put(o->arg, x, y, a, black);
+		}
+}
+
+/* ---- all of it ---- */
+
+void theme_frame(const FRAME *f, int x, int y, SHAPE_OUT *o)
+{
+	LOOK look = looks[f->theme > 0 && f->theme < THEMES ? f->theme : T_HAIKU];
+	const LOOK *l = &look;
+	const PLACE *i = &f->part[P_INFO], *b = &f->part[P_BODY];
+	uint32_t edge = f->active ? l->edge : l->edge_off, inner = mix(edge, l->button2, f->theme == T_AQUA ? .5 : .25);
+
+	if (f->theme == T_AMIGA3)               /* all of its frame is blue while it is the active one */
+	{
+		look.button = look.button2 = look.thumb = look.thumb2 = tinted(f, 0x6688bb, 0xaaaaaa);
+		look.way = look.way2 = mix(look.button, 0, .3);
+		look.info = look.info2 = look.button;
+	}
+	if (l->dark > 0)
+		shadow(f, l, x, y, o);
+	used = 0;
+	grads = 0;
+	add("<svg viewBox=\"0 0 %d %d\">", f->w, f->h);
+	if (f->bar)
+		l->bar(f);
+	if (b->w)
+	{
+		if (f->theme == T_HAIKU)
+			around(f, f->active ? 0xd8d8d8 : 0xe4e4e4, 0xffffff, 0x9c9c9c, mix(edge, 0xd8d8d8, .2));
+		if (f->theme == T_WIN95)
+			around(f, 0xc0c0c0, 0xffffff, 0x808080, 0x303030);
+		if (f->theme == T_AMIGA1)
+			around(f, 0xffffff, 0xffffff, 0xffffff, 0x0055aa);
+		if (f->theme == T_AMIGA3)
+			around(f, tinted(f, 0x6688bb, 0xaaaaaa), 0xffffff, tinted(f, 0x6688bb, 0xaaaaaa), 0x000000);
+		if (f->theme == T_PLATINUM)
+			around(f, f->active ? 0xcccccc : 0xdddddd, 0xffffff, f->active ? 0x999999 : 0xbbbbbb, edge);
+	}
+	if (i->w)
+	{
+		box(i->x, i->y, i->w, i->h + 1, 0, l->info == l->info2 ? flat(l->info) : shade(l->info, l->info2, false));
+		if (f->theme == T_AQUA)
+			pins(1, i->y, f->w - 2, i->h);
+	}
+	/* a line between that and the work area */
+	if (b->w)
+		box(b->x, b->y, b->w, 1, 0, flat(inner));
+	scroll(f, l, P_VBAR, false, inner);
+	scroll(f, l, P_HBAR, true, inner);
+	/* and beside the bars */
+	if (f->part[P_VBAR].w)
+		box(f->part[P_VBAR].x, f->part[P_VBAR].y, 1, b->y + b->h - f->part[P_VBAR].y, 0, flat(inner));
+	if (f->part[P_HBAR].w)
+		box(b->x, f->part[P_HBAR].y, b->w, 1, 0, flat(inner));
+	sizer(f, l, inner);
+	outline(f, l->round, l->below, edge, l->thick);
+	add("</svg>");
+	shape_tint(0, 0);
+	shape_svg(text, used, x, y, f->w, f->h, 0, 1, o);
+}
+
+void theme_ink(const FRAME *f, uint32_t *name, uint32_t *info)
+{
+	const LOOK *l = &looks[f->theme > 0 && f->theme < THEMES ? f->theme : T_HAIKU];
+
+	*name = f->active ? l->ink : l->ink_off;
+	*info = f->active ? l->info_ink : mix(l->info_ink, l->info, .4);
+}
+
+bool theme_ghost(const FRAME *f, int x, int y)
+{
+	return f->theme == T_AMIGA1 && !f->active && (x & 3) == (y >> 1 & 1) * 2;
+}
+
+/* ---- the icons ---- */
+
+static int icons_as;
+
+static bool icon_colour(const char *name, size_t len, uint32_t *rgb)
+{
+	enum { LIGHT, FOLDER, BACK, DEEP, EDGE, SHINE, ACCENT, NAMES };
+	static const char *const known[NAMES] = { "folder-light", "folder", "folder-back", "folder-deep", "folder-edge", "folder-shine", "accent" };
+	static const uint32_t c[THEMES][NAMES] = {
+		{ 0 },
+		{ 0xfff0b4, 0xffc040, 0xf0a020, 0xc87808, 0x5a3800, 0xfffbe0, 0xe8a800 },        /* BeOS */
+		{ 0xfff8a0, 0xf4d23c, 0xe0b820, 0xa88408, 0x584400, 0xfffff0, 0x000080 },        /* Windows 95 */
+		{ 0xffffff, 0xe4ecff, 0xff8800, 0xe06800, 0x000022, 0xffffff, 0xff8800 },        /* Amiga 1.3 */
+		{ 0xd4d4d4, 0xa4a4a4, 0x6688bb, 0x4c6c9c, 0x101010, 0xffffff, 0x6688bb },        /* Amiga 3 */
+		{ 0xffffff, 0xececec, 0xffffff, 0xd0d0d0, 0x000000, 0xffffff, 0x404040 },        /* Classic */
+		{ 0xd4d4ff, 0x9494f4, 0x8080e0, 0x5c5cbc, 0x28285c, 0xf4f4ff, 0x6c6cd4 },        /* Platinum */
+		{ 0xd2ecff, 0x62aef0, 0x58a0e4, 0x2f74c0, 0x1c4c88, 0xffffff, 0x2f78e6 },        /* macOS */
+		{ 0xd8d8d8, 0x9a9a9a, 0x8a8a8a, 0x606060, 0x000000, 0xffffff, 0x202020 },        /* NeXTSTEP */
+		{ 0x9cd8f8, 0x3c9cd8, 0x2c88c4, 0x1a6498, 0x0a3450, 0xe0f6ff, 0x8c8830 } };      /* RISC OS */
+	int i;
+
+	for (i = 0; icons_as > 0 && icons_as < THEMES && i < NAMES; i++)
+		if (strlen(known[i]) == len && !memcmp(known[i], name, len))
+		{
+			*rgb = c[icons_as][i];
+			return true;
+		}
+	return false;
+}
+
+void theme_icons(int n)
+{
+	icons_as = n;
+	shape_colour = icon_colour;
 }

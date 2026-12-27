@@ -302,6 +302,7 @@ static void rect(OP *o)
 	uint8_t *d;
 	const uint8_t *pat;
 	unsigned p;
+	bool faded = false;
 
 	limits(o, &minx, &miny, &maxx, &maxy);
 	if (o->x1 < minx) o->x1 = minx;
@@ -316,9 +317,20 @@ static void rect(OP *o)
 
 	if (!d || !pat)
 		return;
+	/* half of the pixels: that is how something disabled is greyed.  Finer letters fade */
+	if (o->mode == TRANS && o->planes == 32 && (p = get16(pat), p == 0x5555 || p == 0xaaaa) && layer_there(o->dst))
+		faded = layer_fade(o->dst, to, o->x1, o->y1, o->x2, o->y2);
 	colours(o);
 	for (y = o->y1; y <= o->y2; y++, d += dwrap(o))
 	{
+		if (faded)
+		{
+			p = get16(pat + (y & o->mask) * 2);
+			for (x = 0; x < w; x++)
+				if (p & (0x8000 >> ((o->x1 + x) & 15)) && !layer_faded(o->dst, to, o->x1 + x, y))
+					((uint32_t *)d)[x] = o->fg;
+			continue;
+		}
 		p = get16(pat + (y & o->mask) * 2);
 		p = (p << (o->x1 & 15)) | (p >> (16 - (o->x1 & 15)));
 		if (to && o->mode == XOR)
@@ -328,6 +340,10 @@ static void rect(OP *o)
 					xor_pixel(d + x * 4);
 			continue;
 		}
+		if (o->mode == XOR && o->planes == 32 && layer_there(o->dst))
+			for (x = 0; x < w; x++)
+				if (p & (0x8000 >> (x & 15)))
+					layer_inverted(o->dst, o->x1 + x, y);
 		pattern_line(d, w, o->planes, o->mode, p, o->fg, o->bg);
 	}
 }
@@ -593,11 +609,23 @@ static void text(OP *o)
 	uint8_t *d = pixels(o, o->x1, o->y1, h, n * 8 * bytes);
 	const uint8_t *str = memory(o->aux, n * 2), *s;
 
+	static uint8_t done[1024];
+
 	if (!d || !str)
 		return;
+	memset(done, 0, sizeof(done));
+	/* the system font is in the ROM */
+	if (o->planes == 32 && o->src >= 0x00e00000 && o->src < 0x00f00000 && o->swrap == 256 && (h == 8 || h == 16) && n <= (int)sizeof(done))
+	{
+		static const int all[4] = { 0, 0, 32767, 32767 };
+
+		layer_letters(o->dst, o->dwrap, str, n, o->x1, 8, o->y1, 8, h, 0, o->mode, o->fg, o->bg, all, done);
+	}
 	colours(o);
 	for (i = 0; i < n; i++, d += 8 * bytes)
 	{
+		if (i < (int)sizeof(done) && done[i])
+			continue;
 		s = lines(o->src + gets16(str + i * 2), o->swrap, h, 1);
 		if (!s)
 			continue;

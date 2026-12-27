@@ -22,6 +22,8 @@
 #include "layer.h"
 #include "theme.h"
 #include "shape.h"
+#include "sysfont.h"
+#include "macvdi.h"
 #include "small.h"
 #include "gpu.h"
 #include "pixel.h"
@@ -37,6 +39,14 @@ enum
 	MV_FLY = 53,            /* base, id, 0 it will hide, 1 it will be there again: see fly(); */
 	                        /* 2, 3: the same, but over the nearest edge */
 	MV_BORN = 58,           /* process, x << 16 | y: the first window of this one grows from there */
+	MV_LETTER = 102,        /* MACOP: a letter of the system font; returns 0: draw it as always */
+	MV_SMOOTH = 103,        /* the system font: 0 as bitmaps, 1 finer, 2 and bold */
+	MV_THEME = 101,         /* what the user has chosen: the icons follow */
+	MV_FRAME = 63,          /* base, window, where the parts of its frame are: theme.h */
+	MV_GHOST = 62,          /* icons that are dragged: see ghost() */
+	MV_RINGS = 61,          /* window, how many icons, where (x, y, w, h: words), which was clicked on, -1: none, -2: the window is new, -3 - n: a window goes back into n */
+	MV_SUCK = 59,           /* window, 1: out of it, x, y, w, h: see suck() */
+	MV_LIFT = 60,           /* x, y, w, the text of an SVG, its length: see lift() */
 	MV_FINE = 43,           /* text, finer than the pixels: see fine_text() */
 	MV_FINEFOR = 44,        /* process, 0 or 1: may this program have it? */
 	MV_GLASSES = 39,        /* base, id, list, count: parts of it have their own; see parts() */
@@ -49,12 +59,14 @@ enum
 #define PIDS 1024
 #define NONE (-1)
 #define EDGE 4                  /* the outline and the shadow of a pop-up menu */
+#define MOST_ICONS 256
 #define STRAY (-2)              /* as an id: the outlines */
 
 typedef struct
 {
 	uint32_t base;
 	int dx, dy, dw, dh;             /* the desk: without the menu bar */
+	int wrap;                       /* bytes from one line to the next, once a shape was drawn there */
 	LAYER l[LAYERS];
 	int n;
 	LAYER over[4];                  /* menus and alerts; the last one is the highest */
@@ -67,6 +79,13 @@ typedef struct
 	int bx1, by1, bx2, by2;
 	int shell;                      /* who the program with the number -1 is: the desktop */
 	struct { short aim, walk; bool hold; } pid[PIDS];
+	/*
+	 * Shapes on the desktop itself: its pixels are in the machine's memory, with nothing finer.
+	 * So those are here, as good as long as the machine's still has their mean
+	 */
+	LAYER desk;
+	struct { short x1, y1, x2, y2; } icon[MOST_ICONS];
+	int icons;
 } SCREEN;
 
 /* what WF_GLASSES of the AES gives: kept apart, as windows may stop to be layers */
@@ -147,6 +166,126 @@ static void clear(LAYER *l, int x1, int y1, int x2, int y2)
 			p[1] = p[2] = p[3] = 0;
 		}
 	}
+}
+
+/*
+ * Waves on the glass of a window, that come from its icons: MV_RINGS.  Each icon sends some
+ * when the window has appeared, one a little after the other, and higher ones when it is
+ * clicked on.  Otherwise the glass is still
+ */
+#define STILL   (-30000)
+#define ARRIVES 14                      /* the window comes out of its icon at first */
+#define RINGED  32                      /* windows */
+#define ICONS   64                      /* in each */
+#define QUICK   0.8f                    /* pixels in a 60th of a second */
+#define GONE    ((int)((RING_REACH + 3 * RING_LONG) / QUICK))
+
+static struct
+{
+	uint32_t base;
+	int id, pid, n;                 /* n 0: not used */
+	short x[ICONS], y[ICONS], w[ICONS], h[ICONS];   /* from the corner of the window */
+	short t[ICONS];                 /* since it began, below 0: not yet; or STILL */
+	bool click[ICONS], back[ICONS]; /* back: they run towards the icon, as a window goes into it */
+} ringed[RINGED];
+
+static uint32_t ringed_set(uint32_t base, int id, int pid, int n, const uint8_t *p, int hit)
+{
+	int i, k, at = -1;
+
+	for (i = 0; i < RINGED; i++)
+		if (ringed[i].n && ringed[i].base == base && ringed[i].id == id)
+			at = i;
+	if (n <= 0 || !p)
+	{
+		if (at >= 0)
+			ringed[at].n = 0;
+		return 1;
+	}
+	for (i = 0; at < 0 && i < RINGED; i++)
+		if (!ringed[i].n)
+		{
+			at = i;
+			memset(&ringed[i], 0, sizeof(ringed[i]));
+			for (k = 0; k < ICONS; k++)
+				ringed[i].t[k] = STILL;
+		}
+	if (at < 0)
+		return 0;
+	for (k = 0; k < ICONS && (ringed[at].pid != pid || hit == -2); k++)
+		ringed[at].t[k] = STILL;
+	ringed[at].base = base;
+	ringed[at].id = id;
+	ringed[at].pid = pid;
+	ringed[at].n = n < ICONS ? n : ICONS;
+	for (k = 0; k < ringed[at].n; k++, p += 8)
+	{
+		ringed[at].x[k] = (short)(p[0] << 8 | p[1]);
+		ringed[at].y[k] = (short)(p[2] << 8 | p[3]);
+		ringed[at].w[k] = (short)(p[4] << 8 | p[5]);
+		ringed[at].h[k] = (short)(p[6] << 8 | p[7]);
+	}
+	for (k = 0; hit == -2 && k < ringed[at].n; k++)
+	{
+		ringed[at].t[k] = (short)(-ARRIVES - k * 5);
+		ringed[at].click[k] = ringed[at].back[k] = false;
+	}
+	k = hit <= -3 ? -3 - hit : hit;
+	if (k >= 0 && k < ringed[at].n)
+	{
+		ringed[at].t[k] = 0;
+		ringed[at].click[k] = true;
+		ringed[at].back[k] = hit < 0;
+	}
+	return 1;
+}
+
+static void rings_on(void)
+{
+	int i, k;
+
+	for (i = 0; i < RINGED; i++)
+		for (k = 0; k < ringed[i].n; k++)
+			if (ringed[i].t[k] != STILL && ++ringed[i].t[k] > GONE)
+				ringed[i].t[k] = STILL;
+}
+
+/* those of this window that are to be seen now, into s if it is not NULL */
+static int rings_of(uint32_t base, const LAYER *l, SEEPART *s)
+{
+	int i, k, n = 0;
+
+	for (i = 0; i < RINGED; i++)
+	{
+		if (!ringed[i].n || ringed[i].base != base || ringed[i].id != l->id)
+			continue;
+		if (ringed[i].pid != l->pid)            /* that one has gone */
+		{
+			ringed[i].n = 0;
+			continue;
+		}
+		for (k = 0; k < ringed[i].n; k++)
+		{
+			int t = ringed[i].t[k];
+
+			if (t < 0)
+				continue;
+			if (ringed[i].back[k])          /* quicker: it is there with the window */
+			{
+				t = GONE - 24 - t * 4;
+				if (t < 0)
+				{
+					ringed[i].t[k] = STILL;
+					continue;
+				}
+			}
+			if (s)
+				s[n] = (SEEPART){ l->x + ringed[i].x[k], l->y + ringed[i].y[k], ringed[i].w[k], ringed[i].h[k],
+				                  (int)(t * QUICK * 16), ringed[i].click[k] ? 460 : 300, 0 };
+			n++;
+		}
+	}
+	return n;
 }
 
 static const LIST *parts_of(uint32_t base, int id)
@@ -260,6 +399,8 @@ static bool set(LAYER *l, int x, int y, int w, int h)
  * -1: nowhere; 0. The lowest one first
  */
 static void flies_end(uint32_t base);
+static void framed_gone(uint32_t base, const SCREEN *s);
+static uint32_t frame_told(uint32_t base, int id, uint32_t list);
 
 static void grow(SCREEN *s, const LAYER *l);
 
@@ -282,8 +423,10 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 				drop(&s->over[k]);
 			drop(&s->stray);
 			drop(&s->lines);
+			drop(&s->desk);
 			s->lines_used = false;
 			flies_end(base);
+			framed_gone(base, NULL);
 			free(s);
 			screen[i] = NULL;
 		}
@@ -357,6 +500,7 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 		drop(&s->l[k]);
 	memcpy(s->l, now, n * sizeof(LAYER));
 	s->n = n;
+	framed_gone(base, s);
 	return 1;
 }
 
@@ -406,7 +550,13 @@ static void over(SCREEN *s, int id, int x, int y, int w, int h, int opaque)
 /* All times are in sixtieths of a second. From the first window to the last wave it is over
  * after LONGEST, however many windows there are */
 #define LONGEST 70
-enum { WATER, SLIDE, GROW };    /* how */
+enum { WATER, SLIDE, GROW, SUCK, LIFT, HELD, LAND };        /* how */
+#define SUCKS   20              /* a window out of an icon, or into it */
+#define LIFTS   110             /* the icon of a program that is started: at most so long */
+#define HOLDS   3600            /* icons that are dragged: so long without a word from who does it */
+#define LANDS   30              /* the bounce of one that was dropped, */
+#define TOUCH   7               /* and when it is down for the first time */
+#define LETS_GO 9               /* it fades */
 #define SLIDES  17
 #define GROWS   13              /* the first window of a program: from the icon to its place, */
 #define PATIENCE 30             /* once there is something in it, but no later than this */
@@ -422,6 +572,7 @@ static struct fly
 	int x, y, w, h;
 	int top;                        /* the first line of the desk */
 	int fx, fy;                     /* SLIDE: where to; GROW: the middle of where it comes from */
+	int fw, fh;                     /* SUCK: fx, fy is the corner of the place, and this its size */
 	int t, len;                     /* pictures since it began, below 0: not its turn yet; and in all */
 	int above;                      /* it was so high in the pile */
 	LAYER l;                        /* until there is ... */
@@ -493,6 +644,41 @@ static void splash(const struct fly *f)
 	waves[i].length = 21 + k % 5 * 4;
 	waves[i].quick = waves[i].reach / (waves[i].len * (0.5f + k % 3 * 0.12f));
 	waves[i].high = f->state == LEAVING ? 5.5f : 6.5f;
+}
+
+/* the programs' own: the desktop, the launcher */
+static uint32_t shown;                  /* the screen of the last picture */
+
+/* a small ring around something that has dropped into the water */
+static void plop(uint32_t base, int x, int y, int w, int h)
+{
+	int i;
+
+	for (i = 0; i < WAVED && waves[i].base; i++)
+		;
+	if (i == WAVED)
+		return;
+	waves[i].base = base;
+	waves[i].x = x;
+	waves[i].y = y;
+	waves[i].w = w;
+	waves[i].h = h;
+	waves[i].t = 0;
+	waves[i].len = 44;
+	waves[i].reach = 74;
+	waves[i].length = 17;
+	waves[i].quick = 2.2f;
+	waves[i].high = 4.5f;
+}
+
+static struct fly *fly_free(void)
+{
+	int i;
+
+	for (i = 0; i < FLIES; i++)
+		if (!flies[i].state)
+			return &flies[i];
+	return NULL;
 }
 
 /* so many windows are on their way in this manner, and one has just begun */
@@ -612,13 +798,268 @@ static void grow(SCREEN *s, const LAYER *l)
 	f->fy = born[l->pid].y;
 	f->t = -PATIENCE;
 	f->len = GROWS;
+	for (i = 0; i < FLIES; i++)
+		if (flies[i].state && flies[i].how == LIFT && flies[i].t < flies[i].len - LETS_GO)
+			flies[i].t = flies[i].len - LETS_GO;
 }
+
+/*
+ * Window id of the running program goes into that place on the screen, or comes out of it:
+ * into it, call it before wind_close(); out of it, at once after wind_open()
+ */
+static uint32_t suck(int id, bool back, int x, int y, int w, int h)
+{
+	SCREEN *s = find(shown);
+	struct fly *f = NULL;
+	int i, k;
+
+	for (k = 0; s && k < s->n && (s->l[k].id != id || s->l[k].pid != who()); k++)
+		;
+	if (!s || k == s->n)
+		return 0;
+	for (i = 0; i < FLIES; i++)
+		if (flies[i].state && flies[i].base == s->base && flies[i].id == id)
+			fly_end(&flies[i]);
+	if (!back)
+	{
+		fly(s, id, false, false);
+		for (i = 0; i < FLIES; i++)
+			if (flies[i].state == LEAVING && flies[i].base == s->base && flies[i].id == id)
+				f = &flies[i];
+		if (!f)
+			return 0;
+		f->t = 0;
+	}
+	else
+	{
+		LAYER *l = &s->l[k];
+
+		f = fly_free();
+		if (!f)
+			return 0;
+		memset(f, 0, sizeof(*f));
+		f->state = COMING;
+		f->base = s->base;
+		f->id = id;
+		f->pid = l->pid;
+		f->x = l->x;
+		f->y = l->y;
+		f->w = l->w;
+		f->h = l->h;
+		f->t = -PATIENCE;
+		born[l->pid].waits = false;
+	}
+	f->how = SUCK;
+	f->top = 0;
+	f->len = SUCKS;
+	f->fx = x;
+	f->fy = y;
+	f->fw = w < 4 ? 4 : w;
+	f->fh = h < 4 ? 4 : h;
+	return 1;
+}
+
+static void lift_put(void *arg, int x, int y, const float a[4], const uint32_t c[4])
+{
+	struct fly *f = arg;
+	uint32_t *p = &f->pic[(size_t)y * f->w + x], v = 0;
+	float all = (a[0] + a[1] + a[2] + a[3]) / 4;
+	int k, i;
+
+	if (all < 0.4f && !(*p >> 24))
+		return;
+	for (k = 16; k >= 0; k -= 8)
+	{
+		float sum = 0, n = 0;
+
+		for (i = 0; i < 4; i++)
+			sum += a[i] * (c[i] >> k & 255), n += a[i];
+		sum = n > 0 ? sum / n : 0;
+		if (*p >> 24)
+			sum = sum * all + (*p >> k & 255) * (1 - all);
+		v |= (uint32_t)(sum + 0.5f) << k;
+	}
+	*p = 0xff000000u | v;
+}
+
+static int held_x, held_y;              /* so far they have been dragged */
+
+/* an icon as SVG, or text NULL: what is on the screen there, with all that it has around it */
+static struct fly *held(int how, int x, int y, int w, int h, uint32_t text, uint32_t len)
+{
+	const char *t = text ? (const char *)memory(text, len) : NULL;
+	SCREEN *s = find(shown);
+	struct fly *f = fly_free();
+	SHAPE_OUT o = { .put = lift_put };
+	const LAYER *l = NULL;
+	int k, px, py, n = text ? 2 : 1;
+
+	if (!s || !f || (text && !t) || w < 4 || h < 4 || w > 400 || h > 200)
+		return NULL;
+	memset(f, 0, sizeof(*f));
+	f->w = w * n;
+	f->h = h * n;
+	f->pic = gpu_room((size_t)f->w * f->h * 4);
+	if (!f->pic)
+		return NULL;
+	memset(f->pic, 0, (size_t)f->w * f->h * 4);
+	o.arg = f;
+	o.x2 = f->w - 1;
+	o.y2 = f->h - 1;
+	shape_tint(0x102050, how == LAND ? 120 / 256.0f : 0);   /* it is still selected */
+	if (t && !shape_svg(t, len, 0, 0, f->w, f->h, 0, 1, &o))
+	{
+		gpu_drop(f->pic);
+		memset(f, 0, sizeof(*f));
+		return NULL;
+	}
+	for (k = 0; k < s->n; k++)
+		if (s->l[k].id < DIALOG && s->l[k].pid == who() && x >= s->l[k].x && y >= s->l[k].y
+		    && x < s->l[k].x + s->l[k].w && y < s->l[k].y + s->l[k].h)
+			l = &s->l[k];
+	for (py = 0; !t && py < h; py++)
+		for (px = 0; px < w; px++)
+		{
+			const uint8_t *d;
+
+			if (l && (x + px >= l->x + l->w || y + py >= l->y + l->h))
+				continue;
+			d = l ? layer_pixel(l, x + px, y + py) : !s->wrap ? NULL : memory(s->base + (y + py) * s->wrap + (x + px) * 4, 4);
+			if (d && (!l || d[0] < L_INVERT))
+				f->pic[(size_t)py * w + px] = 0xff000000u | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
+		}
+	f->state = LEAVING;
+	f->how = how;
+	f->base = shown;
+	f->id = -9;
+	f->x = x;
+	f->y = y;
+	f->fw = n;
+	f->len = how == LAND ? LANDS : HOLDS;
+	return f;
+}
+
+/* 0: one more (x, y, w, h, SVG, its length); 1: all are so far away now; 2: no more; 3: it lands there */
+static uint32_t ghost(int what, uint32_t xy, uint32_t wh, uint32_t text, uint32_t len)
+{
+	int i, x = (int16_t)(xy >> 16), y = (int16_t)xy;
+
+	if (what == 0 || what == 3)
+	{
+		if (what == 0)
+			held_x = held_y = 0;
+		return held(what ? LAND : HELD, x, y, (int16_t)(wh >> 16), (int16_t)wh, text, len) != NULL;
+	}
+	held_x = x;
+	held_y = y;
+	for (i = 0; i < FLIES; i++)
+		if (flies[i].state && flies[i].how == HELD)
+		{
+			flies[i].t = 0;
+			if (what == 2)
+				fly_end(&flies[i]);
+		}
+	return 1;
+}
+
+/* a program is being started: its icon rises from that place until there is a window */
+static uint32_t lift(int x, int y, int w, uint32_t text, uint32_t len)
+{
+	const char *t;
+	struct fly *f = fly_free();
+	SHAPE_OUT o = { .put = lift_put };
+	int i;
+
+	if (!w)
+	{
+		for (i = 0; i < FLIES; i++)
+			if (flies[i].state && flies[i].how == LIFT)
+				fly_end(&flies[i]);
+		return 1;
+	}
+	t = (const char *)memory(text, len);
+	if (!t || !f || !find(shown) || w < 8 || w > 200)
+		return 0;
+	memset(f, 0, sizeof(*f));
+	f->w = f->h = w * 2;
+	f->pic = gpu_room((size_t)f->w * f->h * 4);
+	if (!f->pic)
+		return 0;
+	memset(f->pic, 0, (size_t)f->w * f->h * 4);
+	o.arg = f;
+	o.x2 = f->w - 1;
+	o.y2 = f->h - 1;
+	shape_tint(0, 0);
+	if (!shape_svg(t, len, 0, 0, f->w, f->h, 0, 1, &o))
+	{
+		gpu_drop(f->pic);
+		memset(f, 0, sizeof(*f));
+		return 0;
+	}
+	f->state = LEAVING;
+	f->how = LIFT;
+	f->base = shown;
+	f->id = -9;
+	f->x = x;
+	f->y = y;
+	f->len = LIFTS;
+	return 1;
+}
+
+static int lettering;           /* the system font 0: as bitmaps, 1: finer, 2: finer and bold */
+static uint32_t system_letter(uint32_t op);
 
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 {
 	uint32_t a[6];
 	SCREEN *s;
 	int i, n;
+
+	if (what == MV_LETTER)
+	{
+		*ret = system_letter(STMemory_ReadLong(stack));
+		return true;
+	}
+	if (what == MV_SMOOTH)
+	{
+		lettering = (int)STMemory_ReadLong(stack);
+		*ret = 1;
+		return true;
+	}
+	if (what == MV_THEME)
+	{
+		theme_icons((int)STMemory_ReadLong(stack));
+		*ret = 1;
+		return true;
+	}
+	if (what == MV_FRAME)
+	{
+		*ret = frame_told(STMemory_ReadLong(stack), (int)STMemory_ReadLong(stack + 4), STMemory_ReadLong(stack + 8));
+		return true;
+	}
+	if (what == MV_GHOST)
+	{
+		for (i = 0; i < 5; i++)
+			a[i] = STMemory_ReadLong(stack + i * 4);
+		*ret = ghost((int)a[0], a[1], a[2], a[3], a[4]);
+		return true;
+	}
+	if (what == MV_RINGS)
+	{
+		for (i = 0; i < 4; i++)
+			a[i] = STMemory_ReadLong(stack + i * 4);
+		n = (int)a[1] < ICONS ? (int)a[1] : ICONS;
+		*ret = find(shown) ? ringed_set(shown, (int)a[0], who(), n, n > 0 ? memory(a[2], n * 8) : NULL, (int)a[3]) : 0;
+		return true;
+	}
+	if (what == MV_SUCK || what == MV_LIFT)
+	{
+		for (i = 0; i < 6; i++)
+			a[i] = STMemory_ReadLong(stack + i * 4);
+		*ret = what == MV_SUCK ? suck((int)a[0], a[1] != 0, (int)a[2], (int)a[3], (int)a[4], (int)a[5])
+		                       : lift((int)a[0], (int)a[1], (int)a[2], a[3], a[4]);
+		return true;
+	}
 
 	if (what == MV_FINE)
 	{
@@ -986,15 +1427,227 @@ static uint32_t fine_text(uint32_t op)
 	return 1;
 }
 
+static SCREEN *on_desk(SCREEN *s, const SHAPE_OUT *o);
+
+/*
+ * The system font, finer: n characters from x, y on, in cells of w * h.  Mode: 0 replace, 1
+ * transparent, 3 the background transparent and inverted.  Returns how many of them are done:
+ * the caller draws the others as bitmaps.  "at" is what the caller knows of them: 256 bits.
+ */
+
+void layer_letters(uint32_t dst, int wrap, const uint8_t *str, int n, int first, int step, int y, int w, int h, int effects, int mode,
+	uint32_t fg, uint32_t bg, const int clip[4], uint8_t *done)
+{
+	SCREEN *s;
+	LAYER *l;
+	int i, px, py, x1, y1, x2, y2;
+	const LETTERPIXEL *p;
+
+	memset(done, 0, n);
+	if (!lettering || mode == 2 || mode > 3 || macvdi_retina() < 2 || !(s = find(dst)) || coarse[who()])
+		return;
+	fg &= 0xffffff;
+	bg &= 0xffffff;
+	x1 = first > clip[0] ? first : clip[0];
+	y1 = y > clip[1] ? y : clip[1];
+	x2 = first + (n - 1) * step + w - 1;
+	x2 = x2 < clip[2] ? x2 : clip[2];
+	y2 = y + h - 1 < clip[3] ? y + h - 1 : clip[3];
+	if (x1 > x2 || y1 > y2)
+		return;
+	l = layer_at(dst, x1, y1, x2, y2);
+	if (l)
+	{
+		if (l->stray || (!l->f && !(l->f = gpu_room((size_t)l->bw * l->bh * sizeof(CELL)))))
+			return;
+		x1 = x1 < l->x ? l->x : x1;
+		y1 = y1 < l->y ? l->y : y1;
+		x2 = x2 >= l->x + l->w ? l->x + l->w - 1 : x2;
+		y2 = y2 >= l->y + l->h ? l->y + l->h - 1 : y2;
+	}
+	else
+	{
+		SHAPE_OUT o = { .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2 };
+
+		s->wrap = wrap;
+		if (!on_desk(s, &o))
+			return;
+	}
+	for (i = 0; i < n; i++, str += 2)
+	{
+		int x = first + i * step, from = x > x1 ? x : x1, to = x + w - 1 < x2 ? x + w - 1 : x2;
+
+		if (!(p = sysfont_letter(str[1], w, h, lettering == 2 ? effects | LETTER_BOLD : effects)))
+			continue;
+		done[i] = 1;
+		for (py = y1; py <= y2; py++)
+			for (px = from; px <= to; px++)
+			{
+				const LETTERPIXEL *c = &p[(py - y) * w + px - x];
+				uint8_t *d, *base = NULL;
+				uint32_t was, v;
+				CELL *f, turned;
+				int mean = c->mean;
+
+				if (!c->near && mode == 1)
+					continue;
+				d = l ? layer_pixel(l, px, py) : layer_pixel(&s->desk, px, py);
+				f = l ? layer_cell(l, px, py) : layer_cell(&s->desk, px, py);
+				if (!l)
+				{
+					base = memory(dst + py * wrap + px * 4, 4);
+					if (!base)
+						continue;
+					if (d[0] != L_FINE || memcmp(d + 1, base + 1, 3))
+					{
+						d[0] = 0;
+						memcpy(d + 1, base + 1, 3);
+					}
+				}
+				/* the same letter once more: what is below it is still known */
+				was = mode == 0 ? bg : d[0] == L_FINE && f->fg == fg && !memcmp(f->c, c->c, sizeof(f->c))
+					? f->bg : (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
+				memcpy(turned.c, c->c, sizeof(turned.c));
+				if (mode == 3)
+				{
+					int k;
+
+					for (k = 0; k < 12; k++)
+						turned.c[k / 6][k % 6] = FULL - turned.c[k / 6][k % 6];
+					mean = FULL - mean;
+				}
+				v = c->near || mode == 3 ? blend(was, fg, mean, mean, mean) : bg;
+				d[0] = 0;
+				if (c->near)
+				{
+					turned.fg = fg;
+					turned.bg = was;
+					*f = turned;
+					d[0] = L_FINE;
+				}
+				d[1] = v >> 16;
+				d[2] = v >> 8;
+				d[3] = v;
+				if (base)
+				{
+					base[0] = 0;
+					memcpy(base + 1, d + 1, 3);
+				}
+			}
+	}
+}
+
+/* the VDI has one letter of it: MACOP with the cell in x1, y1, x2 (width), y2 (height), the
+ * character in sx, the effects in mask, and the clipping, four words, at aux */
+static uint32_t system_letter(uint32_t op)
+{
+	const uint8_t *p = memory(op, 44), *c = p ? memory((uint32_t)word(p + 40) << 16 | (uint16_t)word(p + 42), 8) : NULL;
+	uint8_t done;
+	int clip[4], i;
+
+	if (!c || word(p + 6) != 32)
+		return 0;
+	for (i = 0; i < 4; i++)
+		clip[i] = word(c + i * 2);
+	layer_letters((uint32_t)word(p) << 16 | (uint16_t)word(p + 2), word(p + 4), p + 32, 1, word(p + 10), 0, word(p + 12),
+		word(p + 14), word(p + 16), word(p + 36), word(p + 8), (uint32_t)word(p + 18) << 16 | (uint16_t)word(p + 20),
+		(uint32_t)word(p + 22) << 16 | (uint16_t)word(p + 24), clip, &done);
+	return done;
+}
+
+bool layer_faded(uint32_t dst, const LAYER *l, int x, int y)
+{
+	const SCREEN *s;
+	const uint8_t *d, *base;
+
+	if (!l)
+	{
+		s = find(dst);
+		if (!s || !s->desk.f || !s->wrap || x < 0 || y < 0 || x >= s->desk.w || y >= s->desk.h)
+			return false;
+		l = &s->desk;
+		d = layer_pixel(l, x, y);
+		base = memory(dst + y * s->wrap + x * 4, 4);
+		if (!base || memcmp(d + 1, base + 1, 3))
+			return false;
+	}
+	else if (!l->f || x < l->x || y < l->y || x >= l->x + l->w || y >= l->y + l->h)
+		return false;
+	return layer_pixel(l, x, y)[0] == L_FINE && !(layer_cell(l, x, y)->fg >> 24);
+}
+
+bool layer_fade(uint32_t dst, LAYER *l, int x1, int y1, int x2, int y2)
+{
+	int x, y, k, sum;
+	bool some = false;
+	SCREEN *s = find(dst);
+	uint32_t v;
+
+	for (y = y1; y <= y2; y++)
+		for (x = x1; x <= x2; x++)
+		{
+			LAYER *t = l ? l : &s->desk;
+			uint8_t *d;
+			CELL *f;
+
+			if (!layer_faded(dst, l, x, y))
+				continue;
+			some = true;
+			d = layer_pixel(t, x, y);
+			f = layer_cell(t, x, y);
+			for (k = sum = 0; k < 12; k++)
+				sum += f->c[k / 6][k % 6] = (f->c[k / 6][k % 6] + 1) >> 1;
+			sum = (sum + 6) / 12;
+			v = blend(f->bg, f->fg, sum, sum, sum);
+			d[1] = v >> 16;
+			d[2] = v >> 8;
+			d[3] = v;
+			if (!l)
+				memcpy(memory(dst + y * s->wrap + x * 4, 4) + 1, d + 1, 3);
+		}
+	return some;
+}
+
+/* a rectangle of the desktop or the menu bar is inverted: its finer letters, too */
+void layer_inverted(uint32_t dst, int x, int y)
+{
+	SCREEN *s = find(dst);
+	const uint8_t *base;
+	uint8_t *d;
+	int k;
+
+	if (!s || !s->desk.f || x < 0 || y < 0 || x >= s->desk.w || y >= s->desk.h || !s->wrap)
+		return;
+	d = layer_pixel(&s->desk, x, y);
+	base = memory(dst + y * s->wrap + x * 4, 4);
+	if (!base || d[0] != L_FINE || memcmp(d + 1, base + 1, 3))
+		return;
+	{
+		CELL *f = layer_cell(&s->desk, x, y);
+
+		if (f->fg >> 24)
+			for (k = 0; k < 12; k++)
+				f->c[k / 6][k % 6] ^= 0xff;
+		else
+			f->fg ^= 0xffffff;
+		f->bg ^= 0xffffff;
+		for (k = 1; k < 4; k++)
+			d[k] ^= 0xff;
+	}
+}
+
 /* ---- shapes: shape.c has the arithmetic ---- */
 
 typedef struct
 {
-	LAYER *l;                               /* NULL: into the screen itself */
+	LAYER *l;                               /* NULL: into the screen itself, */
+	SCREEN *s;                              /* and its finer pixels are in s->desk */
 	uint32_t dst;
 	int wrap;
 	uint32_t pens, map;
 	bool fine;
+	int x1, y1, x2, y2;
+	const SHAPE_OUT *out;
 } SHAPES;
 
 static uint32_t shape_pen(void *arg, int pen)
@@ -1015,7 +1668,7 @@ static const char *shape_text(void *arg, uint32_t addr, uint32_t len)
 static void shape_put(void *arg, int x, int y, const float a[4], const uint32_t c[4])
 {
 	const SHAPES *s = arg;
-	uint8_t *d = s->l ? layer_pixel(s->l, x, y) : memory(s->dst + y * s->wrap + x * 4, 4);
+	uint8_t *d = s->l ? layer_pixel(s->l, x, y) : memory(s->dst + y * s->wrap + x * 4, 4), *base = NULL;
 	uint32_t was, all = 0, sum[3] = { 2, 2, 2 };
 	bool shape, same = true;
 	CELL *f, n;
@@ -1023,8 +1676,18 @@ static void shape_put(void *arg, int x, int y, const float a[4], const uint32_t 
 
 	if (!d)
 		return;
-	was = d[0] == L_CLEAR ? c[0] : (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
-	f = s->fine ? layer_cell(s->l, x, y) : NULL;
+	if (s->s)
+	{
+		base = d;
+		d = layer_pixel(&s->s->desk, x, y);
+		if (d[0] != L_FINE || memcmp(d + 1, base + 1, 3))
+		{
+			d[0] = 0;
+			memcpy(d + 1, base + 1, 3);
+		}
+	}
+	f = s->s ? layer_cell(&s->s->desk, x, y) : s->fine ? layer_cell(s->l, x, y) : NULL;
+	was = d[0] == L_CLEAR ? f ? CELL_NOTHING : c[0] : (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
 	shape = f && d[0] == L_FINE && f->fg >> 24 == 1;
 	n.bg = shape ? f->bg : was;
 	for (i = 0; i < 4; i++)
@@ -1042,18 +1705,134 @@ static void shape_put(void *arg, int x, int y, const float a[4], const uint32_t 
 		}
 		all |= (uint32_t)part << (18 - 6 * i);
 		n.fg = CELL_SHAPE | all;
-		v = px_quarter((const FINECELL *)&n, i >> 1, i & 1, n.bg, 0, 256);
+		v = px_quarter((const FINECELL *)&n, i >> 1, i & 1, n.bg == CELL_NOTHING ? c[0] : n.bg, 0, 256);
 		for (k = 0; k < 3; k++)
 			sum[k] += v >> (16 - 8 * k) & 255;
 		same = same && !memcmp(to, n.c[0], 3);
 	}
 	if (!all)
 		return;
-	d[0] = f && !(all == 0xffffff && same) ? L_FINE : 0;    /* one colour for all of it: a pixel like others */
+	/*
+	 * one colour for all of it: a pixel like others.  But not in a picture on glass: what has
+	 * the colour of the glass there is no part of it
+	 */
+	d[0] = f && (!(all == 0xffffff && same) || (s->l && s->out->picture)) ? L_FINE : 0;
 	for (k = 0; k < 3; k++)
 		d[k + 1] = sum[k] >> 2;
 	if (f)
 		*f = n;
+	if (base)
+	{
+		base[0] = 0;
+		memcpy(base + 1, d + 1, 3);
+	}
+}
+
+/* an icon is drawn again, perhaps selected now: first what shapes have drawn there goes */
+static void shape_fresh(void *arg, int x, int y, int w, int h)
+{
+	const SHAPES *s = arg;
+	const LAYER *l = s->s ? &s->s->desk : s->l;
+	int px, py;
+
+	if (!l || !l->f)
+		return;
+	for (py = y < l->y ? l->y : y; py < y + h && py < l->y + l->h; py++)
+		for (px = x < l->x ? l->x : x; px < x + w && px < l->x + l->w; px++)
+		{
+			uint8_t *d = layer_pixel(l, px, py), *base = s->s ? memory(s->dst + py * s->wrap + px * 4, 4) : NULL;
+			const CELL *f = layer_cell(l, px, py);
+
+			if (px < s->x1 || py < s->y1 || px > s->x2 || py > s->y2 || d[0] != L_FINE || f->fg >> 24 != 1)
+				continue;
+			if (s->s && (!base || memcmp(base + 1, d + 1, 3)))
+				continue;
+			d[0] = f->bg == CELL_NOTHING ? L_CLEAR : 0;
+			d[1] = f->bg >> 16;
+			d[2] = f->bg >> 8;
+			d[3] = f->bg;
+			if (base)
+				memcpy(base + 1, d + 1, 3);
+		}
+}
+
+/* the desktop's finer pixels: room for them, and where this one is */
+static SCREEN *on_desk(SCREEN *s, const SHAPE_OUT *o)
+{
+	int i, w = s->dx + s->dw, h = s->dy + s->dh;
+
+	if (!s->desk.p && !set(&s->desk, 0, 0, w, h))
+		return NULL;
+	if (!s->desk.f && !(s->desk.f = gpu_room((size_t)s->desk.bw * s->desk.bh * sizeof(CELL))))
+		return NULL;
+	if (o->x1 < 0 || o->y1 < 0 || o->x2 >= w || o->y2 >= h)
+		return NULL;
+	for (i = 0; i < s->icons; i++)
+		if (s->icon[i].x1 <= o->x1 && s->icon[i].y1 <= o->y1 && s->icon[i].x2 >= o->x2 && s->icon[i].y2 >= o->y2)
+			return s;
+	/* a line of text comes letter by letter */
+	for (i = s->icons - 1; i >= 0 && i >= s->icons - 4; i--)
+		if (s->icon[i].y1 == o->y1 && s->icon[i].y2 == o->y2 && o->x1 >= s->icon[i].x1 && o->x1 <= s->icon[i].x2 + 9)
+		{
+			s->icon[i].x2 = s->icon[i].x2 > o->x2 ? s->icon[i].x2 : o->x2;
+			return s;
+		}
+	if (s->icons == MOST_ICONS)
+	{
+		/* one for all of them */
+		s->icon[0].x1 = s->icon[0].y1 = 0;
+		s->icon[0].x2 = w - 1;
+		s->icon[0].y2 = h - 1;
+		s->icons = 1;
+		return s;
+	}
+	s->icon[s->icons].x1 = o->x1;
+	s->icon[s->icons].y1 = o->y1;
+	s->icon[s->icons].x2 = o->x2;
+	s->icon[s->icons++].y2 = o->y2;
+	return s;
+}
+
+/* before a picture is made: what the machine has drawn over them goes.  Returns where they are */
+static LAYER *desk_icons(SCREEN *s, const uint32_t *out, int width, int height)
+{
+	static LAYER l;
+	int i, x, y, x1 = width, y1 = height, x2 = -1, y2 = -1, n;
+
+	for (i = 0; i < s->icons; i++)
+	{
+		for (n = 0, y = s->icon[i].y1; y <= s->icon[i].y2 && y < height; y++)
+			for (x = s->icon[i].x1; x <= s->icon[i].x2 && x < width; x++)
+			{
+				uint8_t *d = layer_pixel(&s->desk, x, y);
+
+				if (d[0] == L_CLEAR)
+					continue;
+				if (d[0] != L_FINE || (out[(size_t)y * width + x] & 0xffffff) != ((uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3]))
+				{
+					d[0] = L_CLEAR;
+					continue;
+				}
+				n++;
+			}
+		if (!n)
+		{
+			s->icon[i--] = s->icon[--s->icons];
+			continue;
+		}
+		x1 = s->icon[i].x1 < x1 ? s->icon[i].x1 : x1;
+		y1 = s->icon[i].y1 < y1 ? s->icon[i].y1 : y1;
+		x2 = s->icon[i].x2 > x2 ? s->icon[i].x2 : x2;
+		y2 = s->icon[i].y2 > y2 ? s->icon[i].y2 : y2;
+	}
+	if (x1 > x2)
+		return NULL;
+	l = s->desk;
+	l.id = 0;
+	l.opaque = 100;
+	l.w = width < l.w ? width : l.w;
+	l.h = height < l.h ? height : l.h;
+	return &l;
 }
 
 /*
@@ -1064,7 +1843,7 @@ static void shape_put(void *arg, int x, int y, const float a[4], const uint32_t 
 uint32_t layer_shape(uint32_t op)
 {
 	const uint8_t *p = memory(op, 44), *list;
-	SHAPE_OUT o = { .put = shape_put };
+	SHAPE_OUT o = { .put = shape_put, .fresh = shape_fresh };
 	SHAPES s = { .l = NULL };
 	int n, x, y;
 
@@ -1081,6 +1860,7 @@ uint32_t layer_shape(uint32_t op)
 	if (!list)
 		return 0;
 	o.arg = &s;
+	s.out = &o;
 	shape_measure(&o);
 	if (!shape_list(list, n, x, y, &o, shape_pen, shape_text, &s))
 		return 0;
@@ -1111,6 +1891,12 @@ uint32_t layer_shape(uint32_t op)
 			l->f = gpu_room((size_t)l->bw * l->bh * sizeof(CELL));
 		s.fine = !l->stray && l->f;
 	}
+	else if (find(s.dst))
+	{
+		find(s.dst)->wrap = s.wrap;
+		s.s = on_desk(find(s.dst), &o);
+	}
+	s.x1 = o.x1, s.y1 = o.y1, s.x2 = o.x2, s.y2 = o.y2;
 	o.measure = false;
 	shape_list(list, n, x, y, &o, shape_pen, shape_text, &s);
 	return 1;
@@ -1403,8 +2189,10 @@ static void most(const LAYER *l, uint8_t *key)
 }
 
 /* the part of a window that one sees through */
-static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, int height, int x1, int y1, int x2, int y2)
+static void glass(uint32_t base, const LAYER *l, const LIST *list, uint32_t *out, int width, int height, int x1, int y1, int x2, int y2)
 {
+	static SEEPART ring[2 * ICONS];
+	int rings = 0;
 	static uint8_t which[8192];     /* for each dot of the line: 0 the window's, else the part */
 	PART own;
 	int x, y, i, flags = l->flags;
@@ -1420,6 +2208,8 @@ static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, in
 	for (i = 0; list && i < list->n; i++)
 		flags |= list->p[i].opaque < 100 ? list->p[i].flags : 0;
 	soft = flags & GLASS_BLUR && x2 - x1 >= 8 && y2 - y1 >= 8 && blurred(out, width, height, x1, y1, x2, y2);
+	if (soft)
+		rings = rings_of(base, l, ring);
 	memset(which, 0, sizeof(which));
 	for (y = y1; y < y2; y++)
 	{
@@ -1444,6 +2234,7 @@ static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, in
 		for (x = x1; x < x2; x++, p += 4, d++)
 		{
 			const PART *t = which[x] ? &list->p[which[x] - 1] : &own;
+			RINGS r = { x, y, 0 };
 
 			if (p[0] == L_CLEAR)
 				continue;
@@ -1457,17 +2248,24 @@ static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, in
 				const CELL *f = layer_cell(l, x, y);
 				uint32_t fg = f->fg, bg = f->bg, under = 0;
 
+				if (rings && t->opaque < 100 && t->flags & GLASS_BLUR)
+					r = px_rings(x, y, ring, rings, x1, y1, x2, y2);
+
 				if (t->opaque < 100)
 				{
-					under = soft && t->flags & GLASS_BLUR ? blur_at(x, y) : *d & 0xffffff;
+					under = soft && t->flags & GLASS_BLUR ? blur_at(r.x, r.y) : *d & 0xffffff;
 					int part = t->opaque * 256 / 100;
 
 					if (t->flags & GLASS_ALL)
 						fg = mix(under, fg, part);
-					if (t->flags & GLASS_ALL || (abs((int)(bg >> 16) - t->key[0]) < 3
+					if (bg == CELL_NOTHING)
+						;
+					else if (t->flags & GLASS_ALL || (abs((int)(bg >> 16) - t->key[0]) < 3
 					    && abs((int)(bg >> 8 & 255) - t->key[1]) < 3 && abs((int)(bg & 255) - t->key[2]) < 3))
-						bg = mix(under, bg, part);
+						bg = px_lit(mix(under, bg, part), r.light);
 				}
+				if (bg == CELL_NOTHING)
+					bg = *d & 0xffffff;
 				*d = note(l, x, y, (int)(d - out), fg, bg, under,
 				    t->opaque < 100 && t->flags & GLASS_ALL ? t->opaque * 256 / 100 : 256);
 				continue;
@@ -1477,13 +2275,15 @@ static void glass(const LAYER *l, const LIST *list, uint32_t *out, int width, in
 			{
 				uint32_t key = (uint32_t)t->key[0] << 16 | (uint32_t)t->key[1] << 8 | t->key[2];
 
-				*d = 0xff000000u | px_over(v, p[0], mix(soft && t->flags & GLASS_BLUR ? blur_at(x, y) : *d, key, t->opaque * 256 / 100) & 0xffffff);
+				*d = 0xff000000u | px_over(v, p[0], mix(soft && t->flags & GLASS_BLUR ? blur_at(r.x, r.y) : *d, key, t->opaque * 256 / 100) & 0xffffff);
 				continue;
 			}
+			if (rings && t->opaque < 100 && t->flags & GLASS_BLUR)
+				r = px_rings(x, y, ring, rings, x1, y1, x2, y2);
 			/* (a program may have the colour from vq_color(), which rounds) */
 			if (t->opaque < 100 && (t->flags & GLASS_ALL
 			    || (abs(p[1] - t->key[0]) < 3 && abs(p[2] - t->key[1]) < 3 && abs(p[3] - t->key[2]) < 3)))
-				v = mix(soft && t->flags & GLASS_BLUR ? blur_at(x, y) : *d, v, t->opaque * 256 / 100);
+				v = px_lit(mix(soft && t->flags & GLASS_BLUR ? blur_at(r.x, r.y) : *d, v, t->opaque * 256 / 100), r.light);
 			*d = 0xff000000u | v;
 		}
 	}
@@ -1529,109 +2329,365 @@ static uint32_t tinted(uint32_t c, uint32_t tint, int base)
 }
 
 /*
- * The title bar in a theme (WF_TAB, AIS_THEME of the AES).  What the AES has drawn is only looked
- * at: for the name, and for a gadget that is pressed.
+ * The frame of a window in a theme (WF_TAB, AIS_THEME of the AES).  What the AES has drawn is only
+ * looked at: for the names, and for a gadget that is pressed.  The rest is painted in theme.c, with
+ * all pixels of the display, into four strips around the work area, which look like windows of
+ * their own here.  They are kept as long as nothing changes.
  */
-static bool bar_of(const LAYER *l, uint32_t *pic, uint8_t *text, uint32_t *ink)
-{
-	int base = base_light(l), w = l->tw < l->w ? l->tw : l->w, h = l->th, from = 6, to = w - 3;
-	int x, y, i, n, v;
-	const uint8_t *p;
-	BAR b;
+enum { TOP, WEST, EAST, SOUTH, STRIPS };
 
-	if (w > 8192 || h > BAR_MAX_H || w < 8 || h < 8)
-		return false;
-	memset(text, 0, (size_t)w * h);
+typedef struct
+{
+	uint32_t base;                  /* 0: not used */
+	int id;
+	PLACE part[P_PARTS];            /* from the AES */
+	bool told;
+	uint64_t key;                   /* what the strips were made of */
+	LAYER strip[STRIPS];            /* their x and y: from the corner of the window */
+	LAYER at[STRIPS];               /* the same on the screen (the finer letters need it later) */
+	int x1, y1, x2, y2;             /* between them: this is the program's */
+} FRAMED;
+
+static FRAMED framed[4 * LAYERS];
+
+static FRAMED *framed_of(uint32_t base, int id, bool new)
+{
+	int i;
+
+	for (i = 0; i < 4 * LAYERS; i++)
+		if (framed[i].base == base && framed[i].id == id)
+			return &framed[i];
+	for (i = 0; new && i < 4 * LAYERS; i++)
+		if (!framed[i].base)
+		{
+			framed[i].base = base;
+			framed[i].id = id;
+			return &framed[i];
+		}
+	return NULL;
+}
+
+/* windows that are not there any more; s NULL: all of that screen */
+static void framed_gone(uint32_t base, const SCREEN *s)
+{
+	int i, k;
+
+	for (i = 0; i < 4 * LAYERS; i++)
+	{
+		if (!framed[i].base || framed[i].base != base)
+			continue;
+		for (k = 0; s && k < s->n && s->l[k].id != framed[i].id; k++)
+			;
+		if (s && k < s->n)
+			continue;
+		for (k = 0; k < STRIPS; k++)
+			drop(&framed[i].strip[k]);
+		memset(&framed[i], 0, sizeof(framed[i]));
+	}
+}
+
+static uint32_t frame_told(uint32_t base, int id, uint32_t list)
+{
+	const uint8_t *p = memory(list, P_PARTS * 8);
+	FRAMED *f = p && find(base) ? framed_of(base, id, true) : NULL;
+	int i;
+
+	if (!f)
+		return 0;
+	for (i = 0; i < P_PARTS; i++, p += 8)
+		f->part[i] = (PLACE){ word(p), word(p + 2), word(p + 4), word(p + 6) };
+	f->told = true;
+	return 1;
+}
+
+static uint64_t stir(uint64_t key, const void *from, size_t n)
+{
+	const uint8_t *p = from;
+	uint64_t v;
+
+	for (; n >= 8; n -= 8, p += 8)
+	{
+		memcpy(&v, p, 8);
+		key = (key ^ v) * 0x9e3779b97f4a7c15u;
+		key ^= key >> 29;
+	}
+	for (; n; n--)
+		key = (key ^ *p++) * 0x100000001b3u;
+	return key;
+}
+
+/* the most frequent lightness between two lines of a window */
+static int ground_light(const LAYER *l, int y1, int y2, int x2)
+{
+	int many[256] = { 0 }, x, y, best = 128;
+
+	for (y = y1; y < y2 && y < l->h; y++)
+	{
+		const uint8_t *p = layer_pixel(l, l->x, l->y + y);
+
+		for (x = 0; x < x2 && x < l->w; x += 2, p += 8)
+			if (p[0] < L_INVERT && p[0] != L_FINE)
+				many[light((uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3])]++;
+	}
+	for (x = 0; x < 256; x++)
+		if (many[x] > many[best])
+			best = x;
+	return best;
+}
+
+/* how much of this pixel a letter covers, 0 to 255: what is darker than its ground, or lighter by far */
+static int letter_of(const uint8_t *p, int base)
+{
+	int v;
+
+	if (p[0] == L_FINE)
+		return 255;
+	if (p[0] >= L_INVERT)
+		return 0;
+	v = light((uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]);
+	v = v < base ? (base - v) * 255 / (base ? base : 1) : base < 200 ? (v - base) * 255 / (255 - base) : 0;
+	return v > 32 ? v : 0;
+}
+
+/* what theme.c paints, into a strip */
+static void strip_put(void *arg, int x, int y, const float a[4], const uint32_t c[4])
+{
+	const LAYER *l = arg;
+	CELL *f = &l->f[(size_t)y * l->bw + x];
+	int i, k;
+
+	for (i = 0; i < 4; i++)
+	{
+		uint8_t *to = &f->c[i >> 1][(i & 1) * 3];
+		float before = (f->fg >> (18 - 6 * i) & 63) / 63.0f, cover = a[i] + before * (1 - a[i]);
+
+		if (a[i] <= 0)
+			continue;
+		for (k = 0; k < 3; k++)
+			to[k] = (uint8_t)(((c[i] >> (16 - 8 * k) & 255) * a[i] + to[k] * before * (1 - a[i])) / cover + 0.5f);
+		f->fg = (f->fg & ~(63u << (18 - 6 * i))) | (uint32_t)(cover * 63 + 0.5f) << (18 - 6 * i);
+	}
+}
+
+/* the names go on top of it; ghost: some dots are missing */
+static void strip_name(LAYER *t, const LAYER *l, const FRAME *fr, int x1, int y1, int x2, int y2, int base, uint32_t ink, bool name)
+{
+	int x, y, i, k, v, full = 33;
+
+	/* the AES writes the name of an inactive window in grey: that is all of it, too */
+	for (y = y1; y < y2; y++)
+		for (x = x1; x < x2; x++)
+		{
+			v = letter_of(layer_pixel(l, l->x + x, l->y + y), base);
+			full = v > full ? v : full;
+		}
+	for (y = y1; y < y2; y++)
+		for (x = x1; x < x2; x++)
+		{
+			const uint8_t *p = layer_pixel(l, l->x + x, l->y + y);
+			size_t at = (size_t)(y - t->y) * t->bw + (x - t->x);
+			uint8_t *d = t->p + at * 4;
+			CELL *f = &t->f[at];
+			uint32_t under;
+
+			if (!(v = letter_of(p, base)) || (name && theme_ghost(fr, x, y)))
+				continue;
+			under = d[0] == L_FINE ? 0 : (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
+			if (d[0] == L_FINE)
+				for (k = 0; k < 3; k++)
+				{
+					int sum = 2;
+
+					for (i = 0; i < 4; i++)
+						sum += f->c[i >> 1][(i & 1) * 3 + k];
+					under = under << 8 | (uint32_t)sum >> 2;
+				}
+			if (p[0] == L_FINE && layer_cell(l, l->x + x, l->y + y)->fg >> 24 != 1)
+			{
+				*f = *layer_cell(l, l->x + x, l->y + y);
+				f->fg = ink;
+				f->bg = under;
+				d[0] = L_FINE;
+				continue;
+			}
+			v = layer_pixel(l, l->x + x, l->y + y)[0] == L_FINE ? v : v * 255 / full;
+			under = mix(under, ink, v + (v >> 7));
+			d[0] = 0;
+			d[1] = under >> 16;
+			d[2] = under >> 8;
+			d[3] = under;
+		}
+}
+
+static bool strip_room(LAYER *t, int x, int y, int w, int h)
+{
+	size_t n, i;
+
+	if (w <= 0 || h <= 0)
+	{
+		drop(t);
+		memset(t, 0, sizeof(*t));
+		return true;
+	}
+	if (!t->p || !t->f || t->bw * t->bh < w * h || t->bw * t->bh > 4 * w * h + 4096)
+	{
+		drop(t);
+		t->bw = (w + 31) & ~31;
+		t->bh = h + 2;
+		t->p = gpu_room((size_t)t->bw * t->bh * 4);
+		t->f = gpu_room((size_t)t->bw * t->bh * sizeof(CELL));
+		if (!t->p || !t->f)
+		{
+			drop(t);
+			return false;
+		}
+	}
+	else
+	{
+		n = (size_t)t->bw * t->bh;
+		t->bw = (w + 31) & ~31;
+		if ((size_t)t->bw * h > n)
+			t->bw = w;
+		t->bh = (int)(n / t->bw);
+	}
+	t->x = x;
+	t->y = y;
+	t->w = w;
+	t->h = h;
+	t->opaque = 100;
+	n = (size_t)t->bw * h;
+	for (i = 0; i < n; i++)
+	{
+		memset(t->f[i].c, 0, sizeof(t->f[i].c));
+		t->f[i].fg = CELL_SHAPE;
+		t->f[i].bg = CELL_NOTHING;
+	}
+	return true;
+}
+
+/* cells of which all is one colour, or nothing, are pixels like others: that is quicker */
+static void strip_done(LAYER *t)
+{
+	size_t i, n = (size_t)t->bw * t->h;
+
+	for (i = 0; i < n; i++)
+	{
+		const CELL *f = &t->f[i];
+		uint8_t *d = t->p + i * 4;
+		uint32_t all = f->fg & 0xffffff;
+
+		d[0] = !all ? L_CLEAR : L_FINE;
+		if (all == 0xffffff && !memcmp(f->c[0], f->c[1], 6) && !memcmp(f->c[0], f->c[0] + 3, 3))
+		{
+			d[0] = 0;
+			memcpy(d + 1, f->c[0], 3);
+		}
+	}
+}
+
+/* NULL: it is not possible, the AES's own frame is to be seen */
+static FRAMED *frame_of(const SCREEN *s, const LAYER *l)
+{
+	FRAMED *f = framed_of(s->base, l->id, false);
+	int i, k, x, y, n, skip, base, info, w = l->w - 2, h = l->h - 2;      /* without the AES's shadow */
+	const PLACE *v, *u, *line, *body;
+	FRAME b;
+	uint64_t key = 14695981039346656037u;
+	uint32_t ink, ink2;
+	const uint8_t *p;
+
+	if (!f || !f->told || w < 16 || h < 16 || w > 8192)
+		return NULL;
 	memset(&b, 0, sizeof(b));
 	b.theme = l->theme & 0xff;
 	b.active = (l->theme & 0x100) != 0;
 	b.w = w;
 	b.h = h;
+	b.bar = l->th < h ? l->th : 0;
+	b.tab = l->tw > 0 && l->tw < w ? l->tw : w;
 	b.tint = l->tint;
 	b.cell = l->cell;
-	b.text = text;
+	memcpy(b.part, f->part, sizeof(b.part));
+	v = &b.part[P_VBAR];
+	u = &b.part[P_HBAR];
+	line = &b.part[P_INFO];
+	body = &b.part[P_BODY];
+	/* the list is older than the size? */
+	if (!body->w || body->x + body->w > w + 2 || body->y + body->h > h + 2 || body->x + body->w < w - 12 || (v->w && v->x + v->w > w + 2) || (u->w && u->y + u->h > h + 2) || (v->w && v->x < 8) || (u->w && u->y < 8))
+		return NULL;
+	base = ground_light(l, 2, b.bar - 2, b.tab);
+	skip = b.theme == T_WIN95 || b.theme == T_AMIGA1 || b.theme == T_AMIGA3 ? 6 : 3;   /* behind the edge of the AES's own bar */
+	b.from = skip;
+	x = b.tab - 3;
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		b.x[i] = l->at[i] >= 0 && l->at[i] + l->cell <= w ? l->at[i] : -1;
+		b.x[i] = b.bar && l->at[i] >= 0 && l->at[i] + l->cell <= b.tab ? l->at[i] : -1;
 		if (b.x[i] < 0)
 			continue;
-		if (b.x[i] < w / 2 && b.x[i] + l->cell + 3 > from)
-			from = b.x[i] + l->cell + 3;
-		if (b.x[i] >= w / 2 && b.x[i] - 3 < to)
-			to = b.x[i] - 3;
+		if (b.x[i] < b.tab / 2 && b.x[i] + l->cell + skip > b.from)
+			b.from = b.x[i] + l->cell + skip;
+		if (b.x[i] >= b.tab / 2 && b.x[i] - 3 < x)
+			x = b.x[i] - 3;
 		n = 0;                          /* when it is pressed the AES draws it in black */
-		for (y = 5; y < h - 5; y++)
-			for (x = 5; x < l->cell - 5; x++)
+		for (y = 5; y < b.bar - 5; y++)
+			for (k = 5; k < l->cell - 5; k++)
 			{
-				p = layer_pixel(l, l->x + b.x[i] + x, l->y + y);
+				p = layer_pixel(l, l->x + b.x[i] + k, l->y + y);
 				n += light((uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]) < base * 3 / 4;
 			}
-		b.down[i] = n * 5 > (h - 10) * (l->cell - 10) * 3;
+		b.down[i] = n * 5 > (b.bar - 10) * (l->cell - 10) * 3;
 	}
-	/* the name: what is darker than its ground, or lighter by far if it is not the active one */
-	for (y = 3; y < h - 3; y++)
-	{
-		p = layer_pixel(l, l->x + from, l->y + y);
-		for (x = from; x < to; x++, p += 4)
-		{
-			if (p[0] == L_FINE)
+	b.to = x;
+	/* only where there is a name */
+	for (k = b.to, x = b.from, b.from = k, b.to = 0; x < k; x++)
+		for (y = 3; y < b.bar - 3; y++)
+			if (letter_of(layer_pixel(l, l->x + x, l->y + y), base))
 			{
-				text[y * w + x] = 255;
-				continue;
+				b.from = x < b.from ? x : b.from;
+				b.to = x + 1;
+				break;
 			}
-			v = light((uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]);
-			v = v < base ? (base - v) * 255 / base : base < 200 ? (v - base) * 255 / (255 - base) : 0;
-			text[y * w + x] = v > 32 ? v : 0;
-		}
-	}
-	theme_bar(&b, pic, ink);
-	return true;
-}
-
-static void themed(const LAYER *l, uint32_t *out, int width, int height, int top)
-{
-	static uint32_t pic[8192 * BAR_MAX_H];
-	static uint8_t text[8192 * BAR_MAX_H];
-	int w = l->tw < l->w ? l->tw : l->w, h = l->th, x, y, v, sx, sy, in;
-	uint32_t ink, *d, c;
-	const uint8_t *p;
-
-	if (!bar_of(l, pic, text, &ink))
-		return;
-	for (y = 0; y < h; y++)
+	info = line->w && line->y >= 0 && line->y + line->h < h ? line->y + line->h : b.bar;
+	key = stir(key, &b, sizeof(b));
+	for (y = 3; y < info - 1; y++)
 	{
-		sy = l->y + y;
-		if (sy < top || sy < 0 || sy >= height)
+		p = layer_pixel(l, l->x, l->y + y);
+		key = stir(key, p, (size_t)w * 4);
+	}
+	if (key == f->key)
+		return f;
+
+	f->x1 = body->x + 1;
+	f->y1 = body->y + 1;
+	f->x2 = v->w ? v->x : body->x + body->w - 1;
+	f->y2 = u->w ? u->y : body->y + body->h - 1;
+	if (f->y2 < f->y1)
+		f->y2 = f->y1;
+	if (!strip_room(&f->strip[TOP], -THEME_LEFT, -THEME_ABOVE, w + 2 * THEME_LEFT, THEME_ABOVE + f->y1)
+	    || !strip_room(&f->strip[WEST], -THEME_LEFT, f->y1, THEME_LEFT + f->x1, f->y2 - f->y1)
+	    || !strip_room(&f->strip[EAST], f->x2, f->y1, w + THEME_LEFT - f->x2, f->y2 - f->y1)
+	    || !strip_room(&f->strip[SOUTH], -THEME_LEFT, f->y2, w + 2 * THEME_LEFT, h + THEME_BELOW - f->y2))
+	{
+		f->key = 0;
+		return NULL;
+	}
+	for (i = 0; i < STRIPS; i++)
+	{
+		LAYER *t = &f->strip[i];
+		SHAPE_OUT o = { .put = strip_put, .arg = t, .x2 = t->w - 1, .y2 = t->h - 1 };
+
+		if (!t->p)
 			continue;
-		for (x = 0; x < w; x++)
-		{
-			sx = l->x + x;
-			if (sx < 0 || sx >= width)
-				continue;
-			c = pic[y * w + x];
-			in = c >> 24;
-			if (!in)
-				continue;
-			d = out + (size_t)sy * width + sx;
-			if (in < 255)
-			{
-				*d = 0xff000000u | mix(*d, c, in);
-				continue;
-			}
-			v = text[y * w + x];
-			if (v)
-			{
-				p = layer_pixel(l, sx, sy);
-				if (p[0] == L_FINE)
-				{
-					*d = note(l, sx, sy, (int)(d - out), ink, c & 0xffffff, 0, 256);
-					continue;
-				}
-				c = 0xff000000u | mix(c, ink, v + (v >> 7));
-			}
-			*d = c;
-		}
+		theme_frame(&b, -t->x, -t->y, &o);
+		strip_done(t);
 	}
+	theme_ink(&b, &ink, &ink2);
+	if (b.to)
+		strip_name(&f->strip[TOP], l, &b, b.from, 3, b.to, b.bar - 3, base, ink, true);
+	if (info > b.bar)
+		strip_name(&f->strip[TOP], l, &b, line->x + 3, line->y + 1, line->x + line->w - 3, info - 1, ground_light(l, line->y + 2, info - 2, w), ink2, false);
+	f->key = key;
+	return f;
 }
 
 static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int height, bool all_of_it, bool above)
@@ -1644,15 +2700,28 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 
 	int bar = l->id > 0 && l->id < DIALOG && !above ? l->th : 0;   /* the lines with the title bar */
 	int beside = l->tw < l->w ? l->x + l->tw : x2, base = 0;
+	FRAMED *f;
 
 	if (!l->p)
 		return;
 	if (bar && l->tint)
 		base = base_light(l);
-	if (bar && l->theme & 0xff)
+	if (bar && l->theme & 0xff && (f = frame_of(s, l)))
 	{
-		themed(l, out, width, height, all_of_it ? 0 : s->dy);
-		y1 = l->y + bar;                /* and the rest of it as always */
+		for (y = 0; y < STRIPS; y++)
+		{
+			LAYER *t = &f->at[y];
+
+			*t = f->strip[y];
+			t->x += l->x;
+			t->y += l->y;
+			one(s, t, out, width, height, all_of_it, true);
+		}
+		x1 = l->x + f->x1;              /* and the rest of it as always */
+		y1 = l->y + f->y1;
+		x2 = l->x + f->x2;
+		y2 = l->y + f->y2;
+		bar = base = 0;
 	}
 	if (!all_of_it && y1 < s->dy)
 		y1 = s->dy;                     /* windows stay below the menu bar */
@@ -1669,7 +2738,7 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 		gx2 = l->gx + l->gw < x2 ? l->gx + l->gw : x2;
 		gy2 = l->gy + l->gh < y2 ? l->gy + l->gh : y2;
 		if (gx1 < gx2 && gy1 < gy2)
-			glass(l, list, out, width, height, gx1, gy1, gx2, gy2);
+			glass(s->base, l, list, out, width, height, gx1, gy1, gx2, gy2);
 		else
 			gy1 = gy2 = y2;
 	}
@@ -1700,7 +2769,8 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 					break;
 			}
 			if (p[0] == L_FINE)
-				*d = note(l, x, y, (int)(d - out), layer_cell(l, x, y)->fg, layer_cell(l, x, y)->bg, 0, 256);
+				*d = note(l, x, y, (int)(d - out), layer_cell(l, x, y)->fg,
+				    layer_cell(l, x, y)->bg == CELL_NOTHING ? *d & 0xffffff : layer_cell(l, x, y)->bg, 0, 256);
 			else if (p[0] < L_INVERT)
 				*d = 0xff000000u | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 			else if (p[0] == L_INVERT)
@@ -1820,7 +2890,7 @@ static void fly_further(SCREEN *s, const uint32_t *desk, int width, int height)
 
 		if (!f->state || f->base != s->base)
 			continue;
-		if (f->how == GROW && !f->pic)
+		if ((f->how == GROW || (f->how == SUCK && f->state == COMING)) && !f->pic)
 		{
 			grow_picture(s, f, desk, width, height);
 			continue;
@@ -1831,6 +2901,13 @@ static void fly_further(SCREEN *s, const uint32_t *desk, int width, int height)
 		{
 			if (++f->t == (int)(f->len * DIPS) && f->how == WATER)
 				splash(f);
+			if (f->t == TOUCH && f->how == LAND)
+				plop(f->base, f->x, f->y, f->w / f->fw, f->h / f->fw);
+			if (f->t >= f->len && f->how >= SUCK)
+			{
+				fly_end(f);
+				continue;
+			}
 			if (f->t >= f->len)
 				f->state = HIDDEN;
 		}
@@ -1878,7 +2955,10 @@ static void fly_on(SCREEN *s, const uint32_t *desk, int width, int height)
 		last = n < 12 && last > 0 ? last + n : t;
 	}
 	while (n-- > 0)
+	{
 		fly_further(s, desk, width, height);
+		rings_on();
+	}
 }
 
 /* where it is now: false: it is not to be seen */
@@ -1886,6 +2966,117 @@ static bool fly_step(const struct fly *f, STEP *o, int width, int height)
 {
 	double t = f->t < 0 ? 0 : f->t > f->len ? 1 : (double)f->t / f->len, size, deep, w, h;
 
+	if (f->how == SUCK)
+	{
+		double in = f->state == LEAVING ? t : 1 - t, b, go;
+		bool across;
+		float from, to, a;
+
+		if (!f->pic)
+			return false;
+		b = in < 0.45 ? in / 0.45 : 1;
+		b = b * b * (3 - 2 * b);
+		go = in < 0.22 ? 0 : (in - 0.22) / 0.78;
+		go *= go;
+		memset(o, 0, sizeof(*o));
+		o->width = width;
+		o->height = height;
+		o->lw = f->w;
+		o->bw = f->h;
+		o->parts = in > 0.85 ? (int)(256 * (1 - in) / 0.15) : 256;
+		/* to the side, or up and down? */
+		{
+			int cx = f->fx + f->fw / 2, cy = f->fy + f->fh / 2;
+			int dx = cx < f->x ? f->x - cx : cx - f->x - f->w, dy = cy < f->y ? f->y - cy : cy - f->y - f->h;
+
+			across = dx > dy;
+		}
+		if (across)
+		{
+			bool left = f->fx + f->fw / 2 < f->x;
+
+			o->along = left ? -1 : 1;
+			from = left ? f->x + f->w : f->x;
+			to = f->fx + f->fw * 0.5f;
+			a = left ? f->x : f->x + f->w;
+			o->g[4] = f->y, o->g[5] = f->y + f->h, o->g[6] = f->fy, o->g[7] = f->fy + f->fh;
+		}
+		else
+		{
+			bool up = f->fy + f->fh / 2 < f->y + f->h / 2;
+
+			o->along = up ? -2 : 2;
+			from = up ? f->y + f->h : f->y;
+			to = f->fy + f->fh * 0.5f;
+			a = up ? f->y : f->y + f->h;
+			o->g[4] = f->x, o->g[5] = f->x + f->w, o->g[6] = f->fx, o->g[7] = f->fx + f->fw;
+		}
+		o->g[0] = from;
+		o->g[1] = to;
+		o->g[2] = from + (to - from) * (float)go;       /* the end that is far from the place */
+		o->g[3] = a + (to - a) * (float)b;              /* and the one that is near it */
+		if (fabsf(o->g[3] - o->g[2]) < 1)
+			return false;
+		o->g[8] = (float)b;
+		o->x1 = f->x < f->fx ? f->x : f->fx;
+		o->y1 = f->y < f->fy ? f->y : f->fy;
+		o->x2 = f->x + f->w > f->fx + f->fw ? f->x + f->w : f->fx + f->fw;
+		o->y2 = f->y + f->h > f->fy + f->fh ? f->y + f->h : f->fy + f->fh;
+		o->x1 = o->x1 < 0 ? 0 : o->x1;
+		o->y1 = o->y1 < 0 ? 0 : o->y1;
+		o->x2 = o->x2 > width ? width : o->x2;
+		o->y2 = o->y2 > height ? height : o->y2;
+		return o->x1 < o->x2 && o->y1 < o->y2;
+	}
+	if (f->how == HELD || f->how == LAND)
+	{
+		double up = 0, n = f->fw;
+		int k = f->t;
+
+		if (f->how == LAND)
+			up = k < TOUCH ? 0.34 * (1 - (double)k * k / (TOUCH * TOUCH)) : k < 19 ? 0.13 * sin(M_PI * (k - TOUCH) / (19 - TOUCH))
+			   : 0.045 * sin(M_PI * (k - 19) / (f->len - 19));
+		size = (1 + up) / n;
+		w = f->w * size;
+		h = f->h * size;
+		memset(o, 0, sizeof(*o));
+		o->width = width;
+		o->height = height;
+		o->lx = (int)floor(f->x + f->w / n / 2 - w * 0.5 + 0.5) + (f->how == HELD ? held_x : 0);
+		o->ly = (int)floor(f->y + f->h / n / 2 - h * 0.5 - up * 26 + 0.5) + (f->how == HELD ? held_y : 0);
+		o->lw = f->w;
+		o->bw = f->h;
+		o->bx = o->by = (int)(65536.0 / 4 / size);
+		o->parts = f->how == HELD ? 164 : 256;
+		o->x1 = o->lx < 0 ? 0 : o->lx;
+		o->y1 = o->ly < 0 ? 0 : o->ly;
+		o->x2 = o->lx + (int)w + 1 > width ? width : o->lx + (int)w + 1;
+		o->y2 = o->ly + (int)h + 1 > height ? height : o->ly + (int)h + 1;
+		return o->x1 < o->x2 && o->y1 < o->y2;
+	}
+	if (f->how == LIFT)
+	{
+		double up = f->t < 12 ? f->t / 12.0 : 1, end = f->t > f->len - LETS_GO ? (f->len - f->t) / (double)LETS_GO : 1;
+
+		up = 1 - (1 - up) * (1 - up);
+		size = 0.5 * (1 + 0.45 * up + 0.07 * up * sin(f->t * 0.21)) * (1 + 0.5 * (1 - end));
+		w = f->w * size;
+		h = f->h * size;
+		memset(o, 0, sizeof(*o));
+		o->width = width;
+		o->height = height;
+		o->lx = (int)floor(f->x + f->w * 0.25 - w * 0.5 + 0.5);
+		o->ly = (int)floor(f->y + f->h * 0.25 - h * 0.5 - 10 * up + 0.5);
+		o->lw = f->w;
+		o->bw = f->h;
+		o->bx = o->by = (int)(65536.0 / 4 / size);
+		o->parts = (int)(236 * end);
+		o->x1 = o->lx < 0 ? 0 : o->lx;
+		o->y1 = o->ly < 0 ? 0 : o->ly;
+		o->x2 = o->lx + (int)w + 1 > width ? width : o->lx + (int)w + 1;
+		o->y2 = o->ly + (int)h + 1 > height ? height : o->ly + (int)h + 1;
+		return o->x1 < o->x2 && o->y1 < o->y2 && end > 0;
+	}
 	if (f->how != WATER)
 	{
 		double at = f->state == LEAVING ? 1 - t * t * t : 1 - (1 - t) * (1 - t) * (1 - t), x = f->x, y = f->y;
@@ -2060,6 +3251,13 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 	struct fly *f;
 	int i, above;
 
+	if (s->icons)
+	{
+		LAYER *l = desk_icons(s, out, width, height);
+
+		if (l)
+			one(s, l, out, width, height, true, true);
+	}
 	/* what is below the water, and the waves on it */
 	for (above = 0; above < 2 * FLIES; above++)
 		for (i = 0; i < FLIES; i++)
@@ -2095,7 +3293,7 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 	/* those that go over the edge are above the others */
 	for (above = 0; above < 2 * FLIES; above++)
 		for (i = 0; i < FLIES; i++)
-			if (flies[i].state == LEAVING && flies[i].how == SLIDE && flies[i].base == s->base && flies[i].above == above)
+			if (flies[i].state == LEAVING && flies[i].how != WATER && flies[i].base == s->base && flies[i].above == above)
 				fly_draw(&flies[i], out, width, height, by_gpu);
 	for (i = 0; i < s->overs; i++)
 		one(s, &s->over[i], out, width, height, true, true);
@@ -2169,10 +3367,10 @@ static void plain(const LAYER *l, STEP o, uint32_t *out, int x1, int y1, int x2,
 
 static uint32_t rgb_of(const uint8_t *k) { return (uint32_t)k[0] << 16 | (uint32_t)k[1] << 8 | k[2]; }
 
-static void gpu_glass(const LAYER *l, const LIST *list, STEP o, uint32_t *out)
+static void gpu_glass(uint32_t base, const LAYER *l, const LIST *list, STEP o, uint32_t *out)
 {
 	int i, n = list ? list->n : 0, flags = l->flags;
-	SEEPART *t = some((n + 1) * sizeof(SEEPART));
+	SEEPART *t = some((n + 1 + rings_of(base, l, NULL)) * sizeof(SEEPART));
 	uint32_t *a = NULL, *b;
 	uint8_t key[3];
 	STEP s = o;
@@ -2191,6 +3389,7 @@ static void gpu_glass(const LAYER *l, const LIST *list, STEP o, uint32_t *out)
 		flags |= q->opaque < 100 ? q->flags : 0;
 	}
 	o.parts = n + 1;
+	o.rings = rings_of(base, l, t + n + 1);
 	if (flags & GLASS_BLUR && o.x2 - o.x1 >= 8 && o.y2 - o.y1 >= 8)
 	{
 		o.soft = 1;
@@ -2219,7 +3418,8 @@ static void gpu_one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, i
 	int x1 = l->x, y1 = l->y, x2 = l->x + l->w, y2 = l->y + l->h, top = all_of_it ? 0 : s->dy;
 	int gx1, gy1, gx2, gy2, end, base = 0;
 	const LIST *list = l->id > 0 && l->id < DIALOG && !above ? parts_of(s->base, l->id) : NULL;
-	int bar = l->id > 0 && l->id < DIALOG && !above ? l->th : 0;
+	int bar = l->id > 0 && l->id < DIALOG && !above ? l->th : 0, i;
+	FRAMED *f;
 	STEP o;
 
 	if (!l->p)
@@ -2238,27 +3438,23 @@ static void gpu_one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, i
 	end = l->tw < l->w ? l->x + l->tw : x2;
 	if (bar && l->tint)
 		base = base_light(l);
-	if (bar && l->theme & 0xff)
+	if (bar && l->theme & 0xff && (f = frame_of(s, l)))
 	{
-		int w = l->tw < l->w ? l->tw : l->w, h = l->th;
-
-		if (w >= 8 && h >= 8 && w <= 8192 && h <= BAR_MAX_H)
+		for (i = 0; i < STRIPS; i++)
 		{
-			uint32_t *pic = some((size_t)w * h * 4);
-			uint8_t *text = some((size_t)w * h);
-			STEP b = o;
+			LAYER *t = &f->at[i];
 
-			if (pic && text && bar_of(l, pic, text, &b.ink))
-			{
-				b.w = w;
-				b.x1 = l->x < 0 ? 0 : l->x;
-				b.x2 = l->x + w > width ? width : l->x + w;
-				b.y1 = l->y < top ? top : l->y < 0 ? 0 : l->y;
-				b.y2 = l->y + h > height ? height : l->y + h;
-				go(GPU_BAR, &b, out, l->p, l->f, notes, pic, text);
-			}
+			*t = f->strip[i];
+			t->x += l->x;
+			t->y += l->y;
+			gpu_one(s, t, out, width, height, all_of_it, true);
 		}
-		y1 = l->y + bar;
+		x1 = l->x + f->x1;
+		y1 = l->y + f->y1;
+		x2 = l->x + f->x2;
+		y2 = l->y + f->y2;
+		bar = base = 0;
+		end = x2;
 	}
 	if (y1 < top) y1 = top;
 	if (x1 < 0) x1 = 0;
@@ -2277,7 +3473,7 @@ static void gpu_one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, i
 			o.y1 = gy1;
 			o.x2 = gx2;
 			o.y2 = gy2;
-			gpu_glass(l, list, o, out);
+			gpu_glass(s->base, l, list, o, out);
 			plain(l, o, out, x1, y1, x2, gy1, bar, end, base);
 			plain(l, o, out, x1, gy1, gx1, gy2, bar, end, base);
 			plain(l, o, out, gx2, gy1, x2, gy2, bar, end, base);
@@ -2388,6 +3584,7 @@ void layer_compose(uint32_t base, uint32_t *out, int width, int height)
 	SCREEN *s = find(base);
 	int i;
 
+	shown = base;
 	letters = 0;
 	by_gpu = false;
 	small_under(out, width, height, base);

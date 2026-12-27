@@ -1,0 +1,34 @@
+ICONS AND THE DOCK
+==================
+
+Icons as SVG
+------------
+C:\ICONS has one file for each icon, and C:\ICONS\GROUPS those of the launcher's groups. They
+are drawn with all pixels of the Mac's display, in the desktop, its windows and the launcher.
+
+  A program of your own    put NAME.SVG beside NAME.PRG, or into C:\ICONS
+  A group of your own      C:\ICONS\GROUPS\NAME.SVG: the first eight letters of its name
+  Things on the desktop    DISK FLOPPY REMOVE FOLDER DOCUMENT PROGRAM TRASH PRINTER HELP
+
+A square viewBox is best (ours are 64 x 64). What is understood: paths, rectangles, circles,
+ellipses, lines, polygons, groups with transforms, strokes, opacity, and linear and radial
+gradients. Not: text, filters, masks, style sheets. At most 30,000 bytes for each file.
+mac/mkicons.py draws the ones that come with SpriNTtoMac.
+
+Colours of the theme: write var(--name, colour) instead of a colour. With a theme for the title
+bars (control panel, Themes) the name has a colour of that look, blue folders for macOS, yellow
+ones for Windows and BeOS; without one it is the colour behind the comma. The names:
+folder-light, folder, folder-back, folder-deep, folder-edge, folder-shine, accent.
+
+The ST and the Falcon keep their own icons, and so do screens without layers here.
+
+The dock
+--------
+The groups of the launcher, at the right edge at first. A click opens a group, another one
+closes it. Drag it by any part, also by an icon, and the round button at the top puts it
+into the menu bar; the four small squares there bring it back. C:\DOCK.INF remembers it.
+
+It and the windows of the launcher are a little clearer than those of the desktop (Desktop
+background). Waves run over their glass when they appear, and from an icon
+that is clicked on. With "Waves and flying windows" off in
+the control panel (Moving Windows) nothing of that moves, and icons are dragged as outlines.

@@ -13,7 +13,13 @@ place of XGDOS.PRG or XGDOSHI.PRG), 32 bits and windows as layers.
 
 For each program: Install application, "Fine text", Yes or No.  Without that: Yes.
 
-The system font (menus, MShell) and what programs draw as bitmaps stay as they are.
+The system font (menus, dialogs, MShell, the names of icons) has finer letters, too, on a
+Retina display with two pixels for one of ours: control panel, Themes, "Letters": Atari, Smooth
+or Smooth bold.  Programs know nothing of it and get cells of the same size, 8x16, 8x8 or 6x6;
+the letters in them come from the outlines of DejaVu Sans Mono (host/sysfont.c, COPYING.DejaVu;
+mac/mkfont.py makes the table).  What that font does not have stays a bitmap: Hebrew, the
+Atari's own symbols; and so do outlined, turned and inverted (XOR) texts.  What programs draw
+as bitmaps stays as it is.
 
 HOW
 
