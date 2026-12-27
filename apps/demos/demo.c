@@ -27,7 +27,7 @@ static int glass, still, full;
 static GRECT before;
 static char title[100];
 
-short demo_window;
+short demo_window, demo_vdi;
 int demo_shown;
 char demo_note[41];
 void (*demo_over)(void);
@@ -394,6 +394,7 @@ int main(void)
         work_in[i] = 1;
     work_in[10] = 2;
     v_opnvwk(work_in, &vh, work_out);
+    demo_vdi = vh;
     work_w = work_out[0] + 1;
     work_h = work_out[1] + 1;
     vq_extnd(vh, 1, work_out);

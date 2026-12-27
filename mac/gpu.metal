@@ -66,6 +66,11 @@ kernel void keep(AT, device const uint *out [[buffer(1)]], device uint *to [[buf
 	px_keep(X, Y, &o, out, to);
 }
 
+kernel void live(AT, device uint *out [[buffer(1)]], device const uint *p [[buffer(2)]], device uint *note [[buffer(3)]])
+{
+	px_live(X, Y, &o, out, p, note);
+}
+
 kernel void water(AT, device uint *out [[buffer(1)]], device const uint *from [[buffer(2)]],
                   device const WAVES *wave [[buffer(3)]])
 {

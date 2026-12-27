@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "soft3d.h"
+#include "crew.h"
 
 MESH *mesh_new(int points, int faces)
 {
@@ -20,13 +21,8 @@ MESH *mesh_new(int points, int faces)
     m->p = calloc(points, sizeof(VEC));
     m->n = calloc(points, sizeof(VEC));
     m->f = calloc(faces, sizeof(*m->f));
-    m->sx = calloc(points, sizeof(float) * 5);
-    if (!m->p || !m->n || !m->f || !m->sx)
+    if (!m->p || !m->n || !m->f)
         exit(1);
-    m->sy = m->sx + points;
-    m->sz = m->sy + points;
-    m->l = m->sz + points;
-    m->s = m->l + points;
 
     return m;
 }
@@ -158,18 +154,8 @@ void pose_turn(POSE *p, float ax, float ay, float az)
 }
 
 
-void s3_begin(VIEW *v)
-{
-    long i, n = (long)v->line * v->h;
-
-    memset(v->pix, 0, n * sizeof(pixel));
-    for (i = 0; i < n; i++)
-        v->z[i] = 0;                    /* 1 / distance: 0 is far away */
-}
-
-
-/* one triangle: the light goes evenly from corner to corner */
-static void triangle(VIEW *v, const float *x, const float *y, const float *z, const float *l, const float *s, const PAINT *c)
+/* one triangle, on the lines from .. to: the light goes evenly from corner to corner */
+static void triangle(const VIEW *v, int from, int to, const float *x, const float *y, const float *z, const float *l, const float *s, const PAINT *c)
 {
     float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
     float ax, ay, bx, by, wa, wb, zz, dz, ll, dl, ss, ds, top, bottom, left, right;
@@ -183,8 +169,8 @@ static void triangle(VIEW *v, const float *x, const float *y, const float *z, co
     right = fmaxf(x[0], fmaxf(x[1], x[2]));
     top = fminf(y[0], fminf(y[1], y[2]));
     bottom = fmaxf(y[0], fmaxf(y[1], y[2]));
-    y1 = top < 0 ? 0 : (int)top;
-    y2 = bottom > v->h - 1 ? v->h - 1 : (int)bottom;
+    y1 = top < from ? from : (int)top;
+    y2 = bottom > to ? to : (int)bottom;
     if ((right < 0) || (left > v->w - 1) || (y1 > y2))
         return;
 
@@ -258,14 +244,80 @@ static void triangle(VIEW *v, const float *x, const float *y, const float *z, co
 }
 
 
-/* the light is over the left shoulder; the eye is at 0, looking along z */
+/*
+ * What has to be drawn is only noted by s3_draw(); s3_end() does it, on all processors:
+ * first the points of each body, then the picture in bands.  Nobody writes where somebody else does.
+ */
+typedef struct
+{
+    const MESH *m;
+    POSE pose;
+    const PAINT *paint;
+    int flat;
+    float *room;                        /* what became of its points: x, y, 1 / z, light, highlight */
+    int points;                         /* there is room for so many */
+    float top, bottom;
+} BODY;
+
+static BODY *all;
+static int bodies, most, bands;
+static VIEW *view;
+
+
+void s3_begin(VIEW *v)
+{
+    view = v;
+    bodies = 0;
+}
+
+
 void s3_draw(VIEW *v, MESH *m, const POSE *p, const PAINT *c, int flat)
 {
-    static const VEC sun = { -0.48f, -0.62f, -0.62f };
-    float size = (v->w < v->h ? v->w : v->h) * 1.5f, q, d, e, mx = v->w * 0.5f, my = v->h * 0.5f;
-    int i, k;
-    VEC a, n, half;
+    BODY *b;
 
+    (void)v;
+    if (bodies == most)
+    {
+        b = realloc(all, (most + 50) * sizeof(BODY));
+        if (!b)
+            return;
+        all = b;
+        memset(all + most, 0, 50 * sizeof(BODY));
+        most += 50;
+    }
+    b = &all[bodies];
+    if (b->points < m->points)
+    {
+        free(b->room);
+        b->room = malloc(m->points * 5 * sizeof(float));
+        b->points = b->room ? m->points : 0;
+        if (!b->room)
+            return;
+    }
+    b->m = m;
+    b->pose = *p;
+    b->paint = c;
+    b->flat = flat;
+    bodies++;
+}
+
+
+/* the light is over the left shoulder; the eye is at 0, looking along z */
+static const VEC sun = { -0.48f, -0.62f, -0.62f };
+
+static void turn_body(int which, void *unused)
+{
+    BODY *b = &all[which];
+    const VIEW *v = view;
+    const MESH *m = b->m;
+    const POSE *p = &b->pose;
+    float size = (v->w < v->h ? v->w : v->h) * 1.5f, q, d, e, mx = v->w * 0.5f, my = v->h * 0.5f;
+    float *sx = b->room, *sy = sx + m->points, *sz = sy + m->points, *sl = sz + m->points, *ss = sl + m->points;
+    float top = 1e9f, bottom = -1e9f;
+    VEC a, n, half;
+    int i;
+
+    (void)unused;
     for (i = 0; i < m->points; i++)
     {
         const VEC *o = &m->p[i];
@@ -274,10 +326,12 @@ void s3_draw(VIEW *v, MESH *m, const POSE *p, const PAINT *c, int flat)
         a.y = p->m[1][0] * o->x + p->m[1][1] * o->y + p->m[1][2] * o->z + p->at.y;
         a.z = p->m[2][0] * o->x + p->m[2][1] * o->y + p->m[2][2] * o->z + p->at.z;
         q = 1.0f / (a.z < 0.2f ? 0.2f : a.z);
-        m->sx[i] = mx + a.x * size * q;
-        m->sy[i] = my + a.y * size * q;
-        m->sz[i] = q;
-        if (flat)
+        sx[i] = mx + a.x * size * q;
+        sy[i] = my + a.y * size * q;
+        sz[i] = q;
+        top = fminf(top, sy[i]);
+        bottom = fmaxf(bottom, sy[i]);
+        if (b->flat)
             continue;
         o = &m->n[i];
         n.x = p->m[0][0] * o->x + p->m[0][1] * o->y + p->m[0][2] * o->z;
@@ -290,7 +344,7 @@ void s3_draw(VIEW *v, MESH *m, const POSE *p, const PAINT *c, int flat)
             n.z = -n.z;
         }
         d = n.x * sun.x + n.y * sun.y + n.z * sun.z;
-        m->l[i] = 0.16f + (d > 0 ? d * 0.84f : -d * 0.12f);
+        sl[i] = 0.16f + (d > 0 ? d * 0.84f : -d * 0.12f);
         half.x = sun.x - a.x * q;
         half.y = sun.y - a.y * q;
         half.z = sun.z - 1;
@@ -306,25 +360,42 @@ void s3_draw(VIEW *v, MESH *m, const POSE *p, const PAINT *c, int flat)
         }
         else
             e = 0;
-        m->s[i] = e * c->shine;
+        ss[i] = e * b->paint->shine;
     }
+    b->top = top;
+    b->bottom = bottom;
+}
 
+
+static void faces_of(const BODY *b, int from, int to)
+{
+    const MESH *m = b->m;
+    const POSE *p = &b->pose;
+    const float *sx = b->room, *sy = sx + m->points, *sz = sy + m->points, *sl = sz + m->points, *ss = sl + m->points;
+    int i, k;
+
+    if (b->bottom < from || b->top > to + 1)
+        return;
     for (i = 0; i < m->faces; i++)
     {
         const int *f = m->f[i];
         float x[3], y[3], z[3], l[3], s[3];
 
         for (k = 0; k < 3; k++)
+            y[k] = sy[f[k]];
+        if ((y[0] < from && y[1] < from && y[2] < from) || (y[0] >= to + 1 && y[1] >= to + 1 && y[2] >= to + 1))
+            continue;                   /* another band's */
+        for (k = 0; k < 3; k++)
         {
-            x[k] = m->sx[f[k]];
-            y[k] = m->sy[f[k]];
-            z[k] = m->sz[f[k]];
-            l[k] = m->l[f[k]];
-            s[k] = m->s[f[k]];
+            x[k] = sx[f[k]];
+            z[k] = sz[f[k]];
+            l[k] = sl[f[k]];
+            s[k] = ss[f[k]];
         }
-        if (flat)
+        if (b->flat)
         {
-            VEC w[3];
+            VEC w[3], n;
+            float d, e;
 
             for (k = 0; k < 3; k++)
             {
@@ -343,13 +414,41 @@ void s3_draw(VIEW *v, MESH *m, const POSE *p, const PAINT *c, int flat)
                 n.z = -n.z;
             }
             d = n.x * sun.x + n.y * sun.y + n.z * sun.z;
-            e = d > 0.9f ? (d - 0.9f) * 6 * c->shine : 0;
+            e = d > 0.9f ? (d - 0.9f) * 6 * b->paint->shine : 0;
             for (k = 0; k < 3; k++)
             {
                 l[k] = 0.2f + (d > 0 ? d * 0.8f : -d * 0.12f);
                 s[k] = e;
             }
         }
-        triangle(v, x, y, z, l, s, c);
+        triangle(view, from, to, x, y, z, l, s, b->paint);
     }
+}
+
+
+static void band(int which, void *unused)
+{
+    const VIEW *v = view;
+    int from = (long)v->h * which / bands, to = (long)v->h * (which + 1) / bands - 1, i;
+    long n = (long)v->line * (to - from + 1), k;
+    float *z = v->z + (long)v->line * from;
+
+    (void)unused;
+    memset(v->pix + (long)v->line * from, 0, n * sizeof(pixel));
+    for (k = 0; k < n; k++)
+        z[k] = 0;                       /* 1 / distance: 0 is far away */
+    for (i = 0; i < bodies; i++)
+        faces_of(&all[i], from, to);
+}
+
+
+void s3_end(VIEW *v)
+{
+    int n = crew_size();
+
+    view = v;
+    crew_do(bodies, turn_body, NULL);
+    /* more bands than threads: some have more in them than others */
+    bands = n < 2 ? 1 : n * 3 > v->h / 4 ? v->h / 4 + 1 : n * 3;
+    crew_do(bands, band, NULL);
 }

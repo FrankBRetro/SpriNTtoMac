@@ -11,6 +11,8 @@
 #import <QuartzCore/QuartzCore.h>
 #include <stdatomic.h>
 #import "../host/robot.h"
+#include "../host/live.h"
+#include <IOKit/ps/IOPowerSources.h>
 #include "host.h"
 #include "clip.h"
 #include "smp.h"
@@ -789,6 +791,16 @@ static bool key_is_down(int st)
 	[view checkKeys];
 	if (ticks % 60 == 30)
 		[self watchClipboard];
+	if (ticks % 1200 == 0)
+	{
+		/* on battery the live picture of the desktop moves more slowly */
+		CFTypeRef power = IOPSCopyPowerSourcesInfo();
+		CFStringRef from = power ? IOPSGetProvidingPowerSourceType(power) : NULL;
+
+		live_slow = NSProcessInfo.processInfo.lowPowerModeEnabled || (from && CFStringCompare(from, CFSTR("Battery Power"), 0) == kCFCompareEqualTo);
+		if (power)
+			CFRelease(power);
+	}
 	if (++ticks % 120 == 0)
 	{
 		double fps, busy;

@@ -87,7 +87,6 @@ GLuint gl_list(MESH *m, int free_it)
         free(m->p);
         free(m->n);
         free(m->f);
-        free(m->sx);
         free(m);
     }
 

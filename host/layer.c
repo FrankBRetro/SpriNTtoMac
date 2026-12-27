@@ -23,6 +23,7 @@
 #include "theme.h"
 #include "shape.h"
 #include "sysfont.h"
+#include "live.h"
 #include "macvdi.h"
 #include "small.h"
 #include "gpu.h"
@@ -39,6 +40,7 @@ enum
 	MV_FLY = 53,            /* base, id, 0 it will hide, 1 it will be there again: see fly(); */
 	                        /* 2, 3: the same, but over the nearest edge */
 	MV_BORN = 58,           /* process, x << 16 | y: the first window of this one grows from there */
+	MV_GPU = 104,           /* address: how busy the GPU is, 48 bytes: see gpu_use() */
 	MV_LETTER = 102,        /* MACOP: a letter of the system font; returns 0: draw it as always */
 	MV_SMOOTH = 103,        /* the system font: 0 as bitmaps, 1 finer, 2 and bold */
 	MV_THEME = 101,         /* what the user has chosen: the icons follow */
@@ -1009,12 +1011,44 @@ static uint32_t lift(int x, int y, int w, uint32_t text, uint32_t len)
 static int lettering;           /* the system font 0: as bitmaps, 1: finer, 2: finer and bold */
 static uint32_t system_letter(uint32_t op);
 
+/* three longs: microseconds for windows, 3D and the live picture; the time now, in microseconds;
+ * a long that is 0; the name, 28 letters */
+static uint32_t gpu_use(uint32_t at)
+{
+	uint8_t *p = memory(at, 48);
+	struct timespec ts;
+	uint32_t v[4];
+	GPUUSE u;
+	int i;
+
+	if (!p)
+		return 0;
+	memset(&u, 0, sizeof(u));
+	strcpy(u.name, "not in use");
+	if (gpu && !gpu_stop)
+		gpu->use(&u);
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	for (i = 0; i < 3; i++)
+		v[i] = (uint32_t)(u.ns[i] / 1000);
+	v[3] = (uint32_t)((uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000);
+	for (i = 0; i < 16; i++)
+		p[i] = v[i >> 2] >> (24 - 8 * (i & 3));
+	memset(p + 16, 0, 32);
+	memcpy(p + 20, u.name, strlen(u.name) > 27 ? 27 : strlen(u.name));
+	return 1;
+}
+
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 {
 	uint32_t a[6];
 	SCREEN *s;
 	int i, n;
 
+	if (what == MV_GPU)
+	{
+		*ret = gpu_use(STMemory_ReadLong(stack));
+		return true;
+	}
 	if (what == MV_LETTER)
 	{
 		*ret = system_letter(STMemory_ReadLong(stack));
@@ -1507,6 +1541,8 @@ void layer_letters(uint32_t dst, int wrap, const uint8_t *str, int n, int first,
 				/* the same letter once more: what is below it is still known */
 				was = mode == 0 ? bg : d[0] == L_FINE && f->fg == fg && !memcmp(f->c, c->c, sizeof(f->c))
 					? f->bg : (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
+				if (base && mode && LIVE_MARK(base[0]))
+					was = CELL_NOTHING | (uint32_t)(base[0] & 15) << 28 | (uint32_t)base[1] << 16 | (uint32_t)base[2] << 8 | base[3];
 				memcpy(turned.c, c->c, sizeof(turned.c));
 				if (mode == 3)
 				{
@@ -1688,6 +1724,8 @@ static void shape_put(void *arg, int x, int y, const float a[4], const uint32_t 
 	}
 	f = s->s ? layer_cell(&s->s->desk, x, y) : s->fine ? layer_cell(s->l, x, y) : NULL;
 	was = d[0] == L_CLEAR ? f ? CELL_NOTHING : c[0] : (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
+	if (base && f && LIVE_MARK(base[0]))
+		was = CELL_NOTHING | (uint32_t)(base[0] & 15) << 28 | (uint32_t)base[1] << 16 | (uint32_t)base[2] << 8 | base[3];
 	shape = f && d[0] == L_FINE && f->fg >> 24 == 1;
 	n.bg = shape ? f->bg : was;
 	for (i = 0; i < 4; i++)
@@ -1705,7 +1743,7 @@ static void shape_put(void *arg, int x, int y, const float a[4], const uint32_t 
 		}
 		all |= (uint32_t)part << (18 - 6 * i);
 		n.fg = CELL_SHAPE | all;
-		v = px_quarter((const FINECELL *)&n, i >> 1, i & 1, n.bg == CELL_NOTHING ? c[0] : n.bg, 0, 256);
+		v = px_quarter((const FINECELL *)&n, i >> 1, i & 1, NOTHING(n.bg) ? (n.bg == CELL_NOTHING ? c[0] : n.bg & 0xffffff) : n.bg, 0, 256);
 		for (k = 0; k < 3; k++)
 			sum[k] += v >> (16 - 8 * k) & 255;
 		same = same && !memcmp(to, n.c[0], 3);
@@ -1752,7 +1790,10 @@ static void shape_fresh(void *arg, int x, int y, int w, int h)
 			d[2] = f->bg >> 8;
 			d[3] = f->bg;
 			if (base)
+			{
 				memcpy(base + 1, d + 1, 3);
+				base[0] = NOTHING(f->bg) ? 0xe0 | f->bg >> 28 : 0;
+			}
 		}
 }
 
@@ -1794,7 +1835,7 @@ static SCREEN *on_desk(SCREEN *s, const SHAPE_OUT *o)
 }
 
 /* before a picture is made: what the machine has drawn over them goes.  Returns where they are */
-static LAYER *desk_icons(SCREEN *s, const uint32_t *out, int width, int height)
+static LAYER *desk_icons(SCREEN *s, uint32_t *out, int width, int height)
 {
 	static LAYER l;
 	int i, x, y, x1 = width, y1 = height, x2 = -1, y2 = -1, n;
@@ -1814,6 +1855,8 @@ static LAYER *desk_icons(SCREEN *s, const uint32_t *out, int width, int height)
 					continue;
 				}
 				n++;
+				if (NOTHING(layer_cell(&s->desk, x, y)->bg))
+					out[(size_t)y * width + x] = 0xe0000000u | (layer_cell(&s->desk, x, y)->bg >> 28) << 24;
 			}
 		if (!n)
 		{
@@ -2258,13 +2301,13 @@ static void glass(uint32_t base, const LAYER *l, const LIST *list, uint32_t *out
 
 					if (t->flags & GLASS_ALL)
 						fg = mix(under, fg, part);
-					if (bg == CELL_NOTHING)
+					if (NOTHING(bg))
 						;
 					else if (t->flags & GLASS_ALL || (abs((int)(bg >> 16) - t->key[0]) < 3
 					    && abs((int)(bg >> 8 & 255) - t->key[1]) < 3 && abs((int)(bg & 255) - t->key[2]) < 3))
 						bg = px_lit(mix(under, bg, part), r.light);
 				}
-				if (bg == CELL_NOTHING)
+				if (NOTHING(bg))
 					bg = *d & 0xffffff;
 				*d = note(l, x, y, (int)(d - out), fg, bg, under,
 				    t->opaque < 100 && t->flags & GLASS_ALL ? t->opaque * 256 / 100 : 256);
@@ -2367,6 +2410,17 @@ static FRAMED *framed_of(uint32_t base, int id, bool new)
 	return NULL;
 }
 
+/* a window that goes, and there is no picture of it yet */
+static bool fly_waits(uint32_t base, int id)
+{
+	int i;
+
+	for (i = 0; i < FLIES; i++)
+		if (flies[i].state && !flies[i].pic && flies[i].l.p && flies[i].base == base && flies[i].id == id)
+			return true;
+	return false;
+}
+
 /* windows that are not there any more; s NULL: all of that screen */
 static void framed_gone(uint32_t base, const SCREEN *s)
 {
@@ -2379,6 +2433,8 @@ static void framed_gone(uint32_t base, const SCREEN *s)
 		for (k = 0; s && k < s->n && s->l[k].id != framed[i].id; k++)
 			;
 		if (s && k < s->n)
+			continue;
+		if (s && fly_waits(base, framed[i].id))         /* its last picture is to have the frame, too */
 			continue;
 		for (k = 0; k < STRIPS; k++)
 			drop(&framed[i].strip[k]);
@@ -2770,7 +2826,7 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 			}
 			if (p[0] == L_FINE)
 				*d = note(l, x, y, (int)(d - out), layer_cell(l, x, y)->fg,
-				    layer_cell(l, x, y)->bg == CELL_NOTHING ? *d & 0xffffff : layer_cell(l, x, y)->bg, 0, 256);
+				    NOTHING(layer_cell(l, x, y)->bg) ? *d & 0xffffff : layer_cell(l, x, y)->bg, 0, 256);
 			else if (p[0] < L_INVERT)
 				*d = 0xff000000u | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 			else if (p[0] == L_INVERT)
@@ -3246,6 +3302,38 @@ static void water(const SCREEN *s, uint32_t *out, int width, int height, bool by
 			px_water(x, y, &o, out, was, r);
 }
 
+static uint32_t *notes, stamp;
+static int now_dots;
+
+/* the live picture, where it is seen: before all the rest */
+static const uint32_t *live_pic;
+static int live_w, live_h;
+static LAYER desk_l;                            /* the icons of this picture */
+static bool desk_now;
+
+static void live_below(uint32_t *out, int width, int height, bool by_gpu)
+{
+	STEP o;
+	int x, y;
+
+	if (!live_pic)
+		return;
+	memset(&o, 0, sizeof(o));
+	o.width = o.x2 = width;
+	o.height = o.y2 = height;
+	o.bw = live_w;
+	o.by = live_h;
+	o.stamp = stamp;
+	o.dots = now_dots;
+	o.base = !by_gpu || gpu_check;
+	if (by_gpu)
+		go(GPU_LIVE, &o, out, (void *)live_pic, notes, NULL, NULL, NULL);
+	else
+		for (y = 0; y < height; y++)
+			for (x = 0; x < width; x++)
+				px_live(x, y, &o, out, live_pic, NULL);
+}
+
 static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (*one)(const SCREEN *, const LAYER *, uint32_t *, int, int, bool, bool), bool by_gpu)
 {
 	struct fly *f;
@@ -3253,11 +3341,14 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 
 	if (s->icons)
 	{
-		LAYER *l = desk_icons(s, out, width, height);
+		LAYER *l = desk_now ? &desk_l : NULL;
 
+		live_below(out, width, height, by_gpu);
 		if (l)
 			one(s, l, out, width, height, true, true);
 	}
+	else
+		live_below(out, width, height, by_gpu);
 	/* what is below the water, and the waves on it */
 	for (above = 0; above < 2 * FLIES; above++)
 		for (i = 0; i < FLIES; i++)
@@ -3590,6 +3681,27 @@ void layer_compose(uint32_t base, uint32_t *out, int width, int height)
 	small_under(out, width, height, base);
 	if (!s)
 		return;
+	{
+		/* one live picture for a screen; without one the marks are only colours */
+		size_t i, n = (size_t)width * height;
+		int live = -1;
+		LAYER *l;
+
+		l = s->icons ? desk_icons(s, out, width, height) : NULL;
+		desk_now = l != NULL;
+		if (l)
+			desk_l = *l;
+		for (i = 0; i < n; i += 7)
+			if (out[i] >> 28 == 0xe)
+			{
+				live = out[i] >> 24 & 15;
+				break;
+			}
+		live_pic = live >= 0 ? live_background(live, width, height, &live_w, &live_h) : NULL;
+		if (!live_pic)
+			for (i = 0; i < n; i++)
+				out[i] |= 0xff000000u;
+	}
 	fly_on(s, out, width, height);
 	/* if the program does not want a window there: back after a moment */
 	for (i = 0; i < s->n; i++)
@@ -3671,6 +3783,12 @@ bool layer_covers(uint32_t base, int x, int y)
 			return true;
 	}
 	return s && y < s->dy;          /* the menu bar */
+}
+
+/* the one that the programs are on that get the mouse */
+void layer_active(uint32_t base)
+{
+	shown = base;
 }
 
 void layer_reset(void)

@@ -216,6 +216,8 @@ void demo_draw(VIEW *v)
         sglShow(demo_window);
         demo_shown = 1;
     }
+    else
+        s3_end(v);
 }
 
 

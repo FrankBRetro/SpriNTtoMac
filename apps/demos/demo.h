@@ -38,7 +38,7 @@ extern const int demo_makers;           /* those that can: 1 << MAKE_xxx, added 
 enum { MAKE_GPU, MAKE_MAC, MAKE_68030, MAKERS };
 
 /* for a demo that uses SprGL: it shows its picture by itself */
-extern short demo_window;
+extern short demo_window, demo_vdi;     /* what the VDI draws after sglShow() is on top */
 extern int demo_shown;                  /* set by demo_draw(): v->pix is not wanted */
 extern char demo_note[];                /* comes behind the pictures a second, 40 characters */
 extern void (*demo_over)(void);         /* called at the end */

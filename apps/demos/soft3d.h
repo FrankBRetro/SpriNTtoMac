@@ -18,9 +18,6 @@ typedef struct
     int points, faces;
     VEC *p, *n;                         /* points, and which way the surface looks there */
     int (*f)[3];
-    /* on the screen */
-    float *sx, *sy, *sz;
-    float *l, *s;                       /* light: matt, and the highlight */
 } MESH;
 
 typedef struct { float r, g, b, shine; } PAINT;         /* 0 to 1 */
@@ -31,6 +28,7 @@ MESH *mesh_grid(int u, int v, void (*at)(float u, float v, VEC *p));    /* 0 to 
 
 void pose_turn(POSE *p, float ax, float ay, float az);
 void s3_begin(VIEW *v);
-void s3_draw(VIEW *v, MESH *m, const POSE *p, const PAINT *c, int flat);
+void s3_draw(VIEW *v, MESH *m, const POSE *p, const PAINT *c, int flat);        /* c has to stay */
+void s3_end(VIEW *v);                   /* now all of it is drawn, by all processors */
 
 #endif

@@ -6,6 +6,7 @@
  */
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "gpu.h"
 
 const GPU *gpu;
@@ -26,6 +27,16 @@ void gpu_drop(void *p)
 }
 
 /* ---- the tests: as the GPU has it, nothing is done before finish() ---- */
+
+static uint64_t spent[GPU_FOR];
+
+static uint64_t now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000000u + t.tv_nsec;
+}
 
 typedef struct
 {
@@ -64,6 +75,7 @@ static bool soft_step(int what, const STEP *o, void *const *room, int rooms)
 
 static bool soft_finish(void)
 {
+	uint64_t t = now();
 	int i, x, y;
 
 	for (i = 0; i < todos; i++)
@@ -85,11 +97,41 @@ static bool soft_finish(void)
 				case GPU_ONCE:   px_once(x, y, o, r[0], r[1]); break;
 				case GPU_FLY:    px_fly(x, y, o, r[0], r[1]); break;
 				case GPU_KEEP:   px_keep(x, y, o, r[0], r[1]); break;
+				case GPU_LIVE:   px_live(x, y, o, r[0], r[1], r[2]); break;
 				case GPU_WATER:  px_water(x, y, o, r[0], r[1], r[2]); break;
 				}
 	}
+	spent[FOR_WINDOWS] += now() - t;
 	todos = 0;
 	return true;
 }
 
-const GPU gpu_soft = { malloc, free, soft_begin, soft_step, soft_finish };
+static void *soft_scene(int n, const LIVEPIC *s, uint32_t *to)
+{
+	static int ticket;
+	uint64_t t = now();
+
+	live_soft(n, s, to);
+	spent[FOR_LIVE] += now() - t;
+	return &ticket;
+}
+
+static bool soft_no_scene(int n)
+{
+	(void)n;
+	return false;
+}
+
+static void soft_use(GPUUSE *u)
+{
+	memcpy(u->ns, spent, sizeof(spent));
+	strcpy(u->name, "a test");
+}
+
+static int soft_state(void *ticket)
+{
+	(void)ticket;
+	return 1;
+}
+
+const GPU gpu_soft = { malloc, free, soft_begin, soft_step, soft_finish, soft_scene, soft_no_scene, soft_use, soft_state };

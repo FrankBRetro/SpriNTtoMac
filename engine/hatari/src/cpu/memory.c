@@ -1920,6 +1920,18 @@ void SprintHost_WorkerBanks(void)
 }
 #endif
 
+#if SPRINT_HOST
+/* for newcpu.c: where that is in the Mac's memory; NULL if it is not RAM */
+uae_u8 *sprint_ram(uaecptr a, int size)
+{
+	addrbank *b = &get_mem_bank(a);
+
+	if ((b != &STmem_bank && b != &TTmem_bank) || (size > 1 && (a & 1)))
+		return NULL;
+	return STmemory + a;
+}
+#endif
+
 #ifdef SPRINT_JIT
 /* what compiled code may use itself; not what only the supervisor may, or hardware */
 static void sprint_map(uaecptr addr, addrbank *bank)

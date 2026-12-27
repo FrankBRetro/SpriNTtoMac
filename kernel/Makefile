@@ -48,10 +48,14 @@ install: sprint.prg
 	mkdir -p ../system/AUTO
 	cp sprint.prg ../system/AUTO/SPRINT.PRG
 
-tests: tests/smptest.tos tests/nettest.tos tests/audtest.tos tests/ringtest.tos
+tests: tests/smptest.tos tests/nettest.tos tests/audtest.tos tests/ringtest.tos tests/thrsmp.tos
 
 tests/smptest.tos: tests/smptest.c
 	$(CC) -m68030 -m68881 -O2 -Wall -s -o $@ $<
+
+SPRTHRD := ../../sprint/include
+tests/thrsmp.tos: tests/thrsmp.c
+	$(CC) -m68030 -O2 -Wall -s -I$(SPRTHRD) -o $@ $< $(SPRTHRD)/sprthrd.c $(SPRTHRD)/sprthrd.S
 
 tests/%.tos: tests/%.c spraudio.h
 	$(CC) -m68000 -O2 -Wall -s -I. -o $@ $<

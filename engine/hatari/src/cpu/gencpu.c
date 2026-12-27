@@ -3945,6 +3945,17 @@ static void genamode2 (amodes mode, const char *reg, wordsizes size, const char 
 	genamode2x (mode, reg, size, name, getv, movem, flags, -1);
 }
 
+/* the plain tables, which SpriNTtoMac uses: see sprint_tas() in newcpu.c */
+static int sprint_atomic(void)
+{
+#if SPRINT_HOST
+	return cpu_level >= 2 && !using_prefetch && !using_prefetch_020 && !using_mmu && !using_ce && !using_ce020
+		&& using_indirect <= 0 && !using_test;
+#else
+	return 0;
+#endif
+}
+
 static void genamode(struct instr *curi, amodes mode, const char *reg, wordsizes size, const char *name, int getv, int movem, int flags)
 {
 	int oldfixup = mmufixupstate;
@@ -8979,6 +8990,26 @@ bccl_not68020:
 		trace_t0_68040_only();
 		break;
 	case i_CAS:
+		if (sprint_atomic()) {
+			/* SpriNTtoMac: one step also for the other processors */
+			disable_noflags = 1;
+			genamode(curi, curi->smode, "srcreg", curi->size, "src", 1, 0, 0);
+			genamode(curi, curi->dmode, "dstreg", curi->size, "dst", 2, 0, 0);
+			fill_prefetch_0();
+			out("int ru = (src >> 6) & 7;\n");
+			out("int rc = src & 7;\n");
+			out("uae_s%d dst = sprint_cas(dsta, m68k_dreg(regs, rc), m68k_dreg(regs, ru), %d);\n",
+				curi->size == sz_byte ? 8 : curi->size == sz_word ? 16 : 32, curi->size == sz_byte ? 1 : curi->size == sz_word ? 2 : 4);
+			genflags(flag_cmp, curi->size, "newv", "m68k_dreg(regs, rc)", "dst");
+			out("if (!GET_ZFLG())\n");
+			if (curi->size == sz_byte)
+				out("m68k_dreg(regs, rc) = (m68k_dreg(regs, rc) & ~0xff) | (dst & 0xff);\n");
+			else if (curi->size == sz_word)
+				out("m68k_dreg(regs, rc) = (m68k_dreg(regs, rc) & ~0xffff) | (dst & 0xffff);\n");
+			else
+				out("m68k_dreg(regs, rc) = dst;\n");
+			break;
+		}
 		{
 			disable_noflags = 1;
 			genamode(curi, curi->smode, "srcreg", curi->size, "src", 1, 0, GF_LRMW);
@@ -9351,6 +9382,13 @@ bccl_not68020:
 				addcycles000_nonce(4);
 				out("}\n");
 			}
+			fill_prefetch_next();
+		} else if (sprint_atomic() && !isreg(curi->smode)) {
+			genamode(curi, curi->smode, "srcreg", curi->size, "src", 2, 0, 0);
+			out("uae_s8 src = sprint_tas(srca);\n");	/* one step also for the other processors */
+			genflags(flag_logical, curi->size, "src", "", "");
+			if (next_cpu_level < 2)
+				next_cpu_level = 2 - 1;
 			fill_prefetch_next();
 		} else {
 			genamode(curi, curi->smode, "srcreg", curi->size, "src", 1, 0, GF_LRMW);

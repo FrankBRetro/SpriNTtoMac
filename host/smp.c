@@ -67,6 +67,7 @@ typedef struct
 	atomic_uint done;               /* counts the programs that came back */
 	atomic_int first_waits;         /* the first processor needs a byte in its pipe */
 	atomic_int hold;
+	volatile int lock;              /* the engine's, for a CAS where the Mac has none */
 	atomic_uint code;               /* counts the times that code may have changed */
 	CPU cpu[MOST];
 } SHARED;
@@ -136,7 +137,7 @@ uint8_t *SprintHost_Memory(void)
 	if (p == MAP_FAILED)
 		others = 0;
 	else
-		shared = p;
+		shared = p, SprintHost_Lock = &shared->lock;
 	return base;
 }
 
@@ -560,6 +561,7 @@ void smp_main(int argc, const char *const *argv)
 	if (p == MAP_FAILED)
 		_exit(1);
 	shared = p;
+	SprintHost_Lock = &shared->lock;
 	SprintHost_WorkerInit();
 	work(&shared->cpu[n]);
 }

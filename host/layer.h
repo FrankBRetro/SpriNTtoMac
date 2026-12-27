@@ -40,7 +40,10 @@ typedef struct
 } CELL;
 
 #define CELL_SHAPE 0x01000000u
-#define CELL_NOTHING 0x02000000u        /* as bg: nobody has drawn there, one sees what is below the window */
+/* as bg: nobody has drawn there, one sees what is below the window.  On the desktop: the live picture,
+ * bits 4 to 7 of the first byte are its number, and the rest is what the machine has as its colour */
+#define CELL_NOTHING 0x02000000u
+#define NOTHING(bg) (((bg) >> 24 & 15) == 2)
 
 typedef struct
 {
@@ -84,6 +87,7 @@ bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height);
 void layer_compose(uint32_t base, uint32_t *out, int width, int height);
 const LAYER *layer_window(uint32_t base, int id);
 bool layer_covers(uint32_t base, int x, int y);
+void layer_active(uint32_t base);
 void layer_reset(void);
 void layer_real_time(void);              /* what moves goes by the clock, not by the pictures */
 int layer_who(void);                    /* the number of the running process */

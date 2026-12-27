@@ -11,6 +11,7 @@
 #include "fpu.h"
 #include "pot.h"
 #include "gltools.h"
+#include "crew.h"
 
 const char demo_name[] = "Teapot";
 const int demo_w = 340, demo_h = 280, demo_depth = 1, demo_glass = 25;
@@ -105,7 +106,10 @@ static void note(void)
     demo_note[0] = 0;
     if (pots > 1)
         sprintf(demo_note, "  %d teapots", pots);
-    strcat(demo_note, who[gpu <= 0 ? 0 : sglIsGPU() ? 1 : 2]);
+    if (gpu <= 0 && crew_size() > 1)
+        sprintf(demo_note + strlen(demo_note), "  %d x 68030  (S: GPU)", crew_size());
+    else
+        strcat(demo_note, who[gpu <= 0 ? 0 : sglIsGPU() ? 1 : 2]);
 }
 
 
@@ -223,6 +227,7 @@ void demo_draw(VIEW *v)
         p.at = one[i].at;
         s3_draw(v, pot, &p, &one[i].paint, facets);
     }
+    s3_end(v);
 }
 
 

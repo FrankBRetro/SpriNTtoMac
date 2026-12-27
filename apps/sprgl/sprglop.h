@@ -15,6 +15,10 @@
  *   GLN_COPY, context, screen, x << 16 | y (of the picture), x1 << 16 | y1, x2 << 16 | y2 (what part)
  *   GLN_CLOSE, context
  *   GLN_INFO, context, 0               1: a GPU draws; 0: the processor.  1: triangles of the last picture
+ *   GLN_SCENE, context, address        a live picture (host/scenes) in place of a drawing: nine longs, the scene,
+ *                                      w, h, time in ms, time of day 0 to 1000 or -1, quality 1 to 3, turn and
+ *                                      look -1000 to 1000, 1: by the processor.  0: not yet; 1: there is a
+ *                                      picture for GLN_COPY, 2: and it is a new one
  *   GLN_BY, context, 0 or 1            1: by the GPU, if there is one; 0: by the processor
  *
  * A command is a long, its number << 16 | how many longs follow, and these.  f: a float, as the 68k has it.
@@ -24,7 +28,7 @@
 
 #define GL_FEATURE 112
 
-enum { GLN_THERE, GLN_OPEN, GLN_RUN, GLN_SHOW, GLN_COPY, GLN_CLOSE, GLN_INFO, GLN_BY };
+enum { GLN_THERE, GLN_OPEN, GLN_RUN, GLN_SHOW, GLN_COPY, GLN_CLOSE, GLN_INFO, GLN_BY, GLN_SCENE };
 
 enum
 {

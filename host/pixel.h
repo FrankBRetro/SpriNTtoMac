@@ -168,7 +168,7 @@ FN int px_near(uint a, uint b)
 FN int px_five(OWN const int *s) { return (s[-2] + 2 * s[-1] + 3 * s[0] + 2 * s[1] + s[2] + 4) / 9; }
 
 #define F_SHAPE(c) ((c).fg >> 24 == 1u)
-#define F_NOTHING(c) ((c).bg >> 24 == 2u)       /* the window has nothing below the shape */
+#define F_NOTHING(c) (((c).bg >> 24 & 15u) == 2u)       /* the window has nothing below the shape */
 
 /* one quarter of a shape's pixel.  part: how much of its own colour one sees, of 256 */
 FN uint px_quarter(DEV const FINECELL *f, int k, int j, uint bg, uint under, int part)
@@ -557,6 +557,44 @@ FN void px_fly(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *pic)
 	if (seen)
 		*d = 0xff000000u | px_mix(*d, px_mix(r / seen << 16 | g / seen << 8 | b / seen, o->tint, o->soft),
 		                          (int)seen * o->parts / 16);
+}
+
+/* the live picture: bw x by of its pixels, below what has been drawn there (live.h).  base: no finer parts */
+FN uint px_of(DEV const uint *p, FIX STEP *o, int x, int y)
+{
+	return p[(y < 0 ? 0 : y >= o->by ? o->by - 1 : y) * o->bw + (x < 0 ? 0 : x >= o->bw ? o->bw - 1 : x)];
+}
+
+FN void px_live(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DEV uint *note)
+{
+	DEV uint *d = out + y * o->width + x, *n = note + (y * o->width + x) * NOTE;
+	uint rb = 0x20002u, g = 2u, v;
+	int k;
+
+	if (*d >> 28 != 0xeu)
+		return;
+	for (k = 0; k < 4; k++)
+	{
+		/* where the middle of this quarter is, in 256ths of its pixels */
+		int px = (int)(((float)(x * 4 + (k & 1) * 2 + 1) * (float)o->bw / (float)(o->width * 4) - 0.5f) * 256.0f + 256.0f) - 256;
+		int py = (int)(((float)(y * 4 + (k >> 1) * 2 + 1) * (float)o->by / (float)(o->height * 4) - 0.5f) * 256.0f + 256.0f) - 256;
+		int ax = px >> 8, ay = py >> 8;
+
+		v = px_mix(px_mix(px_of(p, o, ax, ay), px_of(p, o, ax + 1, ay), px & 255),
+		           px_mix(px_of(p, o, ax, ay + 1), px_of(p, o, ax + 1, ay + 1), px & 255), py & 255) & 0xffffffu;
+		rb += v & 0xff00ffu;
+		g += v >> 8 & 0xffu;
+		if (!o->base)
+			n[2 + k] = 0xff000000u | v;
+	}
+	v = 0xff000000u | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
+	*d = v;
+	if (o->base)
+		return;
+	n[0] = o->stamp;
+	n[1] = v;
+	if (o->dots < 2)
+		n[2] = v;
 }
 
 FN void px_keep(int x, int y, FIX STEP *o, DEV const uint *out, DEV uint *to)

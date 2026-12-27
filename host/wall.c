@@ -18,6 +18,7 @@
 #include "configuration.h"
 #include "stMemory.h"
 #include "wall.h"
+#include "live.h"
 
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
@@ -200,6 +201,32 @@ static int picture(int n, uint32_t addr, int w, int h, int planes, int how)
 
 	if (!names)
 		look();
+	if (n >= names && n < names + live_scenes() && w > 0 && h > 0 && w <= 8192 && h <= 8192 && (planes == 16 || planes == 32))
+	{
+		/* a still one, in half the size; the marks say where the live one is seen */
+		LIVEPIC s = { (w + 1) / 2, (h + 1) / 2, 40, 0.35f, 1, 0, 0 };
+		uint32_t *half = malloc((size_t)s.w * s.h * 4);
+
+		d = memory(addr, (int64_t)w * h * bytes);
+		if (!d || !half)
+		{
+			free(half);
+			return 0;
+		}
+		live_soft(n - names, &s, half);
+		for (y = 0; y < h; y++)
+			for (x = 0; x < w; x++, d += bytes)
+			{
+				uint32_t v = half[(size_t)(y / 2) * s.w + x / 2];
+				uint8_t c[3] = { v >> 16, v >> 8, v };
+
+				put(d, c, planes);
+				if (planes == 32)
+					d[0] = 0xe0 + (n - names);
+			}
+		free(half);
+		return n + 1;
+	}
 	if (!names || w < 1 || h < 1 || w > 8192 || h > 8192 || (planes != 16 && planes != 32))
 		return 0;
 	d = memory(addr, (int64_t)w * h * bytes);
@@ -286,10 +313,15 @@ bool wall_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	switch (what)
 	{
 	case MV_WALLS:
-		*ret = look();
+		*ret = look() + live_scenes();          /* the live ones come last */
 		break;
 	case MV_WALLNAME:
 		d = memory(a[1], (int)a[2]);
+		if (d && a[0] >= (uint32_t)names && a[0] < (uint32_t)(names + live_scenes()))
+		{
+			snprintf((char *)d, a[2], "%s", live_name((int)a[0] - names));
+			*ret = 1;
+		}
 		if (!d || a[0] >= (uint32_t)names)
 			break;
 		snprintf((char *)d, a[2], "%s", name[a[0]]);

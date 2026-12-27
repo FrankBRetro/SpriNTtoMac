@@ -1037,4 +1037,10 @@ extern FILE *console_out_FILE;
 const struct cputbl *uaegetjitcputbl(void);
 const struct cputbl *getjitcputbl(int cpulvl, int direct);
 
+#if SPRINT_HOST
+extern uae_u8 *sprint_ram(uaecptr a, int size);	/* memory.c */
+extern uae_u8 sprint_tas(uaecptr a);
+extern uae_u32 sprint_cas(uaecptr a, uae_u32 c, uae_u32 n, int size);
+#endif
+
 #endif /* UAE_NEWCPU_H */

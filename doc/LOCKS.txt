@@ -66,13 +66,13 @@ In this order, by what B and A come back for:
 b, c and d are what the shell needs, e and f the desktop.  One thing is not to be had: two programs
 in one supervisor routine of a driver or of the TOS.  Those stay on the first processor.
 
-THREADS on several processors (now all threads of a program stay on the first one): possible once tas is one
-step and the program says that it is made for it, a flag for spr_thread().  "addq.l #1,x" in two
-threads at once is wrong there, and right on an ST.
+THREADS on several processors: done, 27 December.  TAS and CAS are one step in the engine
+(sprint_tas() and sprint_cas() in newcpu.c), and the program says THREAD_PARALLEL to
+spr_thread().  "addq.l #1,x" in two threads at once is wrong there, and right on an ST.
 
 ORDER
 1. per-processor page, and (a): small, shows whether the idea carries          after the release
-2. tas, the locks, (c) and (b): B again
+2. the locks (tas is there now), (c) and (b): B again
 3. (d), where most of B's kernel time is
-4. (e), then threads, then (f)
+4. (e), then (f)
 After each step: SMPTEST, SPRTEST, AESUI, AESMT, AESCONF, and B for an hour.

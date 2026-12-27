@@ -167,27 +167,61 @@ void sglClose(void)
 }
 
 
-void sglShow(short window)
+/* the picture that is there goes into the window */
+static void picture(short window, const GRECT *work)
 {
-    GRECT work, r;
+    GRECT r;
     long screen = (long)Logbase();
 
-    if (!context)
-        return;
-    flush();
-    wind_get(window, WF_WORKXYWH, &work.g_x, &work.g_y, &work.g_w, &work.g_h);
-    if (!mac(GLN_SHOW, work.g_w, work.g_h, 0, 0, 0))
-        return;
     wind_update(BEG_UPDATE);
     wind_get(window, WF_FIRSTXYWH, &r.g_x, &r.g_y, &r.g_w, &r.g_h);
     while (r.g_w && r.g_h)
     {
-        mac(GLN_COPY, screen, ((long)work.g_x << 16) | (unsigned short)work.g_y,
+        mac(GLN_COPY, screen, ((long)work->g_x << 16) | (unsigned short)work->g_y,
             ((long)r.g_x << 16) | (unsigned short)r.g_y,
             ((long)(r.g_x + r.g_w - 1) << 16) | (unsigned short)(r.g_y + r.g_h - 1), 0);
         wind_get(window, WF_NEXTXYWH, &r.g_x, &r.g_y, &r.g_w, &r.g_h);
     }
     wind_update(END_UPDATE);
+}
+
+
+void sglShow(short window)
+{
+    GRECT work;
+
+    if (!context)
+        return;
+    flush();
+    wind_get(window, WF_WORKXYWH, &work.g_x, &work.g_y, &work.g_w, &work.g_h);
+    if (mac(GLN_SHOW, work.g_w, work.g_h, 0, 0, 0))
+        picture(window, &work);
+}
+
+
+int sglScene(short window, int scene, double seconds, double day, int quality, double turn, double look, int by_processor)
+{
+    static LONGWORD p[9];
+    GRECT work;
+    int is;
+
+    if (!context)
+        return 0;
+    wind_get(window, WF_WORKXYWH, &work.g_x, &work.g_y, &work.g_w, &work.g_h);
+    p[0] = scene;
+    p[1] = work.g_w;
+    p[2] = work.g_h;
+    p[3] = (LONGWORD)(seconds * 1000);
+    p[4] = day < 0 ? -1 : (LONGWORD)(day * 1000);
+    p[5] = quality;
+    p[6] = (LONGWORD)(turn * 1000);
+    p[7] = (LONGWORD)(look * 1000);
+    p[8] = by_processor;
+    is = (int)mac(GLN_SCENE, (long)p, 0, 0, 0, 0);
+    if (is > 1)
+        picture(window, &work);
+
+    return is;
 }
 
 

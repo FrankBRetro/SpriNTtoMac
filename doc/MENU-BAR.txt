@@ -30,3 +30,10 @@ sprint/acc/procbar.c does it like that.
 
 GEMDOS 0x1fe, spr_list(short what, void *buf, short max), is for meters: see
 src/kernfs.c and struct plist in src/sprint.h of SpriNT.
+
+GPU PULSE
+
+GPUPULSE.APP (sprint/acc/pulse.c with -DGPU) has four bars: how much of its time the Mac's GPU
+works for SpriNTtoMac, in all, for the windows, for 3D in programs, and for the live picture
+of the desktop.  What other programs of the Mac do with the GPU is not in it.  A bar that is
+full would be all of the time.  The host gives the numbers: MV_GPU in host/layer.c.

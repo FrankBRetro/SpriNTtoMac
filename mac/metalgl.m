@@ -203,6 +203,7 @@ static bool metal_draw(void *own, const SCENE *s)
 		 sourceSize:MTLSizeMake(s->w, s->h, 1) toBuffer:g->out[turn] destinationOffset:0
 		 destinationBytesPerRow:(NSUInteger)s->w * 4 destinationBytesPerImage:(NSUInteger)s->w * s->h * 4];
 		[b endEncoding];
+		[order addCompletedHandler:^(id<MTLCommandBuffer> x) { metal_spent(FOR_3D, x); }];
 		[order commit];
 		g->order[turn] = order;
 	}

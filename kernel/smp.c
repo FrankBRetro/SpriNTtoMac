@@ -31,7 +31,9 @@
  * Two programs in user mode at the same time are nothing new for them: the clock
  * interrupt may switch between them after any instruction.  It is only new
  * for those that share memory (threads made with Pexec 4 and 104, Pvfork, Pfork,
- * U:\SHM): "addq.w #1,x" is no longer one step.  They all stay here.
+ * U:\SHM): "addq.w #1,x" is no longer one step.  They all stay here.  Threads made with
+ * spr_thread() may go if the program has said THREAD_PARALLEL: TAS and CAS are one
+ * step on this machine for all processors, and a barrier (engine: sprint_tas()).
  *
  * On any other machine there is no such feature and smp_others stays 0.
  */
@@ -165,7 +167,7 @@ static short alone(struct proc *p)
 {
     short i;
 
-    if (p->tk->users > 1)
+    if (p->tk->users > 1 && !p->tk->parallel)
         return 0;
     for (i = 0; i < p->tk->nmem; i++)
         if (p->tk->mem[i].reg->links > 1 || (p->tk->mem[i].reg->flags & M_FORKED))

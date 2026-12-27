@@ -445,6 +445,8 @@ long spr_thread(ulong entry, long arg, ulong stack, long size, long flags)
             m_free(own);
         return ENSMEM;
     }
+    if (flags & THREAD_PARALLEL)
+        tk->parallel = 1;           /* all of them, also the first one */
     c->tstack = (void *)own;
     c->leader = lead;
     c->tgid = lead->pid;

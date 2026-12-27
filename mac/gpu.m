@@ -20,7 +20,7 @@ static id<MTLCommandQueue> queue, screen_queue;
 static id<MTLComputePipelineState> program[GPU_STEPS];
 static id<MTLRenderPipelineState> show;
 static NSString *const name[GPU_STEPS] =
-	{ @"plain", @"smaller", @"across", @"downwards", @"glass", @"bar", @"twice", @"once", @"fly", @"keep", @"water" };
+	{ @"plain", @"smaller", @"across", @"downwards", @"glass", @"bar", @"twice", @"once", @"fly", @"keep", @"water", @"live" };
 
 /* ---- memory ---- */
 
@@ -87,6 +87,30 @@ static void no_room(void *p)
 	pthread_mutex_unlock(&lock);
 }
 
+/* ---- how busy it is ---- */
+
+static _Atomic uint64_t spent[GPU_FOR];
+
+void metal_spent(int what, id<MTLCommandBuffer> o)
+{
+	double t = o.GPUEndTime - o.GPUStartTime;
+
+	if (t > 0 && t < 10)
+		spent[what] += (uint64_t)(t * 1e9);
+}
+
+static void use(GPUUSE *u)
+{
+	int i;
+
+	@autoreleasepool
+	{
+		for (i = 0; i < GPU_FOR; i++)
+			u->ns[i] = spent[i];
+		snprintf(u->name, sizeof(u->name), "%s", device.name.UTF8String);
+	}
+}
+
 /* ---- the steps ---- */
 
 static id<MTLCommandBuffer> order;
@@ -140,6 +164,7 @@ static bool finish(void)
 		[order commit];
 		[order waitUntilCompleted];
 		good = order.status == MTLCommandBufferStatusCompleted;
+		metal_spent(FOR_WINDOWS, order);
 		if (!good)
 		{
 			NSLog(@"GPU: %@: the processor goes on without it", order.error);
@@ -151,7 +176,117 @@ static bool finish(void)
 	return good;
 }
 
-static const GPU metal = { new_room, no_room, begin, step, finish };
+/* ---- live pictures: host/scenes/ ----
+ *
+ * Each one is a program of its own, translated when it is asked for the first time.  They have a
+ * queue of their own, and nobody waits for them.
+ */
+
+#define SCENES 16
+
+static NSString *resources;
+static id<MTLCommandQueue> scene_queue;
+static __strong id<MTLComputePipelineState> scene_program[SCENES];
+static _Atomic int scene_ready[SCENES];                 /* 0: not asked for, 1: being translated, 2: there, -1: it failed */
+
+@interface Ticket : NSObject
+{
+@public
+	id<MTLCommandBuffer> order;
+}
+@end
+
+@implementation Ticket
+@end
+
+static void translate(int n)
+{
+	NSString *folder = [resources stringByAppendingPathComponent:@"scenes"], *file = [NSString stringWithUTF8String:live_file(n)];
+	NSString *a = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:@"scene.h"] encoding:NSUTF8StringEncoding error:nil];
+	NSString *b = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:[file stringByAppendingString:@".h"]]
+	               encoding:NSUTF8StringEncoding error:nil];
+	NSString *all = @"\nkernel void picture(uint2 g [[thread_position_in_grid]], constant live::LIVE &s [[buffer(0)]], device uint *to [[buffer(1)]])\n"
+	                 "{\n"
+	                 "	float2 p = float2((float(g.x) * 2.0f + 1.0f - float(s.w)) / float(s.h), 1.0f - (float(g.y) * 2.0f + 1.0f) / float(s.h));\n"
+	                 "	float3 c = clamp(live::scene(p, s), 0.0f, 1.0f) * 255.0f + 0.5f;\n"
+	                 "	to[g.y * uint(s.w) + g.x] = 0xff000000u | uint(c.x) << 16 | uint(c.y) << 8 | uint(c.z);\n"
+	                 "}\n";
+
+	scene_ready[n] = 1;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		NSError *e = nil;
+		id<MTLLibrary> l = nil;
+		id<MTLFunction> k;
+
+		if (a && b)
+			l = [device newLibraryWithSource:[NSString stringWithFormat:@"%@\nnamespace live\n{\n%@\n}\n%@", a, b, all] options:nil error:&e];
+		k = [l newFunctionWithName:@"picture"];
+		if (k)
+			scene_program[n] = [device newComputePipelineStateWithFunction:k error:&e];
+		if (!scene_program[n])
+			NSLog(@"GPU: live picture %@: %@", file, e.localizedDescription);
+		scene_ready[n] = scene_program[n] ? 2 : -1;
+	});
+}
+
+static void *new_scene(int n, const LIVEPIC *s, uint32_t *to)
+{
+	Ticket *t;
+
+	if (n < 0 || n >= SCENES || scene_ready[n] < 0)
+		return NULL;
+	if (scene_ready[n] < 2)
+	{
+		/* all of them at once: then the next one is there when the user wants it */
+		if (!scene_ready[n])
+			for (int i = 0; i < live_scenes() && i < SCENES; i++)
+				if (!scene_ready[i])
+					translate(i);
+		return NULL;
+	}
+	@autoreleasepool
+	{
+		id<MTLComputePipelineState> p = scene_program[n];
+		id<MTLComputeCommandEncoder> e;
+		NSUInteger w = p.threadExecutionWidth;
+		size_t at = 0;
+		id<MTLBuffer> b = metal_find(to, &at);
+
+		if (!b)
+			return NULL;
+		t = [Ticket new];
+		t->order = [scene_queue commandBuffer];
+		e = [t->order computeCommandEncoder];
+		[e setComputePipelineState:p];
+		[e setBytes:s length:sizeof(*s) atIndex:0];
+		[e setBuffer:b offset:at atIndex:1];
+		[e dispatchThreads:MTLSizeMake(s->w, s->h, 1) threadsPerThreadgroup:MTLSizeMake(w, p.maxTotalThreadsPerThreadgroup / w, 1)];
+		[e endEncoding];
+		[t->order addCompletedHandler:^(id<MTLCommandBuffer> x) { metal_spent(FOR_LIVE, x); }];
+		[t->order commit];
+	}
+	return (void *)CFBridgingRetain(t);
+}
+
+static bool no_scene(int n)
+{
+	return n < 0 || n >= SCENES || scene_ready[n] < 0;
+}
+
+static int state_of_scene(void *ticket)
+{
+	Ticket *t = (__bridge Ticket *)ticket;
+	MTLCommandBufferStatus s = t->order.status;
+
+	if (s != MTLCommandBufferStatusCompleted && s != MTLCommandBufferStatusError)
+		return 0;
+	if (s == MTLCommandBufferStatusError)
+		NSLog(@"GPU: live picture: %@", t->order.error);
+	CFBridgingRelease(ticket);
+	return s == MTLCommandBufferStatusCompleted ? 1 : -1;
+}
+
+static const GPU metal = { new_room, no_room, begin, step, finish, new_scene, no_scene, use, state_of_scene };
 
 /* ---- the picture ---- */
 
@@ -205,7 +340,7 @@ bool metal_show(CAMetalLayer *l, uint32_t *pixels, int w, int h, NSSize size, bo
 	[e setFragmentBuffer:b offset:at atIndex:1];
 	[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	[e endEncoding];
-	[c addCompletedHandler:^(id<MTLCommandBuffer> x) { (void)x; done(); }];
+	[c addCompletedHandler:^(id<MTLCommandBuffer> x) { metal_spent(FOR_WINDOWS, x); done(); }];
 	[c presentDrawable:d];
 	[c commit];
 	return true;
@@ -257,6 +392,8 @@ bool metal_start(NSString *res)
 		return give_up(err.localizedDescription);
 	queue = [device newCommandQueue];
 	screen_queue = [device newCommandQueue];
+	scene_queue = [device newCommandQueue];
+	resources = res;
 	NSLog(@"GPU: %@", device.name);
 	gpu = &metal;
 	if (!metal_gl_start(device, res))

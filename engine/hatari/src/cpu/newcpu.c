@@ -1952,7 +1952,7 @@ static uae_u32 opcode_swap(uae_u16 opcode)
 {
 	if (!need_opcode_swap)
 		return opcode;
-	return do_byteswap_16(opcode);
+	return __builtin_bswap16(opcode);
 }
 
 uae_u32 REGPARAM2 op_illg_1(uae_u32 opcode)
@@ -2151,7 +2151,7 @@ static void build_cpufunctbl (void)
 		cpuop_func **tmp = xmalloc(cpuop_func*, 65536);
 		memcpy(tmp, cpufunctbl, sizeof(cpuop_func*) * 65536);
 		for (int i = 0; i < 65536; i++) {
-			int offset = do_byteswap_16(i);
+			int offset = __builtin_bswap16(i);
 			cpufunctbl[offset] = tmp[i];
 		}
 		xfree(tmp);
@@ -6124,7 +6124,7 @@ static uae_u32 get_jit_opcode(void)
 	if (currprefs.cpu_compatible) {
 		opcode = get_word_020_prefetchf(m68k_getpc());
 #ifdef HAVE_GET_WORD_UNSWAPPED
-		opcode = do_byteswap_16(opcode);
+		opcode = __builtin_bswap16(opcode);
 #endif
 	} else {
 #ifdef HAVE_GET_WORD_UNSWAPPED
@@ -7847,6 +7847,136 @@ static void m68k_run_sprint_jit(void)
 		}
 		ENDTRY
 	}
+}
+#endif
+
+#if SPRINT_HOST
+/* ---- TAS and CAS: one step also for the other processors, in memory that they share ----
+ *
+ * And a barrier for all other memory, before and after it: what was written in
+ * there is seen by the next one that has the lock, also if it is freed by a plain MOVE.
+ */
+uae_u8 sprint_tas(uaecptr a)
+{
+	uae_u8 *p = sprint_ram(a, 1), v;
+
+	if (!p)
+	{
+		v = get_byte(a);
+		put_byte(a, v | 0x80);
+		return v;
+	}
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	v = __atomic_fetch_or(p, 0x80, __ATOMIC_SEQ_CST);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	return v;
+}
+
+/*
+ * CAS.L and CAS.W at any even address: the 68k's compilers only align to 2 bytes.  An x86 can
+ * do that; an ARM where the 16 bytes around it are aligned.  Over the end of those there is
+ * a lock, which is right against other CASes, but not against a plain MOVE there.
+ */
+extern volatile int *SprintHost_Lock;
+
+static bool sprint_change(uae_u8 *p, uae_u32 *was, uae_u32 n, int size)
+{
+#if defined(__aarch64__)
+	uintptr_t at = (uintptr_t)p & 15;
+	uint8_t *line = p - at;
+	union { uint8_t b[16]; uint64_t q[2]; } old, new;
+	uae_u32 v = 0;
+	int bad;
+
+	if (at + size > 16)
+	{
+		static volatile int own;
+		volatile int *lock = SprintHost_Lock ? SprintHost_Lock : &own;
+		bool same;
+
+		while (__atomic_exchange_n(lock, 1, __ATOMIC_SEQ_CST))
+			__asm__ volatile ("yield");
+		memcpy(&v, p, size);
+		same = v == *was;
+		if (same)
+			memcpy(p, &n, size);
+		*was = v;
+		__atomic_store_n(lock, 0, __ATOMIC_SEQ_CST);
+		return same;
+	}
+	do
+	{
+		__asm__ volatile ("ldaxp %0, %1, [%2]" : "=&r"(old.q[0]), "=&r"(old.q[1]) : "r"(line) : "memory");
+		v = 0;
+		memcpy(&v, old.b + at, size);
+		new = old;
+		if (v == *was)
+			memcpy(new.b + at, &n, size);
+		/* also if it is not the same: only then what was read is one step */
+		__asm__ volatile ("stlxp %w0, %1, %2, [%3]" : "=&r"(bad) : "r"(new.q[0]), "r"(new.q[1]), "r"(line) : "memory");
+	}
+	while (bad);
+	if (v == *was)
+		return true;
+	*was = v;
+	return false;
+#else
+	if (size == 2)
+	{
+		uae_u16 w = *was;
+		bool r = __atomic_compare_exchange_n((uae_u16 *)p, &w, (uae_u16)n, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+
+		*was = w;
+		return r;
+	}
+	return __atomic_compare_exchange_n((uae_u32 *)p, was, n, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+#endif
+}
+
+volatile int *SprintHost_Lock;		/* in memory that all processors have */
+
+/* what was there; now it is n if that was c */
+uae_u32 sprint_cas(uaecptr a, uae_u32 c, uae_u32 n, int size)
+{
+	uae_u8 *p = sprint_ram(a, size);
+	uae_u32 v;
+
+	if (!p)
+	{
+		v = size == 1 ? get_byte(a) : size == 2 ? get_word(a) : get_long(a);
+		if (((v ^ c) << (32 - 8 * size)) == 0)
+		{
+			if (size == 1)
+				put_byte(a, n);
+			else if (size == 2)
+				put_word(a, n);
+			else
+				put_long(a, n);
+		}
+		return v;
+	}
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	if (size == 1)
+	{
+		uae_u8 was = c;
+
+		__atomic_compare_exchange_n(p, &was, (uae_u8)n, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+		v = was;
+	}
+	else if (size == 2)
+	{
+		v = __builtin_bswap16((uae_u16)c);
+		sprint_change(p, &v, __builtin_bswap16((uae_u16)n), 2);
+		v = __builtin_bswap16((uae_u16)v);
+	}
+	else
+	{
+		v = __builtin_bswap32(c);
+		sprint_change(p, &v, __builtin_bswap32(n), 4);
+		v = __builtin_bswap32(v);
+	}
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	return v;
 }
 #endif
 

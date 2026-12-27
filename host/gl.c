@@ -14,6 +14,7 @@
 #include "macvdi.h"
 #include "gpu.h"
 #include "gl.h"
+#include "live.h"
 #define SPRGL_NUMBERS
 #include "../apps/sprgl/sprgl.h"
 #include "../apps/sprgl/sprglop.h"
@@ -82,6 +83,10 @@ typedef struct
 	bool pending;                   /* the painter has a picture that nobody has seen */
 	const uint32_t *pic;
 	int w1, h1;
+	/* a live picture that had to be made to fit, and the last one of those */
+	uint32_t *fit;
+	size_t fit_room;
+	const uint32_t *scene_was;
 } GLC;
 
 static GLC *context[CONTEXTS + 1];
@@ -911,6 +916,70 @@ static void command(GLC *g, int op, int n, const uint32_t *a, const LIST *in, in
 
 /* ---- contexts ---- */
 
+/* a live picture: see live.h.  The size may be another one than the window's: then it is made to fit */
+static uint32_t scene(GLC *g, int number, uint32_t at)
+{
+	LIVEPIC s;
+	const uint32_t *p;
+	int w, h, pw, ph, x, y, quality;
+	bool soft, fresh;
+
+	if (!memory(at, 36))
+		return 0;
+#define P(i) ((int32_t)STMemory_ReadLong(at + (i) * 4))
+	w = P(1);
+	h = P(2);
+	if (w < 8 || h < 8 || w > 8192 || h > 8192)
+		return 0;
+	quality = P(5) < 1 ? 1 : P(5) > 3 ? 3 : P(5);
+	soft = P(8) != 0;
+	s.w = soft ? (w + 2) / 3 : w;
+	s.h = soft ? (h + 2) / 3 : h;
+	s.time = P(3) / 1000.0f;
+	s.day = P(4) < 0 ? -1 : P(4) / 1000.0f;
+	s.quality = soft ? 1 : quality;
+	s.turn = P(6) / 1000.0f;
+	s.look = P(7) / 1000.0f;
+	p = live_program(number, P(0), &s, soft, &pw, &ph);
+#undef P
+	if (!p)
+		return 0;
+	fresh = soft || p != g->scene_was || g->w1 != w || g->h1 != h;
+	g->scene_was = p;
+	g->pending = false;
+	if (pw != w || ph != h)
+	{
+		if (g->fit_room < (size_t)w * h)
+		{
+			free(g->fit);
+			g->fit = malloc((size_t)w * h * 4);
+			g->fit_room = g->fit ? (size_t)w * h : 0;
+			if (!g->fit)
+				return 0;
+		}
+		for (y = 0; y < h && fresh; y++)
+			for (x = 0; x < w; x++)
+			{
+				int fx = (int)(((int64_t)(2 * x + 1) * pw * 128) / w) - 128, fy = (int)(((int64_t)(2 * y + 1) * ph * 128) / h) - 128;
+				int ax, ay, bx, by;
+
+				fx = fx < 0 ? 0 : fx;
+				fy = fy < 0 ? 0 : fy;
+				ax = fx >> 8;
+				ay = fy >> 8;
+				bx = ax + 1 < pw ? ax + 1 : ax;
+				by = ay + 1 < ph ? ay + 1 : ay;
+				g->fit[(size_t)y * w + x] = 0xff000000u | px_mix(px_mix(p[(size_t)ay * pw + ax], p[(size_t)ay * pw + bx], fx & 255),
+				                                                 px_mix(p[(size_t)by * pw + ax], p[(size_t)by * pw + bx], fx & 255), fy & 255);
+			}
+		p = g->fit;
+	}
+	g->pic = p;
+	g->w1 = w;
+	g->h1 = h;
+	return fresh ? 2 : 1;
+}
+
 static void close_context(int n)
 {
 	GLC *g = context[n];
@@ -920,6 +989,8 @@ static void close_context(int n)
 		return;
 	if (g->own)
 		g->painter->close(g->own);
+	live_forget(n);
+	free(g->fit);
 	for (i = 0; i < LISTS; i++)
 		no_list(g, i);
 	for (i = 0; i < TEXTURES; i++)
@@ -1176,6 +1247,9 @@ bool gl_native(uint32_t what, uint32_t stack, uint32_t *ret)
 		break;
 	case GLN_SHOW:
 		*ret = show(g, (int)a[2], (int)a[3]);
+		break;
+	case GLN_SCENE:
+		*ret = scene(g, (int)a[1], a[2]);
 		break;
 	case GLN_COPY:
 		copy_out(g, a[2], (int16_t)(a[3] >> 16), (int16_t)a[3], (int16_t)(a[4] >> 16), (int16_t)a[4],

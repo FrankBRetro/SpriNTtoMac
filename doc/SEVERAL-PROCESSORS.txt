@@ -33,6 +33,15 @@ of a TOS workspace. We had planned to ask programs whether they are safe; but in
 mode the clock interrupt could always switch between two programs after any instruction,
 so nothing is new for those that have their memory for themselves.
 
+Threads (spr_thread()) of one program go to several processors at once if it says that
+it is made for that: THREAD_PARALLEL, 2, in the flags. TAS and CAS are one step
+for all processors then, and a barrier for all other memory, at any address (one CAS.L in
+eight that is not aligned to 4 is only right against other CASes, not against a MOVE).
+The locks of sprthrd.c need no more than that. kernel/tests/thrsmp.c tries it: with
+4 processors 3.7 times as much work in the same time, and a billion CASes without a
+mistake. apps/demos/crew.c is an example: threads that take the next piece of work by
+themselves; TEAPOT and SHAPES draw with it when the 68030 does it (key S).
+
 New is only: "addq.w #1,x" is not one step any more if an interrupt routine of the same
 program changes x too. If a program goes wrong, set the control panel's SpriNT page to
 one processor and see.
@@ -46,9 +55,10 @@ U:\KERN\cpus     for each processor user, system and idle time in 5 ms
 Tests
 -----
 kernel/tests/smptest.c: the same work 1 to 4 times at once, kills, alarms, signals.
+kernel/tests/thrsmp.c: threads of one program, locks, CAS, a queue; THRSMP.ARG: "8 600" is 8 threads for 600 s.
 
 Later
 -----
 - When a program clears the instruction cache, all processors look at all their
   compiled code again. That costs emulators with a JIT of their own a lot.
-- Kernel threads, and more than one processor in the kernel.
+- More than one processor in the kernel: LOCKS.txt.

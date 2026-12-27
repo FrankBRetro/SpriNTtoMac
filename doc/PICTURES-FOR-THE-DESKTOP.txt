@@ -22,3 +22,15 @@ The Mac reads and scales them (host/wall.c, with stb_image by Sean Barrett,
 public domain).  The desktop gets the dots of its screen, and the AES draws
 them: object type G_PICTURE (60), ob_spec is an MFDB with the format of the
 screen.  shel_write(0x57, 8, ...) returns 1 if the AES knows it.
+
+LIVE PICTURES
+
+At the end of the list there are pictures that move ("Live: ..."): the wreck in the sea, a
+Highland glen, northern lights, past the planets, rain on the window.  They need a workspace
+with 16 million colours and a Mac with Metal; elsewhere one sees them standing still.  The GPU
+makes about 30 of them a second, 12 on battery, and nobody waits for it.  Icons, windows
+and glass lie on top as always.
+
+Each one is a small file in host/scenes: one function that gives the colour of a place at a
+time.  scene.h says what it can use; host/live.cpp has the list.  The program C:\DEMOS\SCENES.APP
+shows them in a window, as fine as the GPU can, with the mouse to look around.

@@ -120,6 +120,9 @@ typedef unsigned char GLboolean;
 int  sglOpen(void);                     /* 0: it is not there */
 void sglClose(void);
 void sglShow(short window);             /* all of its work area; the workspace needs 32 bits */
+int  sglScene(short window, int scene, double seconds, double day, int quality, double turn, double look, int by_processor);
+                                        /* one of the live pictures in place of what is drawn; day below 0: */
+                                        /* it goes by.  Returns 0: not yet, 1: as before, 2: a new picture */
 void sglGPU(int on);                    /* 0: the processor shall draw, 1: the GPU, if there is one */
 int  sglIsGPU(void);
 long sglTriangles(void);                /* in the last picture */

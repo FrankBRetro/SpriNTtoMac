@@ -469,6 +469,7 @@ extern bool (*SprintHost_OthersBusy)(void);
 extern void SprintHost_OthersStop(void);
 extern void SprintHost_CodeChanged(void);	/* on the first processor */
 extern void SprintHost_NewCode(void);		/* on another one */
+extern volatile int *SprintHost_Lock;	/* one for all processors, for CAS */
 extern void SprintHost_WorkerInit(void);
 extern void SprintHost_WorkerBanks(void);
 extern void SprintHost_RunUser(struct sprint_user *u, volatile int *stop);

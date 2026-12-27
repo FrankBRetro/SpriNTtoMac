@@ -327,6 +327,7 @@ struct msgslot {
  * one thread, itself. */
 struct task {
     short users;                 /* threads that are not at their end */
+    short parallel;              /* they may run on several processors: THREAD_PARALLEL */
     short ending;                /* Pterm: the others stop, too */
     short system;                /* the AES: no limit as for an old program */
     long code;
@@ -473,6 +474,7 @@ extern short shown_boost;
 #define CPU_OFF     0x100
 #define SET_COUNT   8
 #define THREAD_DETACHED 1   /* spr_thread(): nobody will ask for its end */
+#define THREAD_PARALLEL 2   /* the program is made for threads on several processors at once */
 long  spr_setting(short which, short value);
 extern long maxmem_default, oldmem;
 extern ushort mint_version;
