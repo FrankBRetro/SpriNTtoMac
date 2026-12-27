@@ -208,17 +208,17 @@ extern "C" void jit_flush(void)
 	flush_icache(3);
 }
 
-uae_u8 jit_code_at[65536];
+uae_u8 jit_code_at[65536], jit_code_in[1 << 20];
 void flush_icache_part(uae_u8 *start, size_t n);
 
 extern "C" void jit_flush_part(uaecptr a, uae_u32 n)
 {
-	uae_u32 p;
+	uae_u32 p, last = (a + (n - 1)) >> 12;
 
 	if (!jit_on || !n)
 		return;
-	for (p = a >> 16; p <= (a + (n - 1)) >> 16; p++)
-		if (jit_code_at[p])
+	for (p = a >> 12; p <= last; p = jit_code_at[p >> 4] ? p + 1 : (p | 15) + 1)
+		if (jit_code_in[p])
 		{
 			flush_icache_part(jit_natmem + a, n);
 			return;

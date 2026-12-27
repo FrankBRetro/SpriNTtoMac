@@ -1560,6 +1560,8 @@ static long is_dir(const char *abs)
                (u_is(abs, "SHM") && !abs[6]) ||
                (u_is(abs, "PROC") && !abs[7]) ||
                (u_is(abs, "KERN") && kernfs_isdir(abs[7] ? abs + 8 : ""));
+    if (files(FILES_LOOK, (long)abs, (long)dta, 0))
+        return (dta[21] & 0x10) != 0;
     klock();
     kbase->p_dta = (char *)dta;
     r = rom_dos("wlw", 0x4e, abs, 0x17);
@@ -1812,6 +1814,8 @@ static long sfirst_into(const char *spec, short attr, uchar *dta)
     /* The search state lives in the DTA, and Hatari's GEMDOS drive also
      * keys searches by DTA address, so every search runs on its own DTA:
      * the caller's, or the directory handle's. */
+    if (!xfs_drive((short)drv) && (r = files(FILES_FIRST, (long)abs, attr, (long)dta)) != 0)
+        return r > 0 ? E_OK : r;
     klock();
     if (xfs_drive((short)drv)) {
         r = xfs_sfirst(abs, attr, dta);
@@ -1828,6 +1832,8 @@ static long snext_into(uchar *dta)
     long r;
     if (*(long *)dta == DTA_MAGIC)
         return synth_next(dta);
+    if (smp_shares && *(long *)(dta + 2) == SEARCH_MAGIC)
+        return files(FILES_NEXT, (long)dta, 0, 0);
     if (xfs_is_dta(dta)) {
         klock();
         r = xfs_snext(dta);
@@ -1962,7 +1968,7 @@ static long tos_xattr_name(const char *abs, struct xattr *x)
         }
         return EFILNF;
     }
-    r = sfirst_into(abs, 0x17, dta);
+    r = files(FILES_LOOK, (long)abs, (long)dta, 0) ? E_OK : sfirst_into(abs, 0x17, dta);
     if (r < 0)
         return r;
     fill_xattr(x, dta, abs[0] - 'A', name_hash(abs));
@@ -2001,6 +2007,9 @@ struct dirh {
 
 void dir_share(long *t)                 /* host/smp.c */
 {
+    t[SH_ALIAS] = (long)drv_alias;
+    t[SH_TOS_OPS] = (long)&tos_ops;
+    t[SH_NULL_OPS] = (long)&nul_ops;
     t[SH_DIR_MAGIC] = DIRH_MAGIC;
     t[SH_DIR_FLAG] = (long)&((struct dirh *)0)->flag;
     t[SH_DIR_AHEAD] = (long)&((struct dirh *)0)->ahead;
@@ -2010,17 +2019,19 @@ long d_opendir(const char *name, short flag)
 {
     char abs[PATH_MAX];
     struct dirh *d;
-    long drv = make_abs(name, abs);
+    long drv = make_abs(name, abs), r;
 
     if (drv < 0)
         return drv;
     if (xfs_drive((short)drv)) {
-        long h, r;
+        long h;
         klock();
         r = xfs_opendir(abs, flag, &h);
         kunlock();
         return r < 0 ? r : h;
     }
+    if (drv != U_DRV && (r = files(FILES_OPEN, (long)abs, flag, (long)curproc->tk)) != 0)
+        return r;
     if (!is_dir(abs))
         return EPTHNF;
     d = kcalloc(sizeof(*d));
@@ -2051,6 +2062,8 @@ long d_readdir(short len, long dirh, char *buf)
     char *name;
     short need;
 
+    if (IS_FOLDER(dirh))
+        return files(FILES_READ, len, dirh, (long)buf);
     if (!d && xfs_is_dirh(dirh)) {
         klock();
         r = xfs_readdir(dirh, len, buf);
@@ -2091,6 +2104,9 @@ long d_readdir(short len, long dirh, char *buf)
 long d_rewind(long dirh)
 {
     struct dirh *d = getdir(dirh);
+
+    if (IS_FOLDER(dirh))
+        return files(FILES_REWIND, dirh, 0, 0);
     if (!d && xfs_is_dirh(dirh)) {
         long r;
         klock();
@@ -2108,6 +2124,9 @@ long d_rewind(long dirh)
 long d_closedir(long dirh)
 {
     struct dirh *d = getdir(dirh);
+
+    if (IS_FOLDER(dirh))
+        return files(FILES_CLOSE, dirh, 0, 0);
     if (!d && xfs_is_dirh(dirh)) {
         long r;
         klock();

@@ -3069,7 +3069,8 @@ static bool GemDOS_SNext(bool trace)
 		/* Invalid handle, TOS returns ENMFIL
 		 * (if Fsetdta() has been used by any process)
 		 */
-		Log_Printf(LOG_WARN, "GEMDOS Fsnext(): Invalid DTA\n");
+		if (Index != 0xffff)    /* GemDOS_Look() */
+			Log_Printf(LOG_WARN, "GEMDOS Fsnext(): Invalid DTA\n");
 		Regs[REG_D0] = GEMDOS_ENMFIL;
 		return true;
 	}
@@ -3169,6 +3170,169 @@ void GemDOS_GiveBack(uint32_t to, int n, int i)
 
 
 /*-----------------------------------------------------------------------*/
+/*
+ * SpriNTtoMac: the same answers without the machine, for the kernel and for the other
+ * processors, which have no GEMDOS of their own (host/smp.c).  abs is "C:\\FOLDER\\NAME".
+ */
+void GemDOS_AddDrive(int drive, const char *folder)
+{
+	if (drive < 2 || drive >= MAX_HARDDRIVES + 2)
+		return;
+	if (!emudrives)
+		emudrives = calloc(MAX_HARDDRIVES, sizeof(EMULATEDDRIVE *));
+	if (emudrives && !emudrives[drive - 2])
+		emudrives[drive - 2] = calloc(1, sizeof(EMULATEDDRIVE));
+	if (!emudrives || !emudrives[drive - 2])
+		return;
+	Str_Copy(emudrives[drive - 2]->hd_emulation_dir, folder, FILENAME_MAX);
+	Str_Copy(emudrives[drive - 2]->fs_currpath, folder, FILENAME_MAX);
+	emudrives[drive - 2]->drive_number = drive;
+}
+
+const char *GemDOS_Folder(int drive)
+{
+	return drive >= 2 && drive < MAX_HARDDRIVES + 2 && emudrives && emudrives[drive - 2] ? emudrives[drive - 2]->hd_emulation_dir : NULL;
+}
+
+static bool host_name(const char *abs, char *name, int size)
+{
+	int drive = abs[0] - 'A';
+
+	if (!GemDOS_Folder(drive) || strpbrk(abs, "*?") || strlen(GemDOS_Folder(drive)) + strlen(abs) + 2 >= (size_t)size)
+		return false;
+	GemDOS_CreateHardDriveFileName(drive, abs, name, size);
+	return true;
+}
+
+/* A file or folder: dta is what Fsfirst() would write.  false: ask Fsfirst(), then */
+bool GemDOS_Look(const char *abs, uint8_t *dta)
+{
+	char name[MAX_GEMDOS_PATH];
+	struct stat s;
+	DATETIME t;
+	DTA *d = (DTA *)dta;
+
+	if (!host_name(abs, name, sizeof(name)) || stat(name, &s))
+		return false;
+	memset(dta, 0, sizeof(DTA));
+	do_put_mem_word(d->index, 0xffff);      /* Fsnext() finds nothing */
+	do_put_mem_long(d->magic, DTA_MAGIC_NUMBER);
+	GemDOS_DateTime2Tos(s.st_mtime, &t, name);
+	d->dta_attrib = GemDOS_ConvertAttribute(s.st_mode, name);
+	do_put_mem_word(d->dta_time, t.timeword);
+	do_put_mem_word(d->dta_date, t.dateword);
+	do_put_mem_long(d->dta_size, s.st_size);
+	Str_Filename_Host2Atari(FileName_Basename(name), d->dta_name);
+	return true;
+}
+
+/*
+ * A search with * and ?: to gets the Mac's folder and the names there that fit, one 0 behind each.
+ * Returns how many, or -1: ask Fsfirst().  GemDOS_Found() says what one of them is.
+ */
+int GemDOS_Search(const char *abs, char *to, int size)
+{
+	char dir[MAX_GEMDOS_PATH], mask[32], *p;
+	struct dirent **f;
+	int i, n, k = 0, used, l;
+	bool room = true, sub;
+
+	snprintf(dir, sizeof(dir), "%s", abs);
+	p = strrchr(dir, '\\');
+	if (!p || strlen(p + 1) >= sizeof(mask))
+		return -1;
+	strcpy(mask, p + 1);
+	sub = p > dir + 2;
+	p[sub ? 0 : 1] = 0;
+	if (!host_name(dir, to, MAX_GEMDOS_PATH))
+		return -1;
+	/* as Str_Filename_Atari2Host() would have it in the engine: only plain letters here */
+	for (i = 0; mask[i]; i++)
+		if (mask[i] & 0x80)
+			return -1;
+	n = scandir(to, &f, 0, alphasort);
+	if (n < 0)
+		return -1;
+	used = strlen(to) + 1;
+	for (i = 0; i < n; i++)
+	{
+		p = f[i]->d_name;
+		Str_DecomposedToPrecomposedUtf8(p, p);
+		l = strlen(p) + 1;
+		if (room && used + l > size)
+			room = false;
+		if (room && fsfirst_match(mask, p, sub, false))
+		{
+			memcpy(to + used, p, l);
+			used += l;
+			k++;
+		}
+		free(f[i]);
+	}
+	free(f);
+	return room ? k : -1;
+}
+
+/* writes what a program may read in a DTA.  false: it is not there any more, or not wanted */
+bool GemDOS_Found(const char *dir, const char *file, int wanted, uint8_t *dta)
+{
+	char name[2 * MAX_GEMDOS_PATH];
+	struct stat s;
+	DATETIME t;
+	DTA *d = (DTA *)dta;
+	int attr;
+
+	if (snprintf(name, sizeof(name), "%s%c%s", dir, PATHSEP, file) >= (int)sizeof(name) || stat(name, &s))
+		return false;
+	attr = GemDOS_ConvertAttribute(s.st_mode, name);
+	if (attr && !((wanted | IGNORED_FILE_ATTRIBS) & attr))
+		return false;
+	GemDOS_DateTime2Tos(s.st_mtime, &t, name);
+	d->dta_attrib = attr;
+	do_put_mem_word(d->dta_time, t.timeword);
+	do_put_mem_word(d->dta_date, t.dateword);
+	do_put_mem_long(d->dta_size, s.st_size);
+	memset(d->dta_name, 0, TOS_NAMELEN);
+	Str_Filename_Host2Atari(file, d->dta_name);
+	return true;
+}
+
+/* All names in a folder, one 0 behind each.  Returns how many, or -1: ask Fsfirst() */
+int GemDOS_Names(const char *abs, char *to, int size)
+{
+	char name[MAX_GEMDOS_PATH + 300], *file;
+	struct dirent **f;
+	struct stat s;
+	int i, n, k = 0, used = 0, l;
+	bool room = true;
+
+	if (!host_name(abs, name, MAX_GEMDOS_PATH))
+		return -1;
+	n = scandir(name, &f, 0, alphasort);
+	if (n < 0)
+		return -1;
+	l = strlen(name);
+	name[l++] = PATHSEP;
+	for (i = 0; i < n; i++)
+	{
+		file = f[i]->d_name;
+		if (room && used + 16 > size)
+			room = false;
+		Str_Copy(name + l, file, sizeof(name) - l);
+		Str_DecomposedToPrecomposedUtf8(file, file);   /* for OSX */
+		if (room && fsfirst_match("*.*", file, abs[3] != 0, false)
+		    && ((f[i]->d_type != DT_LNK && f[i]->d_type != DT_UNKNOWN) || !stat(name, &s)))
+		{
+			Str_Filename_Host2Atari(file, to + used);
+			used += strlen(to + used) + 1;
+			k++;
+		}
+		free(f[i]);
+	}
+	free(f);
+	return room ? k : -1;
+}
+
 /**
  * GEMDOS Find first file
  * Call 0x4E

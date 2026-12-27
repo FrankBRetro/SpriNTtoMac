@@ -54,6 +54,7 @@
 #define NF_BACK  76             /* (ahead, n) this one and those that follow were not used */
 #define NF_CODE  77             /* (address, length) code may have changed there: no others need look */
 #define NF_CLEAR 78             /* (address, length) zeros.  1: done */
+#define NF_FILES 79             /* (what, arguments) shared.h */
 #define NF_SPAN  70             /* us that the one that was taken back last has been at work */
 #define RUNNING  1
 #define DONE     2
@@ -199,6 +200,11 @@ void smp_share(short on)
     t[SH_BASE] = AT(task, base);
     t[SH_CURDRV] = AT(task, curdrv);
     t[SH_UMASK] = AT(task, umask);
+    t[SH_CWD] = AT(task, cwd);
+    t[SH_NDRIVES] = NDRIVES;
+    t[SH_PLAIN] = (long)&plain_drives;
+    t[SH_PATHMAX] = PATH_MAX;
+    t[SH_NAME] = AT(fdesc, name);
     t[SH_FIRST_FD] = MIN_HANDLE;
     t[SH_LAST_FD] = MAX_OPEN - 1;
     t[SH_OPS] = AT(fdesc, ops);
@@ -208,6 +214,12 @@ void smp_share(short on)
     t[SH_GNEXT] = AT(proc, gnext);
     t[SH_WCHAN] = AT(proc, wchan);
     t[SH_STATE] = AT(proc, state);
+    t[SH_PNAME] = AT(proc, name);
+    t[SH_NICE] = AT(proc, nice);
+    t[SH_HOG] = AT(proc, hog);
+    t[SH_AWAY] = AT(proc, away);
+    t[SH_SIGPENDING] = AT(proc, sigpending);
+    t[SH_LIST] = (long)&proclist;
     pipe_share(t);
     dir_share(t);
     smp_shares = nf(NF_SHARE, on ? (long)t : 0, SH_MOST);
@@ -389,9 +401,10 @@ short smp_tick(struct tframe *tf)
  * programs that compute than processors, they take turns. */
 void smp_clock(void)
 {
-    struct cpu *c, *old = NULL;
+    struct cpu *c, *old = NULL, *low = NULL;
+    static ulong gave_way;
     struct proc *p;
-    short i;
+    short i, r, least = 0;
 
     for (i = 0; i < smp_others; i++) {
         c = &cpu[i];
@@ -404,6 +417,22 @@ void smp_clock(void)
         c->ticks++;
         if (!old || (long)(c->since - old->since) < 0)
             old = c;
+        r = sched_rank(c->p);
+        if (!low || r < least) {
+            low = c;
+            least = r;
+        }
+    }
+    /* Somebody more urgent wants to compute, and all processors are taken: the least
+     * urgent one comes back, and waits here until nobody else is there */
+    if (low && !low->p->recall && ticks - gave_way >= 2) {
+        for (p = proclist; p; p = p->gnext)
+            if (p->state == S_READY && p != curproc && ticks - p->ready_at >= 2 && sched_rank(p) > least &&
+                (p->burns >= BURNS || p->spans[p->where & 15] >= WORTH)) {
+                gave_way = ticks;
+                smp_recall(low->p);
+                return;
+            }
     }
     if (!old || ticks - old->since < TURN || old->next)
         return;
@@ -484,6 +513,19 @@ void code_changed(ulong a, ulong n)
         icache_flush();
     else if (n)
         nf(NF_CODE, a, n);
+}
+
+/* Files and folders of the Mac, without the TOS.  0: it does not know, go the old way */
+long files(short what, long a, long b, long c)
+{
+    long arg[3];
+
+    if (!smp_shares)
+        return 0;
+    arg[0] = a;
+    arg[1] = b;
+    arg[2] = c;
+    return nf(NF_FILES, what, (long)arg);
 }
 
 /* The Mac's own memset() */

@@ -16,6 +16,7 @@
  * own. What they share is the 68k's memory, and behind it a struct SHARED.
  */
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -50,7 +51,7 @@ extern char **environ;
 #define FD_WAKE   21
 #define FD_DONE   22
 
-enum { SMP_COUNT = 64, SMP_RUN, SMP_STOP, SMP_GET, SMP_STATE, SMP_TIME, SMP_SPAN, SMP_SHARE, SMP_NEWS, SMP_DID, SMP_AHEAD, SMP_SLEEPS, SMP_BACK, SMP_CODE, SMP_CLEAR };
+enum { SMP_COUNT = 64, SMP_RUN, SMP_STOP, SMP_GET, SMP_STATE, SMP_TIME, SMP_SPAN, SMP_SHARE, SMP_NEWS, SMP_DID, SMP_AHEAD, SMP_SLEEPS, SMP_BACK, SMP_CODE, SMP_CLEAR, SMP_FILES };
 enum { IDLE, RUNNING, DONE };
 
 typedef struct
@@ -80,9 +81,19 @@ typedef struct
 	struct { uint32_t at, n; } part[PARTS];         /* ... and where.  n is 0: anywhere */
 	atomic_int share;               /* they may do system calls: this is true */
 	uint32_t at[SH_MOST];
+	atomic_uint searches;
 	atomic_uint put, got;           /* FIFOs of the kernel that have changed */
 	atomic_uint news[NEWS];
+	char drive[32][1024];           /* the Mac's folder for each */
 	CPU cpu[MOST];
+	struct folder
+	{
+		atomic_uint of;         /* the kernel's struct task that has opened it, or 0 */
+		int plain;              /* names only, no numbers of files */
+		unsigned search;        /* its number, if it belongs to a DTA */
+		int n, i, at;
+		char name[1 << 17];     /* memory is only taken as it is used */
+	} folder[FOLDERS];
 } SHARED;
 
 static uint8_t *base;
@@ -442,6 +453,257 @@ static void count(const CPU *c)
 	kinds[i].wait += now() - c->ended;
 }
 
+#define AT(x) (shared->at[SH_##x])
+
+static bool in_ram(uint32_t a, uint32_t n)
+{
+	uint32_t st = (uint32_t)ConfigureParams.Memory.STRamSize_KB * 1024;
+
+	if (a < 0x1000000)
+		return a >= 0x800 && n <= st && a <= st - n;
+	return a < ram && n <= ram - a;
+}
+
+static uint32_t get4(uint32_t a)
+{
+	uint32_t v;
+
+	if (a > ram - 4)
+		return 0;
+	memcpy(&v, base + a, 4);
+	return __builtin_bswap32(v);
+}
+
+static int get2(uint32_t a)
+{
+	uint16_t v;
+
+	if (a > ram - 2)
+		return 0;
+	memcpy(&v, base + a, 2);
+	return (int16_t)__builtin_bswap16(v);
+}
+
+static void put4(uint32_t a, uint32_t v)
+{
+	v = __builtin_bswap32(v);
+	memcpy(base + a, &v, 4);
+}
+
+static void put2(uint32_t a, uint32_t v)
+{
+	uint16_t w = __builtin_bswap16((uint16_t)v);
+
+	memcpy(base + a, &w, 2);
+}
+
+/* the number of a file: as file.c has it */
+static uint32_t name_hash(const uint8_t *s)
+{
+	uint32_t h = 5381;
+
+	while (*s)
+	{
+		h = h * 33 + (*s >= 'a' && *s <= 'z' ? *s - 32 : *s);
+		s++;
+	}
+	return h & 0x7fffffff;
+}
+
+/* text of a program or of the kernel */
+static const char *text(uint32_t a, uint32_t most)
+{
+	return in_ram(a, 1) && memchr(base + a, 0, in_ram(a, most) ? most : 1) ? (char *)base + a : NULL;
+}
+
+/* ---- files and folders: for the kernel, and for the calls below ---- */
+
+static struct folder *folder_of(uint32_t h)
+{
+	return IS_FOLDER((int32_t)h) ? &shared->folder[(h - FOLDER_1) / 2] : NULL;
+}
+
+/* a free one, or -1 */
+static int folder_take(uint32_t task)
+{
+	static int next;
+	unsigned none;
+	int i;
+
+	for (i = 0; i < FOLDERS; i++)
+	{
+		next = (next + 1) % FOLDERS;
+		none = 0;
+		if (!atomic_load_explicit(&shared->folder[next].of, memory_order_relaxed)
+		    && atomic_compare_exchange_strong(&shared->folder[next].of, &none, task))
+		{
+			shared->folder[next].search = 0;
+			return next;
+		}
+	}
+	return -1;
+}
+
+/* 0: not one of ours */
+static uint32_t folder_open(const char *abs, bool plain, uint32_t task)
+{
+	int k = folder_take(task);
+	struct folder *f = &shared->folder[k];
+
+	if (k < 0)
+		return 0;
+	f->plain = plain;
+	f->i = f->at = 0;
+	f->n = GemDOS_Names(abs, f->name, sizeof(f->name));
+	if (f->n >= 0)
+		return FOLDER_1 + 2 * k;
+	atomic_store(&f->of, 0);
+	return 0;
+}
+
+/*
+ * Fsnext: the DTA itself says where it is, so it may be copied, as with the TOS:
+ * 0 the folder's number, 2 SEARCH_MAGIC, 6 the number of the search, 10 where the next name is,
+ * 14 how many are left, 20 the attributes
+ */
+static uint32_t search_next(uint32_t dta)
+{
+	uint8_t d[44];
+	struct folder *f;
+	uint32_t at, left;
+
+	if (!in_ram(dta, 44))
+		return (uint32_t)-49;
+	f = &shared->folder[get2(dta) & (FOLDERS - 1)];
+	if (!atomic_load(&f->of) || f->search != get4(dta + 6))
+		return (uint32_t)-49;                   /* it is over */
+	at = get4(dta + 10);
+	left = get4(dta + 14);
+	memcpy(d, base + dta, 44);
+	while (left && at < sizeof(f->name))
+	{
+		const char *file = f->name + at;
+
+		at += (uint32_t)strlen(file) + 1;
+		left--;
+		if (!GemDOS_Found(f->name, file, d[20], d))
+			continue;
+		memcpy(base + dta + 20, d + 20, 24);
+		put4(dta + 10, at);
+		put4(dta + 14, left);
+		return 0;
+	}
+	f->search = 0;
+	atomic_store(&f->of, 0);
+	return (uint32_t)-49;
+}
+
+/* Fsfirst: 1: found, 0: ask the kernel, or an error */
+static uint32_t search_first(const char *abs, int attr, uint32_t dta, uint32_t task)
+{
+	struct folder *f;
+	uint8_t d[44];
+	int k;
+
+	if (!abs[3] || !in_ram(dta, 44) || (attr & 0x3f) == 8)
+		return 0;
+	if (!strpbrk(abs, "*?"))
+	{
+		if (!GemDOS_Look(abs, d) || (d[21] && !((attr | 0x21) & d[21])))
+			return 0;
+		memcpy(base + dta, d, 44);
+		return 1;
+	}
+	/* another search with the same DTA: nobody goes on with that one */
+	k = get2(dta) & (FOLDERS - 1);
+	f = &shared->folder[k];
+	if (get4(dta + 2) != SEARCH_MAGIC || atomic_load(&f->of) != task || !f->search || f->search != get4(dta + 6))
+	{
+		k = folder_take(task);
+		if (k < 0)
+			return 0;
+		f = &shared->folder[k];
+	}
+	f->search = 0;
+	f->n = GemDOS_Search(abs, f->name, sizeof(f->name));
+	if (f->n <= 0)
+	{
+		atomic_store(&f->of, 0);
+		return f->n < 0 ? 0 : (uint32_t)-33;    /* EFILNF */
+	}
+	while (!(f->search = atomic_fetch_add(&shared->searches, 1)))
+		;
+	put2(dta, k);
+	put4(dta + 2, SEARCH_MAGIC);
+	put4(dta + 6, f->search);
+	put4(dta + 10, (uint32_t)strlen(f->name) + 1);
+	put4(dta + 14, f->n);
+	base[dta + 20] = (uint8_t)attr;
+	return search_next(dta) ? (uint32_t)-33 : 1;
+}
+
+static uint32_t folder_read(uint32_t h, int size, uint32_t buf)
+{
+	struct folder *f = folder_of(h);
+	int l;
+
+	if (!f || !atomic_load(&f->of))
+		return (uint32_t)-37;           /* EIHNDL */
+	if (f->i >= f->n)
+		return (uint32_t)-49;           /* ENMFIL */
+	l = (int)strlen(f->name + f->at) + 1;
+	if (l + (f->plain ? 0 : 4) > size || !in_ram(buf, size))
+		return (uint32_t)-64;           /* ERANGE */
+	if (!f->plain)
+	{
+		put4(buf, name_hash((uint8_t *)f->name + f->at));
+		buf += 4;
+	}
+	memcpy(base + buf, f->name + f->at, l);
+	f->at += l;
+	f->i++;
+	return 0;
+}
+
+static uint32_t files(uint32_t what, uint32_t a, uint32_t b, uint32_t c)
+{
+	struct folder *f;
+	uint8_t dta[44];
+	int i;
+
+	switch (what)
+	{
+	case FILES_LOOK:
+		if (!text(a, AT(PATHMAX)) || !in_ram(b, 44) || !GemDOS_Look(text(a, AT(PATHMAX)), dta))
+			return 0;
+		memcpy(base + b, dta, 44);
+		return 1;
+	case FILES_OPEN:
+		return text(a, AT(PATHMAX)) ? folder_open(text(a, AT(PATHMAX)), b != 0, c) : 0;
+	case FILES_READ:
+		return folder_read(b, (int)a, c);
+	case FILES_REWIND:
+	case FILES_CLOSE:
+		f = folder_of(a);
+		if (!f || !atomic_load(&f->of))
+			return (uint32_t)-37;
+		f->i = f->at = 0;
+		if (what == FILES_CLOSE)
+			atomic_store(&f->of, 0);
+		return 0;
+	case FILES_FIRST:
+		return text(a, AT(PATHMAX)) ? search_first(text(a, AT(PATHMAX)), (int)b, c, get4(get4(AT(CURPROC)) + AT(TK))) : 0;
+	case FILES_NEXT:
+		return search_next(a);
+	case FILES_END:                         /* a program ends */
+		for (i = 0; i < FOLDERS; i++)
+			if (atomic_load_explicit(&shared->folder[i].of, memory_order_relaxed) == a)
+				atomic_store(&shared->folder[i].of, 0);
+		return 0;
+	}
+	return 0;
+}
+
 /*
  * SPRINT_PROFILE=file: where is the first processor?  1,000 times a second: the 68k's pc,
  * and on Linux this program's own, from prof_tick() on.
@@ -500,13 +762,27 @@ static void prof_begin(void)
 	atexit(prof_end);
 }
 
+/* For looking into a machine that hangs: kill -USR1 (test/headless.c, step P).  All processes */
+void smp_list(FILE *out)
+{
+	uint32_t p;
+
+	if (!shared || !AT(LIST))
+		return;
+	fprintf(out, "  pid ppid state nice hog away  sleeps on   signals name, now: %d\n", get2(get4(AT(CURPROC)) + AT(TGID)));
+	for (p = get4(AT(LIST)); p; p = get4(p + AT(GNEXT)))
+		fprintf(out, "%5d %4d %5d %4d %3d %4d %10x %9x %.16s\n", get2(p + AT(TGID)), get2(p + AT(PPID)), get2(p + AT(STATE)),
+		        get2(p + AT(NICE)), get2(p + AT(HOG)), get2(p + AT(AWAY)), get4(p + AT(WCHAN)), get4(p + AT(SIGPENDING)),
+		        (char *)base + p + AT(PNAME));
+}
+
 bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 {
 	CPU *c;
 	uint64_t t;
 	int i;
 
-	if (what < SMP_COUNT || what > SMP_CLEAR)
+	if (what < SMP_COUNT || what > SMP_FILES)
 		return false;
 	*ret = 0;
 	if (what == SMP_COUNT)
@@ -528,6 +804,12 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 			return true;
 		smp_stop();
 		*ret = arg && arg2 == SH_MOST && !getenv("SPRINT_ONE_LOCK");
+		for (i = 0; i < 32; i++)
+		{
+			const char *p = GemDOS_Folder(i);
+
+			snprintf(shared->drive[i], sizeof(shared->drive[i]), "%s", p && strlen(p) < 1000 ? p : "");
+		}
 		for (i = 0; *ret && i < SH_MOST; i++)
 			shared->at[i] = STMemory_ReadLong(arg + 4 * i);
 		atomic_store(&shared->share, *ret);
@@ -558,6 +840,12 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 			memset(base + arg, 0, arg2);
 			*ret = 1;
 		}
+		return true;
+	}
+	if (what == SMP_FILES)
+	{
+		if (shared && atomic_load(&shared->share))
+			*ret = files(arg, get4(arg2), get4(arg2 + 4), get4(arg2 + 8));
 		return true;
 	}
 	if (what == SMP_SLEEPS)
@@ -638,49 +926,6 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
  * The program is ->away for the kernel, so its files stay open: only the kernel could
  * close them for it, and that waits until this processor has stopped.
  */
-#define AT(x) (shared->at[SH_##x])
-
-static bool in_ram(uint32_t a, uint32_t n)
-{
-	uint32_t st = (uint32_t)ConfigureParams.Memory.STRamSize_KB * 1024;
-
-	if (a < 0x1000000)
-		return a >= 0x800 && n <= st && a <= st - n;
-	return a < ram && n <= ram - a;
-}
-
-static uint32_t get4(uint32_t a)
-{
-	uint32_t v;
-
-	if (a > ram - 4)
-		return 0;
-	memcpy(&v, base + a, 4);
-	return __builtin_bswap32(v);
-}
-
-static int get2(uint32_t a)
-{
-	uint16_t v;
-
-	if (a > ram - 2)
-		return 0;
-	memcpy(&v, base + a, 2);
-	return (int16_t)__builtin_bswap16(v);
-}
-
-static void put4(uint32_t a, uint32_t v)
-{
-	v = __builtin_bswap32(v);
-	memcpy(base + a, &v, 4);
-}
-
-static void put2(uint32_t a, uint32_t v)
-{
-	uint16_t w = __builtin_bswap16((uint16_t)v);
-
-	memcpy(base + a, &w, 2);
-}
 
 /* count is read by the others without the lock: always in one piece */
 static uint32_t count_of(uint32_t fifo)
@@ -908,19 +1153,6 @@ static bool pipe_call(CPU *c, int call, uint32_t f, uint32_t n, uint32_t buf, ui
 	return false;
 }
 
-/* the number of a file: as file.c has it */
-static uint32_t name_hash(const uint8_t *s)
-{
-	uint32_t h = 5381;
-
-	while (*s)
-	{
-		h = h * 33 + (*s >= 'a' && *s <= 'z' ? *s - 32 : *s);
-		s++;
-	}
-	return h & 0x7fffffff;
-}
-
 /* A search in a folder goes on: struct ahead of the kernel.  The next DTA, or ret: there is none */
 static bool next_one(uint32_t a, uint32_t dta, uint32_t *next, uint32_t *ret)
 {
@@ -936,6 +1168,143 @@ static bool next_one(uint32_t a, uint32_t dta, uint32_t *next, uint32_t *ret)
 	else
 		*ret = (uint32_t)-49;           /* ENMFIL */
 	return true;
+}
+
+/*
+ * "D:\\FOLDER\\NAME", as file.c, make_abs() has it, for a drive that is a folder of the Mac and
+ * nothing else.  0: leave it to the kernel
+ */
+static bool full_name(uint32_t tk, uint32_t in, char *out)
+{
+	const char *s = text(in, 2 * AT(PATHMAX)), *cwd;
+	char all[600], *part, *next, *p, *o;
+	int drive, n, most;
+	uint32_t a;
+
+	if (!s || strlen(s) >= 256)
+		return false;
+	if (*s && s[1] == ':')
+		drive = (*s & 0xdf) - 'A', s += 2;
+	else
+		drive = get2(tk + AT(CURDRV));
+	if (drive < 0 || drive >= (int)AT(NDRIVES))
+		return false;
+	all[0] = 0;
+	if (*s != '\\' && *s != '/')
+	{
+		a = get4(tk + AT(CWD) + 4 * drive);
+		cwd = a ? text(a, AT(PATHMAX)) : "";
+		if (!cwd)
+			return false;
+		snprintf(all, sizeof(all), "%.200s\\", cwd);
+	}
+	strcat(all, s);
+	for (p = all; *p; p++)
+		if (*p == '/')
+			*p = '\\';
+	/* U:\C\... is drive C */
+	part = all + strspn(all, "\\");
+	if (drive == 'U' - 'A')
+	{
+		if (!*part || (part[1] && part[1] != '\\') || !isalpha((unsigned char)*part) || strstr(part, ".."))
+			return false;
+		drive = (*part & 0xdf) - 'A';
+		part++;
+	}
+	if (drive == 'U' - 'A' || drive >= (int)AT(NDRIVES) || !(get4(AT(PLAIN)) >> drive & 1)
+	    || get4(AT(ALIAS) + 4 * drive) || !shared->drive[drive][0])
+		return false;
+	if (!GemDOS_Folder(drive))
+		GemDOS_AddDrive(drive, shared->drive[drive]);
+	out[0] = 'A' + drive;
+	out[1] = ':';
+	o = out + 2;
+	*o = 0;
+	for (; *part; part = next)
+	{
+		part += strspn(part, "\\");
+		n = (int)strcspn(part, "\\");
+		next = part + n;
+		if (!n || (n == 1 && *part == '.'))
+			continue;
+		if (n == 2 && part[0] == '.' && part[1] == '.')
+		{
+			if ((p = strrchr(out + 2, '\\')))
+				*p = 0, o = p;
+			continue;
+		}
+		if (o - out + n + 2 >= (int)AT(PATHMAX))
+			return false;
+		*o++ = '\\';
+		for (most = 8, n = 0; part < next; part++)      /* 8.3 */
+			if (*part == '.' && most == 8)
+				*o++ = '.', n = 0, most = 3;
+			else if (*part == '.')
+				most = 0;
+			else if (n++ < most)
+				*o++ = *part;
+		*o = 0;
+	}
+	if (!out[2])
+		strcpy(out + 2, "\\");
+	return true;
+}
+
+/* Fxattr: as file.c, fill_xattr() */
+static void put_xattr(uint32_t x, const uint8_t *dta, const char *abs)
+{
+	uint32_t size, i;
+	int attr = dta[21];
+
+	memcpy(&size, dta + 26, 4);
+	size = __builtin_bswap32(size);
+	memset(base + x, 0, 52);
+	put2(x, attr & 0x10 ? 0040777 : attr & 1 ? 0100555 : 0100777);
+	put4(x + 2, name_hash((const uint8_t *)abs));
+	put2(x + 6, abs[0] - 'A');
+	put2(x + 10, 1);
+	put4(x + 16, size);
+	put4(x + 20, 1024);
+	put4(x + 24, (uint32_t)((int32_t)(size + 1023) / 1024));
+	for (i = 28; i < 40; i += 4)
+		memcpy(base + x + i, dta + 22, 4);
+	put2(x + 40, attr);
+}
+
+/* calls with the name of a file or folder */
+static bool name_call(uint32_t tk, int call, uint32_t a, uint32_t *ret)
+{
+	static const int32_t conf[] = { 6, 0x7fffffff, 1, 0, 12, 512, 2, 1 };
+	uint32_t x = 0, name = get4(a + (call == 0x12c ? 4 : 2));
+	char abs[300];
+	uint8_t d[44];
+	int n;
+
+	if (!full_name(tk, name, abs))
+		return false;
+	switch (call)
+	{
+	case 0x124:                             /* Dpathconf */
+		n = get2(a + 6);
+		if (n < -1 || n > 6)
+			return false;
+		*ret = n == 2 ? AT(PATHMAX) : (uint32_t)conf[n + 1];
+		return true;
+	case 0x128:                             /* Dopendir */
+		*ret = folder_open(abs, get2(a + 6) != 0, tk);
+		return *ret != 0;
+	case 0x12c:                             /* Fxattr */
+		x = get4(a + 8);
+		if (!abs[3] || !in_ram(x, 52) || (x & 1) || !GemDOS_Look(abs, d))
+			return false;
+		put_xattr(x, d, abs);
+		return true;
+	case 0x4e:                              /* Fsfirst */
+		x = search_first(abs, get2(a + 6), get4(get4(tk + AT(BASE)) + 32), tk);
+		*ret = x == 1 ? 0 : x;
+		return x != 0;
+	}
+	return false;
 }
 
 static bool do_call(CPU *c)
@@ -962,12 +1331,30 @@ static bool do_call(CPU *c)
 		break;
 	case 0x4f:                                                      /* Fsnext */
 		f = get4(get4(tk + AT(BASE)) + 32);
+		if (in_ram(f, 44) && get4(f + 2) == SEARCH_MAGIC)
+		{
+			ret = search_next(f);
+			break;
+		}
 		ok = in_ram(f, 44) && get2(tk + AT(USERS)) == 1 && next_one(p + AT(AHEAD), f, &old, &ret);
 		if (ok && !ret)
 			memcpy(base + f, base + old, 44);
 		break;
+	case 0x4e: case 0x124: case 0x128: case 0x12c:
+		ok = name_call(tk, call, a, &ret);
+		break;
+	case 0x12a: case 0x12b:                                         /* Drewinddir, Dclosedir */
+		ok = folder_of(get4(a + 2)) != NULL;
+		if (ok)
+			ret = files(call == 0x12a ? FILES_REWIND : FILES_CLOSE, get4(a + 2), 0, 0);
+		break;
 	case 0x129:                                                     /* Dreaddir */
 		f = get4(a + 4);
+		if (folder_of(f))
+		{
+			ret = folder_read(f, get2(a + 2), get4(a + 8));
+			break;
+		}
 		ok = false;
 		if ((f & 1) || !in_ram(f, 2048) || get4(f) != AT(DIR_MAGIC) || get2(tk + AT(USERS)) != 1)
 			break;
@@ -1029,6 +1416,26 @@ static bool do_call(CPU *c)
 		if (what == 1)                                          /* F_GETFD */
 		{
 			ret = base[tk + AT(FDFLAGS) + h - (int32_t)AT(FIRST_FD)];
+			break;
+		}
+		if (what == 0x4600 && get4(f + AT(OPS)) == AT(TOS_OPS) && get2(tk + AT(USERS)) == 1)
+		{                                                       /* FSTAT */
+			const char *s = text(get4(f + AT(NAME)), AT(PATHMAX));
+			uint8_t d[44];
+
+			n = get4(a + 4);
+			ok = s && s[0] >= 'A' && s[1] == ':' && s[3] && shared->drive[(s[0] - 'A') & 31][0] && in_ram(n, 52);
+			if (ok && !GemDOS_Folder(s[0] - 'A'))
+				GemDOS_AddDrive(s[0] - 'A', shared->drive[s[0] - 'A']);
+			ok = ok && GemDOS_Look(s, d);
+			if (ok)
+				put_xattr(n, d, s);
+			break;
+		}
+		if ((call == 0x3f || call == 0x40) && get4(f + AT(OPS)) == AT(NULL_OPS))
+		{
+			ret = call == 0x40 ? get4(a + 4) : 0;
+			ok = (int32_t)get4(a + 4) >= 0;
 			break;
 		}
 		/* threads could close it meanwhile */

@@ -123,6 +123,11 @@ static short rank(struct proc *p)
     return p->hog || is_hidden(p) ? RANK_HOG : 20 - p->nice;
 }
 
+short sched_rank(struct proc *p)
+{
+    return rank(p);
+}
+
 static void rq_remove(struct proc *p);
 
 static struct proc *rq_pop(void)
@@ -172,24 +177,36 @@ static void rq_remove(struct proc *p)
  * that keep waking each other, by handing on the lock of the AES for example,
  * would leave out all behind them for as long as they go on.  So every 20 ms
  * the one that has waited longest has its turn, if that is 60 ms or more.
+ * Those with nice 20 only want to run when nobody else does.  With 30 of them
+ * one has always waited longest, and nobody got to do anything else: all of them
+ * together get one turn in a second.
  * At spl7.
  */
 #define RQ_LOOK  4      /* ticks */
 #define RQ_LONG  12
+#define RQ_IDLE  200
 
 static struct proc *rq_longest(void)
 {
-    static ulong looked;
-    struct proc *p, *q;
+    static ulong looked, idle_ran;
+    struct proc *p, *q, *lazy = NULL;
 
     if (!rq_head || ticks - looked < RQ_LOOK)
         return NULL;
     looked = ticks;
-    for (p = q = rq_head; p; p = p->qnext)
-        if ((long)(p->ready_at - q->ready_at) < 0)
+    for (q = NULL, p = rq_head; p; p = p->qnext)
+        if (rank(p) == RANK_IDLE) {
+            if (!lazy || (long)(p->ready_at - lazy->ready_at) < 0)
+                lazy = p;
+        } else if (!q || (long)(p->ready_at - q->ready_at) < 0) {
             q = p;
-    if (ticks - q->ready_at < RQ_LONG)
+        }
+    if (lazy && ticks - idle_ran >= RQ_IDLE && ticks - lazy->ready_at >= RQ_LONG)
+        q = lazy;
+    if (!q || ticks - q->ready_at < RQ_LONG)
         return NULL;
+    if (q == lazy)
+        idle_ran = ticks;
     rq_remove(q);
     return q;
 }

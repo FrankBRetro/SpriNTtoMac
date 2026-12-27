@@ -11,6 +11,7 @@ extern uae_u8 *jit_natmem;      /* the 68k's address 0 is there, and all other m
 extern uae_u8 *jit_readable;    /* for each 64 KB: may compiled code read there itself? */
 extern uae_u8 *jit_writable;
 extern uae_u8 jit_code_at[];    /* for each 64 KB: has there ever been a block? */
+extern uae_u8 jit_code_in[];    /* the same for each 4 KB */
 extern int jit_countdown;       /* how many instructions until the clock is looked at */
 extern bool jit_on;
 

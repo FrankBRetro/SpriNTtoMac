@@ -35,4 +35,10 @@ extern void GemDOS_PexecBpCreated(void);
 
 extern int GemDOS_NextOnes(uint32_t dta, uint32_t to, int n);
 extern void GemDOS_GiveBack(uint32_t to, int n, int i);
+extern void GemDOS_AddDrive(int drive, const char *folder);
+extern const char *GemDOS_Folder(int drive);
+extern bool GemDOS_Look(const char *abs, uint8_t *dta);
+extern int GemDOS_Search(const char *abs, char *to, int size);
+extern bool GemDOS_Found(const char *dir, const char *file, int wanted, uint8_t *dta);
+extern int GemDOS_Names(const char *abs, char *to, int size);
 #endif /* HATARI_GEMDOS_H */

@@ -62,7 +62,26 @@ SMPTEST, THRTEST, THRSMP, and B with its results checked.
 BACK TO THE ONE LOCK: ONE_LOCK=YES in C:\SPRINT\SPRINT.CNF, or SPRINT_ONE_LOCK=1 in the environment.
 SPRINT_PROFILE=file shows where the first processor is, 1,000 times a second.
 
-NEXT: files on the Mac's folder (Fopen, Fread, Fseek, Fclose, Fxattr), Malloc and Mfree; then e and f below.
+UPDATE 54: FOLDERS ON ALL PROCESSORS
+Sixty "find" at once kept the first processor busy and the others idle: 83 % of what came back was Dpathconf and
+Fxattr.  Now each processor asks the Mac itself (host/smp.c, name_call()): Fsfirst, Fsnext, Dopendir, Dreaddir,
+Drewinddir, Dclosedir, Fxattr, FSTAT and Dpathconf, for a drive that is a folder of the Mac (plain_drives) and no
+link, alias or loaded file system.  The names of a folder are read in one go and lie in memory that all
+processors share (struct folder); Dopendir returns its number, and a DTA holds it with its place, so a program may
+go on with it on another processor, or copy the DTA.  The kernel itself uses the same functions (files()).
+   processes in 10 s, ten shells with "find /c/APPS -name *.PRG"     about 200     now about 1,000
+   the other three processors at work, with sixty "find" at once     45, 20, 8 %   90 % and more
+   SMPDIR, a round                                                   115 ms        35 to 50 ms
+Writing to U:\DEV\NULL stays where it is, too.
+
+NICE 20, AND NOBODY WAITS LONGER THAN 60 MS
+With 32 FLoads (each has a child with nice 20 that computes) no key arrived any more: one of the 32 had always waited
+longest, and rq_longest() gave it the first processor.  Those with nice 20 now get one turn in a second, all of
+them together, as long as somebody else wants to run (sched.c).  And if all other processors are taken, the least
+urgent program there comes back when a more urgent one wants to compute (smp_clock()).
+Step Z of test/headless.c lists all processes: what they wait for, and where they run.
+
+NEXT: files (Fopen, Fread, Fseek, Fclose), Malloc and Mfree; then e and f below.
 
 THE PLAN AS IT WAS: SYSTEM CALLS ON THE OTHER PROCESSORS
 Each of them is a process of the Mac with a whole 68030 in it, so it can run supervisor code as well.

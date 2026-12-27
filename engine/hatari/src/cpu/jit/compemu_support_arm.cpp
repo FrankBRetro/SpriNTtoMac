@@ -3696,8 +3696,11 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
         remove_deps(bi); /* We are about to create new code */
         bi->optlevel = optlev;
         bi->pc_p = (uae_u8*)pc_hist[0].location;
-        for (i = 0; i < blocklen; i++)
-            jit_code_at[(uae_u32)((uae_u8*)pc_hist[i].location - jit_natmem) >> 16] = 1;
+        for (i = 0; i < blocklen; i++) {
+            uae_u32 at = (uae_u32)((uae_u8*)pc_hist[i].location - jit_natmem);
+            jit_code_at[at >> 16] = 1;
+            jit_code_in[at >> 12] = 1;
+        }
         free_checksum_info_chain(bi->csi);
         bi->csi = NULL;
 

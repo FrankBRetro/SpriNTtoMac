@@ -547,6 +547,7 @@ static void load_kind(const char *dir, const char *ext, short isfs)
                 FILESYS *fs = (FILESYS *)v;
                 fs->next = fslist;
                 fslist = fs;
+                plain_drives = 0;
                 nfs++;
                 kdebug(1, "loaded file system %s", name);
             } else if (!isfs && v != 0) {
@@ -587,16 +588,23 @@ void xfs_invalidate(short drv)
     if (drv >= 0 && drv < NDRIVES && drives[drv].state == 1) {
         rel(&drives[drv].root);
         drives[drv].state = 0;
+        plain_drives = 0;
     }
 }
 
 /* Is drive drv run by a loaded file system? */
+ulong plain_drives;     /* those that are known to be the TOS's own: for the other processors */
+
 short xfs_drive(short drv)
 {
     FILESYS *fs;
 
-    if (drv < 0 || drv >= NDRIVES || drv == U_DRV || !fslist)
+    if (drv < 0 || drv >= NDRIVES || drv == U_DRV)
         return 0;
+    if (!fslist) {
+        plain_drives |= 1UL << drv;
+        return 0;
+    }
     if (drives[drv].state == 0) {
         drives[drv].state = 2;
         for (fs = fslist; fs; fs = fs->next) {
@@ -609,7 +617,10 @@ short xfs_drive(short drv)
             }
         }
     }
-    return drives[drv].state == 1;
+    if (drives[drv].state == 1)
+        return 1;
+    plain_drives |= 1UL << drv;
+    return 0;
 }
 
 /* ---------------- paths ---------------- */

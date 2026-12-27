@@ -23,6 +23,7 @@
  */
 
 #include "sprint.h"
+#include "shared.h"
 
 extern char boot_stack[];
 extern void sched_unready(struct proc *p);
@@ -615,6 +616,7 @@ void do_exit(struct proc *p, long code)
         tos_exit(p);
     else
         vecs_repair(p);
+    files(FILES_END, (long)p->tk, 0, 0);
     close_all_fds(p, 0);
     au_exit(p);
     xfs_proc_gone(p);

@@ -336,6 +336,7 @@ int main(int argc, char **argv)
 			if (*a != 'U') { host_key(k, true); run(3); }
 			if (*a != 'K') { host_key(k, false); run(3); }
 			break;
+		case 'Z': smp_list(stdout); break;
 		case 'p': k = (int)strtol(a + 1, NULL, 16); printf("%06x: %08x\n", k, atari_long(k)); break;
 		case 't':
 		{
