@@ -109,6 +109,23 @@ static uint8_t *lines(uint32_t addr, int wrap, int h, int len)
 	return p ? p - span : NULL;
 }
 
+/* the same to draw there: not into the ROM.  A program that sets a resolution for which its
+ * memory is too small draws beyond the end, and a real machine takes no notice of that */
+static bool no_ram(uint32_t addr)
+{
+	return addr >= 0x00e00000 && addr < 0x01000000;
+}
+
+static uint8_t *memory_to(uint32_t addr, int64_t len)
+{
+	return no_ram(addr) ? NULL : memory(addr, len);
+}
+
+static uint8_t *lines_to(uint32_t addr, int wrap, int h, int len)
+{
+	return no_ram(addr) || (h > 0 && no_ram((uint32_t)(addr + (int64_t)wrap * (h - 1)))) ? NULL : lines(addr, wrap, h, len);
+}
+
 static bool get_op(uint32_t addr, OP *o)
 {
 	const uint8_t *p = memory(addr, 44);
@@ -146,7 +163,7 @@ static uint8_t *pixels(const OP *o, int x, int y, int h, int len)
 {
 	if (to)
 		return h > 0 && len > 0 ? layer_pixel(to, x, y) : NULL;
-	return lines(o->dst + y * o->dwrap + x * (o->planes / 8), o->dwrap, h, len);
+	return lines_to(o->dst + y * o->dwrap + x * (o->planes / 8), o->dwrap, h, len);
 }
 
 static inline int dwrap(const OP *o) { return to ? to->bw * 4 : o->dwrap; }
@@ -377,7 +394,7 @@ static uint32_t line(OP *o)
 	int xinc = bytes, major, minor, eps, n;
 	unsigned mask = o->mask;
 	uint32_t top = o->dst + (dy < 0 ? o->y2 : o->y1) * o->dwrap + (dx < 0 ? o->x2 : o->x1) * bytes;
-	uint8_t *d = to ? layer_pixel(to, o->x1, o->y1) : memory(top, (int64_t)abs(dy) * o->dwrap + (abs(dx) + 1) * bytes);
+	uint8_t *d = to ? layer_pixel(to, o->x1, o->y1) : memory_to(top, (int64_t)abs(dy) * o->dwrap + (abs(dx) + 1) * bytes);
 	bool set, steep;
 	int minx, miny, maxx, maxy, x = o->x1, y = o->y1, xs = dx < 0 ? -1 : 1, ys = dy < 0 ? -1 : 1;
 
@@ -480,7 +497,7 @@ static uint32_t ends(OP *o, uint32_t addr)
 	}
 	else
 	{
-		row = memory(o->dst + o->y1 * o->dwrap, (o->x2 + 1) * (o->planes / 8));
+		row = memory_to(o->dst + o->y1 * o->dwrap, (o->x2 + 1) * (o->planes / 8));
 	}
 
 	if (!row || !op || o->x1 < 0 || o->sx < o->x1 || o->sx > o->x2)
@@ -533,7 +550,7 @@ static void mono_line(const OP *o, int x, int y, int w, const uint8_t *src, int 
 static void mono(OP *o)
 {
 	int bytes = o->planes / 8, w = o->x2, h = o->y2, n;
-	uint8_t *d = to ? layer_pixel(to, to_x, to_y) : lines(o->dst, o->dwrap, h, w * bytes);
+	uint8_t *d = to ? layer_pixel(to, to_x, to_y) : lines_to(o->dst, o->dwrap, h, w * bytes);
 	const uint8_t *s = lines(o->src, o->swrap, h, (o->sx + w + 7) / 8);
 	unsigned skew = o->mask;
 	int first = o->sx, room = o->extra ? o->x1 : w; /* up to the right edge */
@@ -595,7 +612,7 @@ static inline uint8_t logic(int mode, uint8_t s, uint8_t d)
 static void copy(OP *o)
 {
 	int bytes = o->planes / 8, w = o->x2 - o->x1 + 1, h = o->y2 - o->y1 + 1, len = w * bytes, y, i;
-	uint8_t *d = lines(o->dst + o->y1 * o->dwrap + o->x1 * bytes, o->dwrap, h, len);
+	uint8_t *d = lines_to(o->dst + o->y1 * o->dwrap + o->x1 * bytes, o->dwrap, h, len);
 	uint8_t *s = lines(o->src + o->sy * o->swrap + o->sx * bytes, o->swrap, h, len);
 	static uint8_t *row;
 	static int row_len;
@@ -775,7 +792,7 @@ static void trnfm(OP *o)
 {
 	int64_t plane = (int64_t)o->x2 * o->y2 * 2, i;
 	int bytes = o->planes / 8, p, b;
-	uint8_t *s = memory(o->src, plane * o->planes), *d = memory(o->dst, plane * o->planes);
+	uint8_t *s = memory(o->src, plane * o->planes), *d = memory_to(o->dst, plane * o->planes);
 
 	if (!s || !d)
 		return;

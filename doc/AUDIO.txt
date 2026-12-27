@@ -8,7 +8,7 @@ U:\DEV\AUDIO
   In MShell:  cp SONG.WAV /dev/audio      (or cat SONG.WAV > /dev/audio &)
   plays a WAV file with 8 or 16 bits: the device reads its head.
 
-  In a program: include/spraudio.h of SpriNT, which may be used in any program.
+  In a program: kernel/spraudio.h of SpriNT, which may be used in any program.
 
     long h = Fopen("U:\\DEV\\AUDIO", 1);     < 0: this system does not have it
     long v = 22050;
@@ -24,11 +24,18 @@ U:\DEV\AUDIO
   AUDIO_LIST, AUDIO_VOLUME_OF and AUDIO_MASTER are for a mixer: all streams, with
   their programs, their loudness, and their volumes.
 
+FOR A STUDIO: VERSION 2
+  Rings in shared memory, a clock, the microphone, MIDI with a time, and the
+  names of the devices: kernel/spraudio.h and AUDIO-FOR-FMIDI.txt.
+
+WHICH LOUDSPEAKER, WHICH MICROPHONE
+  Machine > Sound. Without a choice they are the ones of the Mac's settings.
+
 THE SOUND CALLS OF THE XBIOS
   Locksnd(), Setbuffer(), Setmode(), Devconnect(), Buffoper(), Buffptr(),
   Soundcmd(), Setinterrupt(): each program has them for itself, and is mixed with
-  the others. Locksnd() is never refused because of another program. There is no
-  recording and no DSP.
+  the others. Locksnd() is never refused because of another program. Buffoper() also
+  records, from the Mac's microphone. There is no DSP.
 
   A program that writes to the sound hardware itself is heard as before, but there
   is only one of that.
@@ -38,4 +45,5 @@ ON THE ST, STE, TT AND FALCON
   live with Fopen() < 0, and can use the same code later.
 
 TEST
-  AUDTEST.TOS (sprint/tests): 17 checks, and a chord of three sounds.
+  AUDTEST.TOS (kernel/tests): 20 checks, and a chord of three sounds.
+  RINGTEST.TOS: version 2, see AUDIO-FOR-FMIDI.txt.

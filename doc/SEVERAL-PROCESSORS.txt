@@ -10,8 +10,8 @@ How it is done
 The lock is the first processor itself. It has the kernel, all interrupts and the
 hardware, as always. The others can only run a program in user mode:
 
-- SpriNT (src/smp.c there) sends a program away when it computes: two ticks without a
-  system call, or 0.2 ms between them if others are waiting. The program sleeps for
+- SpriNT (kernel/smp.c) sends a program away when it computes: two ticks without a
+  system call, or more than 30 us between them if others are waiting (LOCKS.txt). It sleeps for
   the rest of the kernel.
 - The other processor runs it until it makes a system call, gets an exception or is
   stopped. A system call has not happened yet then: the first processor gets an
@@ -45,7 +45,7 @@ U:\KERN\cpus     for each processor user, system and idle time in 5 ms
 
 Tests
 -----
-tests/smptest.c in sprint: the same work 1 to 4 times at once, kills, alarms, signals.
+kernel/tests/smptest.c: the same work 1 to 4 times at once, kills, alarms, signals.
 
 Later
 -----

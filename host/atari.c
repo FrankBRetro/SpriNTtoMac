@@ -116,3 +116,8 @@ uint32_t atari_pc(void)
 {
 	return M68000_GetPC();
 }
+
+uint32_t atari_sp(void)
+{
+	return m68k_areg(regs, 7);
+}

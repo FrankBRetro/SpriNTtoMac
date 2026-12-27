@@ -1,5 +1,5 @@
 /*
- * main.m - SpriNTtoMac's window, menu, keyboard, mouse and sound
+ * main.m - SpriNTtoMac's window, menu, keyboard and mouse
  *
  * SpriNTtoMac. Copyright (C) 2026 Francis C Bullen
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -18,6 +18,7 @@
 #include "keys.h"
 #import "gpu.h"
 #import "midi.h"
+#import "sound.h"
 
 /* ---- the picture ------------------------------------------------------- */
 
@@ -530,42 +531,6 @@ static bool key_is_down(int st)
 
 @end
 
-/* ---- sound ------------------------------------------------------------- */
-
-#define SNDBUF 512
-
-static void fill(void *user, AudioQueueRef q, AudioQueueBufferRef b)
-{
-	(void)user;
-	host_sound(b->mAudioData, SNDBUF);
-	b->mAudioDataByteSize = SNDBUF * 4;
-	AudioQueueEnqueueBuffer(q, b, 0, NULL);
-}
-
-static void start_sound(void)
-{
-	AudioStreamBasicDescription f = { 0 };
-	AudioQueueRef q;
-	AudioQueueBufferRef b;
-	int i;
-
-	f.mSampleRate = host_sound_rate();
-	f.mFormatID = kAudioFormatLinearPCM;
-	f.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
-	f.mBytesPerPacket = f.mBytesPerFrame = 4;
-	f.mFramesPerPacket = 1;
-	f.mChannelsPerFrame = 2;
-	f.mBitsPerChannel = 16;
-	if (AudioQueueNewOutput(&f, fill, NULL, NULL, NULL, 0, &q) != noErr)
-		return;
-	for (i = 0; i < 3; i++)
-	{
-		if (AudioQueueAllocateBuffer(q, SNDBUF * 4, &b) == noErr)
-			fill(NULL, q, b);
-	}
-	AudioQueueStart(q, NULL);
-}
-
 /* ---- the program ------------------------------------------------------- */
 
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation>
@@ -752,6 +717,10 @@ static void start_sound(void)
 	[self add:screens title:@"The Falcon's Own" action:@selector(setFalcon:) key:@""];
 	i = [self add:m title:@"Screen" action:NULL key:@""];
 	i.submenu = screens;
+	r = [[NSMenu alloc] initWithTitle:@"Sound"];
+	mac_sound_menu(r);
+	i = [self add:m title:@"Sound" action:NULL key:@""];
+	i.submenu = r;
 	r = [[NSMenu alloc] initWithTitle:@"MIDI"];
 	mac_midi_menu(r);
 	i = [self add:m title:@"MIDI" action:NULL key:@""];
@@ -801,7 +770,7 @@ static void start_sound(void)
 	[NSApp activateIgnoringOtherApps:YES];
 
 	[self startMachine];
-	start_sound();
+	mac_sound_start();
 	mac_midi_start();
 	timer = [NSTimer timerWithTimeInterval:1.0 / 120 target:self selector:@selector(tick:)
 	         userInfo:nil repeats:YES];

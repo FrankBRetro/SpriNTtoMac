@@ -8,3 +8,7 @@ apps/demos/*.app
 apps/stapley/*.app
 apps/midi/*.app
 apps/mixer/*.app
+kernel/*.o
+kernel/sprint.prg
+kernel/tests/*.tos
+apps/tour/*.prg

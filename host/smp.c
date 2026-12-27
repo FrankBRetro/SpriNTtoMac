@@ -48,7 +48,7 @@ extern char **environ;
 #define FD_WAKE   21
 #define FD_DONE   22
 
-enum { SMP_COUNT = 64, SMP_RUN, SMP_STOP, SMP_GET, SMP_STATE, SMP_TIME };
+enum { SMP_COUNT = 64, SMP_RUN, SMP_STOP, SMP_GET, SMP_STATE, SMP_TIME, SMP_SPAN };
 enum { IDLE, RUNNING, DONE };
 
 typedef struct
@@ -58,6 +58,7 @@ typedef struct
 	volatile int stop;
 	atomic_ullong time;             /* ns, at work */
 	atomic_ullong since;            /* when this work began, or 0 */
+	uint64_t ended;                 /* ... and when it was over: for count() */
 	struct sprint_user user;
 } CPU;
 
@@ -81,6 +82,7 @@ static unsigned seen;
 static char *setting[80];
 static int settings;
 static bool is_other;
+static uint32_t last_us;        /* at work, the program that came back last */
 
 static uint64_t now(void)
 {
@@ -350,12 +352,72 @@ static void put_registers(const struct sprint_user *u, uint32_t a)
 	SprintHost_PutFpu(u);
 }
 
+/*
+ * SPRINT_COUNT=1 in the environment: what do programs come back for, how long were
+ * they at work before, and how long did they wait until the first processor took them?
+ * That is the price of the one big lock.  A table at the end.
+ */
+#define KINDS 256
+static struct kind
+{
+	uint32_t what;                  /* exception << 16 | number of the call */
+	uint32_t n;
+	uint64_t work, wait;
+} kinds[KINDS];
+static int counting = -1;
+
+static int more_wait(const void *a, const void *b)
+{
+	uint64_t x = ((const struct kind *)a)->wait, y = ((const struct kind *)b)->wait;
+
+	return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static void count_print(void)
+{
+	int i;
+
+	qsort(kinds, KINDS, sizeof(kinds[0]), more_wait);
+	fprintf(stderr, "COUNT exception call  times  us of work before  us waited\n");
+	for (i = 0; i < KINDS && i < 40; i++)
+		if (kinds[i].n)
+			fprintf(stderr, "COUNT %3d %4x %8u %8.1f %8.1f   %8.1f ms waited\n", kinds[i].what >> 16, kinds[i].what & 0xffff,
+			        kinds[i].n, kinds[i].work / 1e3 / kinds[i].n, kinds[i].wait / 1e3 / kinds[i].n, kinds[i].wait / 1e6);
+}
+
+static void count(const CPU *c)
+{
+	const struct sprint_user *u = &c->user;
+	uint32_t what = (uint32_t)u->exception << 16;
+	int i;
+
+	if (counting < 0)
+	{
+		counting = getenv("SPRINT_COUNT") != NULL;
+		if (counting)
+			atexit(count_print);
+	}
+	if (!counting)
+		return;
+	if (u->exception == 33 || u->exception >= 45)
+		what |= STMemory_ReadWord(u->reg[15]);
+	else if (u->exception == 34)
+		what |= (u->reg[0] & 0xffff) == 0x73 ? 0x1000 | STMemory_ReadWord(STMemory_ReadLong(u->reg[1]))
+		                                     : STMemory_ReadWord(STMemory_ReadLong(u->reg[1]));
+	for (i = 0; i < KINDS - 1 && kinds[i].n && kinds[i].what != what; i++)
+		;
+	kinds[i].what = what;
+	kinds[i].n++;
+	kinds[i].work += c->ended - atomic_load(&c->since);
+	kinds[i].wait += now() - c->ended;
+}
+
 bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 {
 	CPU *c;
 	uint64_t t;
 
-	if (what < SMP_COUNT || what > SMP_TIME)
+	if (what < SMP_COUNT || what > SMP_SPAN)
 		return false;
 	*ret = 0;
 	if (what == SMP_COUNT)
@@ -364,6 +426,11 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 		smp_stop();
 		SprintHost_OthersBusy = started && others > 0 ? busy : NULL;
 		*ret = started ? others : 0;
+		return true;
+	}
+	if (what == SMP_SPAN)
+	{
+		*ret = last_us;
 		return true;
 	}
 	if (!started || arg >= (uint32_t)others)
@@ -391,8 +458,10 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 			*ret = (uint32_t)-1;
 			break;
 		}
+		last_us = (uint32_t)((c->ended - atomic_load(&c->since)) / 1000);
 		put_registers(&c->user, arg2);
 		*ret = c->user.exception;
+		count(c);
 		atomic_store(&c->state, IDLE);
 		break;
 	case SMP_STATE:
@@ -419,7 +488,7 @@ static void work(CPU *c)
 	for (;;)
 	{
 		/* the next program may be there at once */
-		for (i = 0; i < 2000 && atomic_load_explicit(&c->state, memory_order_acquire) != RUNNING; i++)
+		for (i = 0; i < 60000 && atomic_load_explicit(&c->state, memory_order_acquire) != RUNNING; i++)
 #if defined(__aarch64__)
 			__asm__ volatile ("yield");
 #else
@@ -446,7 +515,8 @@ static void work(CPU *c)
 		}
 		SprintHost_RunUser(&c->user, &c->stop);
 		t = atomic_load(&c->since);
-		atomic_fetch_add(&c->time, now() - t);
+		c->ended = now();
+		atomic_fetch_add(&c->time, c->ended - t);
 		atomic_store_explicit(&c->state, DONE, memory_order_release);
 		atomic_fetch_add(&shared->done, 1);
 		if (atomic_load(&shared->first_waits))

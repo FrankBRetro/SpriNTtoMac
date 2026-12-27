@@ -27,7 +27,7 @@ How it was tested
 - AESCONF and AESMT of the AES pass
 
 Still to do
-- the FPU is not compiled: calls of the interpreter
+- the FPU is not compiled: calls of the interpreter. See FPU-AND-PROTECTION.txt
 - memory protection: this JIT does not go together with an emulated MMU; the map
   of the memory may do instead
 - several processors: see SEVERAL-PROCESSORS.txt

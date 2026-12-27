@@ -74,7 +74,7 @@ void robot_step(double rate)
 		host_mouse_at(x, y);
 		moving = false;
 	}
-	if (at < j->ms)
+	if (at < j->ms + (j->what == 1 ? 60 : 0))       /* the machine must see where it is before a click */
 		return;
 	if (j->what == 4)
 		host_key(j->a, false);

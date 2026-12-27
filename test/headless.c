@@ -12,17 +12,22 @@
  *   p<hex>      show the long at an address
  *   t<n>        n seconds on a thread, at the right speed
  *   j<n>        n pictures while the mouse circles and a key is tapped
- *   P           where the processor is, 12 times
+ *   P           where the processor is, 12 times, and its stack
  *   a<file>     from now on the sound goes there, too: 16 bits, stereo, as this machine has them
  *   @<n>        run until <folder>/DONE.REQ is there, or n pictures without a new wish:
+ *   Q<n>        n seconds as t, but with the wishes of @; until DONE.REQ is there
+ *   S           from now on a loudspeaker and a microphone, joined by a cable, for t and Q
  *   (setting shots=<folder>: a program writes a name to SHOT.REQ there, and gets <name>.ppm)
+ *   (STOP.REQ there: "End the program that hangs")
  *   (setting midi=<file>: what is sent to the MIDI port, as text)
+ *   X           "End the program that hangs"
  *   R           reset                 v<dx>,<dy>  move the captured mouse
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 #include "../host/clip.h"
 #include "../host/host.h"
 #include "../host/atari.h"
@@ -30,6 +35,7 @@
 #include "../host/guest.h"
 #include "../host/layer.h"
 #include "../host/midi.h"
+#include "../host/audio.h"
 
 extern uint8_t *SprintHost_Memory(void);
 
@@ -48,6 +54,77 @@ static void midi_text(const uint8_t *m, int n)
 	fflush(midi_log);
 }
 
+/* a cable from the loudspeaker to the microphone, and one from MIDI port 1 to 2 */
+static bool cable;
+static struct { int64_t at; int n; uint8_t m[64]; } note[64];
+static int notes_in, notes_out;
+
+static int64_t ns(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+static void front_record(bool on) { cable = on; }
+
+static bool front_device(bool input, int k, char name[64], bool *chosen)
+{
+	*chosen = !k;
+	strcpy(name, k ? input ? "Cable" : "File" : "");
+	return k < 2;
+}
+
+static void front_choose(bool input, int k) { fprintf(stderr, "sound: %s %d\n", input ? "microphone" : "loudspeaker", k); }
+
+static void front_midi(int port, const uint8_t *m, int n, int64_t after)
+{
+	if (port != 1 || n > 64 || notes_in - notes_out == 64)
+		return;
+	note[notes_in % 64].at = ns() + after;
+	note[notes_in % 64].n = n;
+	memcpy(note[notes_in++ % 64].m, m, (size_t)n);
+}
+
+static void front_listen(int port, bool on) { (void)port; (void)on; }
+
+static void through(const int16_t *s, int n)
+{
+	if (cable)
+		host_sound_in(s, n, host_sound_rate());
+	for (; notes_out < notes_in && note[notes_out % 64].at <= ns(); notes_out++)
+		host_midi_from(2, note[notes_out % 64].m, note[notes_out % 64].n, ns() - note[notes_out % 64].at);
+}
+
+/* a loudspeaker that nobody hears, at the right speed */
+static void *speaker(void *none)
+{
+	static int16_t s[256 * 2];
+	int64_t t = ns(), left;
+	int i;
+
+	(void)none;
+	for (;;)
+	{
+		host_sound(s, 256);
+		through(s, 256);
+		for (i = 0; i < 512; i++)
+			loudest = abs(s[i]) > loudest ? abs(s[i]) : loudest;
+		t += 256 * 1000000000LL / host_sound_rate();
+		left = t - ns();
+		if (left > 0)
+		{
+			struct timespec ts = { 0, left };
+
+			nanosleep(&ts, NULL);
+		}
+		else if (left < -100000000)
+			t = ns();
+	}
+	return NULL;
+}
+
 static void run(int n)
 {
 	static int16_t s[2048 * 2];
@@ -64,6 +141,7 @@ static void run(int n)
 		host_frame();
 		r = (int)(host_sound_rate() / host_rate());
 		host_sound(s, r < 2048 ? r : 2048);
+		through(s, r < 2048 ? r : 2048);
 		frames_run++;
 		if (record)
 			fwrite(s, 4, r < 2048 ? r : 2048, record);
@@ -71,6 +149,8 @@ static void run(int n)
 			loudest = abs(s[i]) > loudest ? abs(s[i]) : loudest;
 	}
 }
+
+static int last_width;
 
 static void write_ppm(const char *name)
 {
@@ -91,6 +171,7 @@ static void write_ppm(const char *name)
 		fputc(buf[i], f);
 	}
 	fclose(f);
+	last_width = w;
 	printf("%s: %dx%d, %.1f Hz\n", name, w, h, host_rate());
 }
 
@@ -110,6 +191,12 @@ static bool wished(void)
 
 	if (!d)
 		return false;
+	snprintf(req, sizeof(req), "%s/STOP.REQ", d);
+	if (remove(req) == 0)
+	{
+		printf("STOP\n");
+		host_stop_program();
+	}
 	snprintf(req, sizeof(req), "%s/SHOT.REQ", d);
 	f = fopen(req, "r");
 	if (!f)
@@ -123,6 +210,19 @@ static bool wished(void)
 	snprintf(name, sizeof(name), "%s/%s.ppm", d, n);
 	write_ppm(name);
 	remove(req);
+	{
+		/* somebody has left another resolution: the rest would be for nothing */
+		static int first, other;
+
+		if (!first)
+			first = last_width;
+		other = last_width == first ? 0 : other + 1;
+		if (other >= 4)
+		{
+			printf("MODE\n");
+			exit(0);
+		}
+	}
 	return true;
 }
 
@@ -155,6 +255,12 @@ int main(int argc, char **argv)
 	clock_t t = clock();
 	long frames = 0;
 
+	static const SOUND_FRONT front = { front_record, front_device, front_choose, front_midi, front_listen };
+
+	host_sound_front(&front);
+	host_sound_in_state(1);
+	host_midi_port(1, false, true, "Cable");
+	host_midi_port(2, true, true, "Cable");
 	smp_main(argc, (const char *const *)argv);
 	guest_main(argc, (const char *const *)argv);
 	for (i = 1; i < argc && strcmp(argv[i], "--") && n < 63; i++)
@@ -244,6 +350,25 @@ int main(int argc, char **argv)
 			printf("%.1f pictures a second, busy %.0f%%\n", f, b * 100);
 			break;
 		}
+		case 'S':
+		{
+			pthread_t th;
+
+			if (!pthread_create(&th, NULL, speaker, NULL))
+				pthread_detach(th);
+			break;
+		}
+		case 'Q':
+			for (k = 0; k < 5 * atoi(a + 1) && !finished(); k++)
+			{
+				struct timespec ts = { 0, 200000000 };
+
+				host_start();
+				nanosleep(&ts, NULL);
+				host_stop();
+				wished();
+			}
+			break;
 		case 'j':
 			for (k = 0; k < atoi(a + 1); k++)
 			{
@@ -288,12 +413,16 @@ int main(int argc, char **argv)
 				fclose(f);
 			break;
 		}
+		case 'X': host_stop_program(); break;
 		case 'P':
 			for (k = 0; k < 12; k++)
 			{
 				run(1);
 				printf("%06x:%x ", atari_pc(), atari_sr());
 			}
+			printf("\n%06x:", atari_sp());
+			for (k = 0; k < 40; k++)
+				printf(" %08x", atari_long(atari_sp() + 4 * k));
 			printf("\n");
 			break;
 		case 'R': host_reset(); run(2); break;

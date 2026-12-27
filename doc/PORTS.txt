@@ -1,0 +1,78 @@
+SPRINT ON WINDOWS, AND ON A PC WITHOUT AN OS
+============================================
+A plan, 27 December 2026.  Nothing of it is written yet.
+
+WHERE WE ARE
+Everything that knows the Mac is in mac/ (about 2,000 lines of Objective-C and 240 of Metal): the window,
+keys and mouse, the picture and the layers on the GPU, SprGL on the GPU, sound, MIDI, clipboard,
+menus.  host/ (12,000 lines of C) builds and runs on Linux today: that is where all the tests
+run, with test/headless.c instead of a window.  The engine, the 68k side, the drive and all
+programs stay as they are.  Everything also draws without a GPU (host/gpu.c, glsoft.c), so a port
+can begin with a plain picture and get the GPU later.
+
+STEP 0: FOR BOTH, AND GOOD FOR THE MAC TOO
+a) An x86-64 JIT.  Ours is for 64-bit ARM; without one a PC has only the interpreter: a small part
+   of the speed (138 MIPS on your Mac before the JIT).  The family that ours comes from has one for x86-64.  The licence decides which: a
+   file that says "GPL version 2 or later" is fine; Amiberry as a whole is under version 3, and a file
+   that only has that would make all of SpriNTtoMac version 3.  So: file by file, from WinUAE and ARAnyM.
+   Our own part (the map before each access, jit_slow.h) must be written again for x86-64.
+   test/jit compares it with the interpreter as it did for ARM.  This is the largest single piece.
+b) host/sys.h: one small file for what an OS gives (shared memory at a wanted address, start and wake
+   another process, threads, clock, folders, sockets).  host/ calls them directly now in 8 files.
+   sys_posix.c is what we have; sys_win.c and others come beside it.
+c) A Linux program with a window, made with SDL 3 (zlib licence): window, keys, mouse, sound, MIDI
+   aside, clipboard, and the GPU by its own API, which goes to Direct3D 12, Vulkan or Metal.  The two
+   Metal files (shaders) are written once more for it.  mac/ stays: it is finished and the Mac's own.
+
+WINDOWS (10 and 11, 64 bits)
+On top of step 0, most of it is the same SDL program:
+- memory: 4 GB of addresses are reserved as a placeholder (VirtualAlloc2) and the part that the processors
+  share is mapped into it (MapViewOfFile3); needs Windows 10 version 1803 or newer
+- the other 68030s: CreateProcess with inherited handles, WaitOnAddress or events for pipes
+- JIT code: VirtualAlloc with PAGE_EXECUTE_READWRITE, FlushInstructionCache
+- files: the engine has Windows code for drive C (it is Hatari's).  Long names, case, "aux" and
+  "con" as names, \ against /: to be tested with sprtest and SpIDE
+- network: Winsock instead of BSD sockets, small.  MIDI: winmm.  Clipboard: SDL
+- built with MinGW-w64, so the same C and the same assembler in the JIT; a zip first, an installer later
+- signing: without a certificate Windows warns when it is started for the first time
+
+THE PC WITHOUT AN OS
+There are two things that this can mean.
+
+A. It starts, and SpriNT is there: no Windows, no Linux desktop, no login.  Below is a Linux kernel
+   of our own configuration with one program, ours, as its first and only process; picture by
+   DRM/KMS and Vulkan, sound by ALSA, keys by evdev.  A USB stick or a disk image, 60 to 100 MB,
+   3 to 5 s from the PC's own logo.  All disks, network cards, USB and graphics cards that Linux knows.
+   After the Linux program of step 0 c) this is mostly packing.  Linux is GPL version 2 and a separate
+   program; we give its source and configuration along.  SDL runs without a desktop (KMSDRM).
+
+B. Nothing below us but the firmware (UEFI).  Our code starts the processors, sets up memory, and has its own
+   drivers.  What there is without drivers: a picture from the firmware (one resolution, no GPU, so all
+   compositing on the processors: 12 cores can do that at 1080p, it is what "gpu=0" does), and a
+   clock.  What must be written or taken: USB (xHCI with keyboard, mouse, sticks), NVMe and
+   AHCI, a file system, sound (HD Audio), one or two network cards, power off (ACPI).
+   Graphics cards of today cannot be driven by us at all: that alone is more than SpriNT, the AES and
+   SpriNTtoMac together.
+   What would be nice about it: real "SpriNT on the metal", start in one second.
+
+   Between them: B in a virtual machine (QEMU, UTM) with virtio for disk, network and picture.  Virtio
+   drivers are small, and it is a good way to begin with B and to see whether we want it.
+
+I would do A, and call it the native version: for the user nothing is below it, and everything works.  B
+as an experiment afterwards, with host/ and sys_uefi.c.
+
+A FASTER WAY ON EACH OF THEM: programs that are built for the PC's or Mac's own processor (SprGL and
+QuickRT go that way already, for their inner loops).  Not part of this.
+
+ORDER AND SIZE                                            relative size
+0 b) sys.h                                                    1
+0 c) Linux with a window, picture only                        2
+0 c) the GPU: layers, blur, water, SprGL                      4
+0 a) JIT for x86-64                                           8
+Windows on top of these                                       3
+PC, way A                                                     2
+PC, way B in a virtual machine                                6
+PC, way B on real PCs, without GPU                           20 and more
+
+One thing first: a Mac with an Intel processor would work with 0 a) alone, as a test of the JIT
+with everything else known to be good.  Do you have one, or a PC?

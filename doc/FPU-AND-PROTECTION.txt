@@ -1,0 +1,60 @@
+MEMORY PROTECTION AND A FAST FPU, BOTH WITH THE JIT
+===================================================
+A plan, 27 December 2026.
+
+WHY IT SEEMED TO BE ONE OR THE OTHER
+Emulators choose: the JIT, or the 68030 with an exact MMU, one instruction at a time.  We do not
+need the exact MMU.  Nobody runs a system here that makes tables of its own for it, our kernel is the
+only one that wants protection.  So it can say what is allowed in the way that is best for
+the JIT.  Then the FPU has nothing to do with it any more.
+
+PROTECTION
+Compiled code looks at a byte before each access already (jit_slow.h): jit_readable and
+jit_writable, one byte for 64 KB, in two registers of the Mac's processor.  If it is 0, the registers
+are written back and the engine does the access, or raises a bus error that is exact.
+All that changes is what these registers point to:
+
+- a byte for 8 KB instead of 64 KB: two maps of 512 KB, of which only what is used is ever
+  touched (mmap gives zero pages)
+- one pair for supervisor mode, as today, and one for each process in user mode
+- the engine sets the two registers when compiled code is entered.  The S bit only changes in
+  exceptions, RTE and MOVE to SR: a block ends with each of them
+- the engine's own accesses (interpreter, FPU, blitter not) ask the same map in user mode.  "Memory"
+  that is not allowed is a bus error there, too
+- no time is lost for a check: it is the one that we do today, with one shift by 13 instead of 16.
+  To measure: the bigger map in the processor's cache
+
+The kernel tells the host: native call MAP(process, address, length, r/w), when memory is given,
+returned, or shared, and WHO(process) in schedule().  Each of the other processors gets the
+number with the registers of the program (struct sprint_user), and finds the maps in the shared memory.
+The rules (what is global, readable, private) are the same as on the Falcon:
+sprint/doc/MEMORY-PROTECTION.txt.  Here there is no reason to leave it off: memory is no question,
+and pages of 8 KB do not matter with 3 GB.
+
+What about the Mac's own protection (mprotect)?  It costs nothing for an access, but a call into macOS
+for every switch, its pages are 16 KB, and a fault comes in the middle of compiled code,
+where the 68k's registers are not where they belong.  No.
+
+An access over the border of two pages is only checked at its first byte: at most 3 bytes of
+somebody else.  We accept that, or give compiled code the slow way if the address ends in
+1ffd to 1fff.
+
+FPU
+The JIT's files from ARAnyM have a compiler for the FPU, too (USE_JIT_FPU); we have it switched off, and
+each FPU instruction is a call of the interpreter with 80 bits.  It calculates with 64 bits, as every
+Mac program does.  What that means:
+- fast: SprGL's and the demos' "68030" mode, FFract, QuickRT, SpIDE's double
+- results differ in the last digits from a 68882.  A setting, fpu=fast (default) or fpu=exact, and
+  per program in Install application
+- FMOVE.X and FSAVE must still be right: 80 bits in memory, converted on the way
+- its accesses to memory use the same check as all others, so protection comes with it
+
+STEPS
+1. USE_JIT_FPU on; test/jit gets the FPU: random programs against the interpreter set to 64 bits
+2. measure FFract and the teapot in 68030 mode
+3. maps with 8 KB, one pair, no protection: must not be slower than 2 %
+4. a pair for user mode: only the kernel's memory and the first 2 KB are closed.  The suites
+5. a pair for each process; faults only in the log, on the user's programs and the TOSEC ones
+6. faults end the program; the switch per program
+
+1 and 2 do not depend on 3 to 6.

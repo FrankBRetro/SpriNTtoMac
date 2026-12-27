@@ -4,7 +4,7 @@ SpriNT ("Sprint is Not TOS"), its AES and its desktop as a Mac program: a small 
 a window, with nothing of Atari's in it.
 
 - ROM: EmuTOS (`rom/tos.img`, GPL v2 or later, built from https://github.com/FrankBRetro/faes)
-- kernel: SpriNT (https://github.com/FrankBRetro/sprint)
+- kernel: SpriNT for several processors (`kernel/`), a fork of https://github.com/FrankBRetro/sprint
 - engine: Hatari's (`engine/`)
 
 Copyright (C) 2026 Francis C Bullen. GNU GPL version 2 or later, see `COPYING`.
@@ -25,6 +25,7 @@ Drive C comes from `../sprint/drives/distro`, or from the folder in `SPRINT_C`. 
 - `host/macvdi.c` the 16 and 32-bit screen, and the drawing for the VDI in our EmuTOS
 - `mac/` the window; the only part that knows about macOS
 - `test/headless.c` runs steps (clicks, keys) and writes pictures
+- `kernel/` SpriNT; `system/` the files of drive C that belong to it; `apps/` demos, tour, mixer, MIDI player, Stapley
 - `machine.cnf` which machine it is: screen, fast RAM, speed of the processor
 
 ## Keys
@@ -46,11 +47,11 @@ workspace can have one of the Falcon's or the ST's own resolutions, for older pr
 EmuTOS's VDI works out what to draw, and the Mac's processor draws it (`tests/vdidraw` in fAES
 draws the same with both, to compare). `screen=1024x768x-16` in `machine.cnf` lets EmuTOS draw.
 
-## Plan
+## Version 1.0 "Tyndrum"
 
-1. it starts (done)
-2. a Mac folder as a drive with long names, in the background; copy and paste
-3. the VDI draws on the Mac's side: 16 and 32 bits, any size (done), Retina
-4. Metal: a layer for each window, old programs scaled, draggable screens, a Mac window for each workspace
-5. JIT compiler for Apple Silicon
-6. networking
+Windows as layers, drawn by the Mac's GPU; workspaces; themes; several 68030s; sound, MIDI, network
+and clipboard of the Mac; a Hatari in a window for what needs a real ST.  The manual is
+`doc/manual/SpriNTtoMac.pdf`, and `C:\TOUR\TOUR.PRG` shows it all by itself.
+
+Next: memory protection (`doc/FPU-AND-PROTECTION.txt`), finer locks in the kernel
+(`doc/LOCKS.txt`), other computers than the Mac (`doc/PORTS.txt`).

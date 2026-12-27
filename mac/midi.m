@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "midi.h"
 #include "../host/midi.h"
+#include "../host/audio.h"
 #include "guest.h"
 
 static AVAudioEngine *engine;
@@ -27,7 +28,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile bool wanted = true, starting;
 static MIDIClientRef client;
 static MIDIEndpointRef source, sink;    /* our port */
-static MIDIPortRef outport, inport;
+static MIDIPortRef outport, inport, heard;       /* heard: what programs listen to themselves */
 #define PORTS 16
 static MIDIEndpointRef to[PORTS];
 static int tos;
@@ -91,6 +92,16 @@ static void play(const uint8_t *m, int n)
 static uint8_t early[4096];
 static int earlies;
 
+static void play_early(void)
+{
+	int at;
+
+	for (at = 0; unit && at < earlies; at += early[at] + 1)
+		play(early + at + 1, early[at]);
+	if (unit)
+		earlies = 0;
+}
+
 static void hush(void)
 {
 	uint8_t m[3] = { 0xb0, 120, 0 };
@@ -112,14 +123,7 @@ static void message(const uint8_t *m, int n)
 	pthread_mutex_lock(&lock);
 	if (wanted && unit)
 	{
-		int at = 0;
-
-		while (at < earlies)
-		{
-			play(early + at + 1, early[at]);
-			at += early[at] + 1;
-		}
-		earlies = 0;
+		play_early();
 		play(m, n);
 	}
 	else if (wanted)
@@ -170,6 +174,141 @@ static void came(const MIDIPacketList *l)
 			host_midi_in(p->data, p->length);
 }
 
+/* ---- ports for programs, by number ---- */
+
+#define KNOWN 64
+enum { SYNTH = 1, OUR_OUT, OUR_IN, OTHERS };
+static struct { MIDIEndpointRef e; SInt32 id; bool input, there; } known[KNOWN + 1];
+static mach_timebase_info_data_t base;
+
+/* a number stays with what it was given to */
+static void number(MIDIEndpointRef e, bool input)
+{
+	SInt32 id = 0;
+	int i;
+
+	MIDIObjectGetIntegerProperty(e, kMIDIPropertyUniqueID, &id);
+	for (i = OTHERS; i <= KNOWN && known[i].id && (known[i].id != id || known[i].input != input); i++)
+		;
+	if (i > KNOWN || !id)
+		return;
+	known[i].e = e;
+	known[i].id = id;
+	known[i].input = input;
+	known[i].there = true;
+	host_midi_port(i, input, true, name_of(e).UTF8String);
+}
+
+static void number_all(void)
+{
+	bool was[KNOWN + 1];
+	ItemCount k;
+	int i;
+
+	pthread_mutex_lock(&lock);
+	for (i = OTHERS; i <= KNOWN; i++)
+	{
+		was[i] = known[i].there;
+		known[i].there = false;
+	}
+	pthread_mutex_unlock(&lock);
+	host_midi_port(SYNTH, false, true, "The Mac's instruments");
+	host_midi_port(OUR_OUT, false, source != 0, "Other programs of the Mac");
+	host_midi_port(OUR_IN, true, sink != 0, "Other programs of the Mac");
+	for (k = 0; k < MIDIGetNumberOfDestinations(); k++)
+		if (MIDIGetDestination(k) != sink)
+			number(MIDIGetDestination(k), false);
+	for (k = 0; k < MIDIGetNumberOfSources(); k++)
+		if (MIDIGetSource(k) != source)
+			number(MIDIGetSource(k), true);
+	for (i = OTHERS; i <= KNOWN; i++)
+		if (was[i] && !known[i].there)
+			host_midi_port(i, known[i].input, false, "(not connected)");
+}
+
+static void with_time(int port, const MIDIPacketList *l)
+{
+	const MIDIPacket *p = &l->packet[0];
+	uint64_t now = mach_absolute_time();
+	UInt32 i;
+
+	for (i = 0; i < l->numPackets; i++, p = MIDIPacketNext(p))
+		host_midi_from(port, p->data, p->length, p->timeStamp && p->timeStamp < now
+		               ? (int64_t)((now - p->timeStamp) * base.numer / base.denom) : 0);
+}
+
+void mac_midi_listen(int port, bool on)
+{
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (port < OTHERS || port > KNOWN || !known[port].there)
+			return;
+		if (on)
+			MIDIPortConnectSource(heard, known[port].e, (void *)(intptr_t)port);
+		else
+			MIDIPortDisconnectSource(heard, known[port].e);
+	});
+}
+
+void mac_midi_send(int port, const uint8_t *m, int n, int64_t after)
+{
+	static uint8_t buf[65536 + 4096];
+	MIDIPacketList *l = (MIDIPacketList *)buf;
+	MIDIPacket *p;
+	MIDITimeStamp t;
+	int at, k;
+
+	if (port < SYNTH || port > KNOWN || n < 1)
+		return;
+	pthread_mutex_lock(&lock);
+	if (port == SYNTH)
+	{
+		if (unit && synth)
+		{
+			AUScheduleMIDIEventBlock at_time = synth.AUAudioUnit.scheduleMIDIEventBlock;
+			int64_t frames = after * 44100 / 1000000000;
+
+			if (at_time)
+				at_time(AUEventSampleTimeImmediate + (frames > 4000 ? 4000 : frames), 0, n, m);
+			else
+				play(m, n);
+		}
+		else
+		{
+			if (n < 256 && earlies + n + 1 <= (int)sizeof(early))
+			{
+				early[earlies++] = (uint8_t)n;
+				memcpy(early + earlies, m, (size_t)n);
+				earlies += n;
+			}
+			if (!starting)
+			{
+				starting = true;
+				dispatch_async(dispatch_get_main_queue(), ^{
+					start_synth();
+					pthread_mutex_lock(&lock);
+					play_early();
+					pthread_mutex_unlock(&lock);
+				});
+			}
+		}
+	}
+	else if (port == OUR_OUT ? source != 0 : port >= OTHERS && known[port].there && !known[port].input)
+	{
+		t = mach_absolute_time() + (uint64_t)after * base.denom / base.numer;
+		p = MIDIPacketListInit(l);
+		for (at = 0; p && at < n; at += k)
+		{
+			k = n - at < 256 ? n - at : 256;
+			p = MIDIPacketListAdd(l, sizeof(buf), p, t, (ByteCount)k, m + at);
+		}
+		if (p && port == OUR_OUT)
+			MIDIReceived(source, l);
+		else if (p)
+			MIDISend(outport, known[port].e, l);
+	}
+	pthread_mutex_unlock(&lock);
+}
+
 /* those in windows are processes of their own: somebody has to look */
 static void *watch(void *none)
 {
@@ -188,6 +327,7 @@ static void connect_all(void)
 	NSArray *a = [settings() arrayForKey:@"midito"], *b = [settings() arrayForKey:@"midifrom"];
 	ItemCount i;
 
+	number_all();
 	pthread_mutex_lock(&lock);
 	tos = 0;
 	for (i = 0; i < MIDIGetNumberOfDestinations() && tos < PORTS; i++)
@@ -312,6 +452,7 @@ void mac_midi_start(void)
 	pthread_t t;
 	OSStatus r;
 
+	mach_timebase_info(&base);
 	wanted = ![settings() boolForKey:@"nosynth"];
 	host_midi_mt32([settings() boolForKey:@"mt32"]);
 	r = MIDIClientCreateWithBlock(CFSTR("SpriNTtoMac"), &client, ^(const MIDINotification *n) {
@@ -327,8 +468,12 @@ void mac_midi_start(void)
 			(void)from;
 			came(l);
 		});
+		MIDIInputPortCreateWithBlock(client, CFSTR("programs"), &heard, ^(const MIDIPacketList *l, void *from) {
+			with_time((int)(intptr_t)from, l);
+		});
 		MIDIDestinationCreateWithBlock(client, CFSTR("SpriNTtoMac"), &sink, ^(const MIDIPacketList *l, void *from) {
 			(void)from;
+			with_time(OUR_IN, l);
 			came(l);
 		});
 		if (MIDISourceCreate(client, CFSTR("SpriNTtoMac"), &e) == noErr)
@@ -338,6 +483,7 @@ void mac_midi_start(void)
 	else
 	{
 		NSLog(@"MIDI: no ports, error %d", (int)r);
+		host_midi_port(SYNTH, false, true, "The Mac's instruments");
 	}
 	host_midi(message);
 	if (!pthread_create(&t, NULL, watch, NULL))

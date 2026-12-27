@@ -1,0 +1,65 @@
+THE AUDIO DAEMON, VERSION 2: AN ANSWER TO FMIDI'S NOTE
+
+Everything is in kernel/spraudio.h, which may be used in any program. The daemon was
+there already (U:\DEV\AUDIO, doc/AUDIO.txt), and MIDI does go somewhere: Bconout(3) and
+Midiws() are played by the Mac's own instruments or go to what is chosen in
+Machine > MIDI. What was missing for a studio is new. kernel/tests/ringtest.c uses all of
+it, and is the example to copy from.
+
+THE NOTE'S POINTS
+
+ 1 Output       AUDIO_SHARE: a ring in the program's memory, 16 bits, stereo, 8000 to
+                96000 a second, with 'written', 'played' and 'missed'.
+ 2 Input        The same call: 'in', mono or stereo, 'recorded', and 'in_state', which
+                also says that the user has refused it.
+ 3 One clock    'played', in shared memory. It never stops for want of sound, and frame n
+                is due when it is n: one that comes too late is not played at all.
+ 4 How late     out_late and in_late, in frames. Move a recording back by their sum.
+ 5 Waiting      AUDIO_WAIT sleeps until a frame has been played.
+ 6 Several      As before: up to 64, each with its volume, and they end with the program.
+ 7 MIDI devices AUDIO_MIDI_PORTS, AUDIO_MIDI_OPEN. Port 1 are the Mac's instruments.
+ 8 With a time  AUDIO_MIDI_SEND and AUDIO_MIDI_READ. Both count in frames that are heard:
+                a note sent for frame n sounds with frame n, and one that is played on a
+                keyboard has the frame that the player heard. No correction is needed.
+ 9 Old calls    Bconout(3), Bconin(3), Bconstat(3), Midiws() reach the devices that are
+                chosen in the menu.
+10 Devices      AUDIO_DEVICES and AUDIO_CHOOSE; for the user Machine > Sound.
+11 Falcon calls Setbuffer(1, ...) and Buffoper(4 to 15) record from the microphone. So
+                FMIDI as it is should record already.
+12 Is it there  The cookie "SprA" is 2, or AUDIO_VERSION. Fopen() < 0: no daemon at all.
+
+IN SHORT
+
+  h = Fopen("U:\\DEV\\AUDIO", 1);
+  s = (AUDIOSHARE *)Mxalloc(size, 0x23);   structure, out[] and in[] in one piece
+  ... fill in rate, frames, out, in, in_channels, the rest 0; make the first blocks ...
+  s->written = 2048;
+  Fcntl(h, s, AUDIO_SHARE);                now the clock runs
+  for (;;) {
+      make a block at s->written;
+      s->written += 256;                   after the frames are there
+      v = s->written - 1024;               so much stays in hand
+      Fcntl(h, &v, AUDIO_WAIT);
+  }
+  Fclose(h);  then Mfree(s);
+
+WORTH KNOWING
+
+* If s->written has fallen behind s->played, go on at s->played.
+* A program is woken 200 times a second, so AUDIO_WAIT may be 5 ms late, more when the
+  processors are busy. 1024 frames in hand are a good start (21 ms), 512 when somebody
+  plays along. A thread for the sound with a high priority helps.
+* Without sound, only for MIDI: AUDIO_SHARE with out and in NULL gives the clock.
+* AUDIO_MIDI_FORGET is for the stop button: nothing more is sent, and all notes end.
+* The first time, macOS asks its user about the microphone; until then in_state is
+  AUDIO_IN_STARTS and there is silence. If SpriNTtoMac was started from Terminal, it is
+  Terminal that macOS asks for.
+* The loudspeaker and the microphone may be two devices with clocks of their own: the
+  recording is bent to the loudspeaker's, by at most one part in 200.
+
+TESTED
+
+With a cable from the loudspeaker to the microphone in the test machine, a click
+came back one frame from where out_late + in_late say, and notes came back 1 to 11 ms
+late. What macOS does (mac/sound.m, mac/midi.m) has not been tried on a Mac yet; there
+the real delays of the devices are added to both numbers.

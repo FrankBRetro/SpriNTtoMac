@@ -9,8 +9,14 @@
  * volume, and either gets its sound in pieces (AU_WRITE), or plays it from the program's
  * memory (AU_BUFFER). audio_mix() puts all of them together. Nothing here waits: what
  * cannot be done at once is EAGAIN, and the kernel asks with AU_CHANGED when somebody waits.
+ *
+ * Version 2 (AU_SHARE): the program's rings in its own memory, with counters that both sides
+ * read; frame n is due when 'played' is n.  The microphone goes to those who want it, bent to
+ * the clock of the loudspeaker, as two devices never run equally fast. MIDI waits here until its
+ * frame is mixed, and is handed over with the time that is left.
  */
 #include <pthread.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "main.h"
@@ -25,12 +31,40 @@
 #define M_EIHNDL (-37)
 #define M_ENHNDL (-35)
 #define M_ERANGE (-64)
+#define M_EACCDN (-36)
+#define M_ENSMEM (-39)
 #define ASK 0xffffffffu
 
 enum { AU_OP = 100 };
 enum { AU_THERE, AU_OPEN, AU_CLOSE, AU_WRITE, AU_ROOM, AU_CHANGED, AU_RATE, AU_FORMAT, AU_CHANNELS,
        AU_VOLUME, AU_PAUSE, AU_FLUSH, AU_WAITING, AU_PLAYED, AU_LENGTH, AU_BUFFER, AU_PLAY, AU_PLACE,
-       AU_MASTER, AU_LIST, AU_VOLUME_OF, AU_KILL };
+       AU_MASTER, AU_LIST, AU_VOLUME_OF, AU_KILL,
+       AU_SHARE, AU_WATCH, AU_DEVICES, AU_CHOOSE, AU_PORTS, AU_MOPEN, AU_MCLOSE, AU_MSEND, AU_MREAD,
+       AU_MFORGET, AU_MREADY, AU_RBUFFER, AU_RECORD, AU_RPLACE };
+
+#define PORTS 64
+#define MIC 32768u              /* frames, a power of two */
+#define EVENTS 4096             /* that wait, for each stream */
+
+/* AUDIOSHARE in spraudio.h: the offsets */
+enum { S_RATE = 0, S_FRAMES = 4, S_OUT = 8, S_IN = 12, S_CHANNELS = 16, S_WRITTEN = 32, S_PLAYED = 36, S_MISSED = 40,
+       S_RECORDED = 44, S_LOST = 48, S_OUT_LATE = 52, S_IN_LATE = 56, S_IN_STATE = 60, S_SIZE = 80 };
+
+typedef struct EVENT
+{
+	struct EVENT *next;
+	uint32_t frame;
+	int port, n;
+	uint8_t bytes[];
+} EVENT;
+
+/* where somebody is in what the microphone has said */
+typedef struct
+{
+	bool runs;
+	uint64_t at;                    /* frames << 32 */
+	double level;                   /* how much there is in hand, smoothed */
+} TAP;
 
 /* formats: the bits, and ... */
 #define UNSIGNED 0x100          /* 8 bits: 128 is silence */
@@ -62,6 +96,27 @@ typedef struct
 	uint32_t next_base;
 	bool on, loop;
 	int tell;                       /* bit 0: timer A, bit 1: MFP's line 7, at the end of a round */
+
+	/* recording into the program's memory, with the XBIOS */
+	uint8_t *rec, *rec_at, *rec_end, *rec_next, *rec_next_end;
+	uint32_t rec_base, rec_next_base;
+	bool rec_on, rec_loop;
+	int rec_tell;
+	uint32_t rec_phase;
+	TAP rec_tap;
+
+	/* version 2 */
+	uint8_t *share, *s_out, *s_in;
+	uint32_t s_frames, s_channels, s_missed, s_lost;
+	TAP tap;
+	bool until;                     /* somebody waits for ... */
+	uint32_t until_frame;
+	int64_t mixed;                  /* when 'played' was last changed */
+	uint64_t opened;                /* a bit for each MIDI port */
+	uint16_t rang[PORTS];           /* the channels that were used on it */
+	EVENT *due, *came, **came_end;  /* due: the earliest first */
+	int dues, cames;
+	bool mwatch;
 } STREAM;
 
 static STREAM stream[MOST];
@@ -69,6 +124,43 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int master = 256;
 static int rounds_a, rounds_7;          /* ends of buffers that the machine does not know yet */
 static bool line_low;
+
+static SOUND_FRONT front;
+static int16_t mic[MIC][2];
+static uint64_t mic_in;                 /* frames that have come */
+static int mic_rate, mic_state, mic_chunk;
+static bool mic_wanted;
+static int64_t late_out, late_in;
+static struct { char name[64]; bool input, there; } port[PORTS];
+
+static int64_t now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+/* longs in the program's memory, which it reads and writes meanwhile */
+static uint32_t get(const uint8_t *p)
+{
+	if ((uintptr_t)p & 3)
+		return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+	return __builtin_bswap32(__atomic_load_n((const uint32_t *)(const void *)p, __ATOMIC_ACQUIRE));
+}
+
+static void set(uint8_t *p, uint32_t v)
+{
+	if ((uintptr_t)p & 3)
+	{
+		p[0] = (uint8_t)(v >> 24);
+		p[1] = (uint8_t)(v >> 16);
+		p[2] = (uint8_t)(v >> 8);
+		p[3] = (uint8_t)v;
+		return;
+	}
+	__atomic_store_n((uint32_t *)(void *)p, __builtin_bswap32(v), __ATOMIC_RELEASE);
+}
 
 static uint8_t *memory(uint32_t addr, int64_t len)
 {
@@ -200,12 +292,273 @@ static void add(STREAM *s, int32_t (*sum)[2], int n, int rate)
 	}
 }
 
+/* ---- the microphone ---- */
+
+/* what shall be in hand: two pieces as it comes, for the two clocks never meet */
+static double in_hand(void)
+{
+	return mic_chunk * 2 + 64;
+}
+
+/* the next n frames of the microphone at 'rate', to 'put'; without a microphone it is silence */
+static void tap(TAP *t, uint32_t rate, int n, uint32_t *lost, void (*to)(STREAM *, int, int), STREAM *s)
+{
+	uint64_t by;
+	double have, off;
+	int i, c, v[2];
+
+	if (mic_state != 2 || !mic_rate || (!t->runs && mic_in < in_hand()))
+	{
+		t->runs = false;
+		while (n-- > 0)
+			to(s, 0, 0);
+		return;
+	}
+	have = mic_in - (t->at >> 32);
+	if (!t->runs || have > MIC / 2)
+	{
+		if (t->runs && lost)
+			*lost += (uint32_t)((have - in_hand()) * rate / mic_rate);
+		t->at = (mic_in - (uint64_t)in_hand()) << 32;
+		t->level = in_hand();
+		t->runs = true;
+	}
+	t->level += (have - t->level) * 0.02;
+	/* a little faster or slower: nobody hears one part in 200 */
+	off = (t->level - in_hand()) / mic_rate * 0.5;
+	off = off > 0.005 ? 0.005 : off < -0.005 ? -0.005 : off;
+	by = (uint64_t)((double)mic_rate / rate * (1 + off) * 4294967296.0);
+	for (i = 0; i < n; i++)
+	{
+		uint64_t k = t->at >> 32;
+		int part = (int)(t->at >> 16 & 65535);
+
+		if (k + 1 >= mic_in)            /* it is late */
+		{
+			if (lost)
+				*lost += (uint32_t)(n - i);
+			t->runs = false;
+			for (; i < n; i++)
+				to(s, 0, 0);
+			return;
+		}
+		for (c = 0; c < 2; c++)
+			v[c] = mic[k % MIC][c] + (int)((int64_t)(mic[(k + 1) % MIC][c] - mic[k % MIC][c]) * part >> 16);
+		to(s, v[0], v[1]);
+		t->at += by;
+	}
+}
+
+static void to_ring(STREAM *s, int l, int r)
+{
+	uint32_t k = s->played++ & (s->s_frames - 1);
+	uint8_t *p = s->s_in + k * 2 * s->s_channels;
+
+	if (s->s_channels == 1)
+		l = (l + r) / 2;
+	p[0] = (uint8_t)(l >> 8);
+	p[1] = (uint8_t)l;
+	if (s->s_channels == 2)
+	{
+		p[2] = (uint8_t)(r >> 8);
+		p[3] = (uint8_t)r;
+	}
+}
+
+static void to_buffer(STREAM *s, int l, int r)
+{
+	int size = (int)framesize(s);
+
+	if (!s->rec_on)
+		return;
+	if (s->channels == 1)
+		l = (l + r) / 2;
+	if ((s->format & 255) == 8)
+	{
+		s->rec_at[0] = (uint8_t)(l >> 8);
+		if (size > 1)
+			s->rec_at[1] = (uint8_t)(r >> 8);
+	}
+	else
+	{
+		s->rec_at[0] = (uint8_t)(l >> 8);
+		s->rec_at[1] = (uint8_t)l;
+		if (size > 2)
+		{
+			s->rec_at[2] = (uint8_t)(r >> 8);
+			s->rec_at[3] = (uint8_t)r;
+		}
+	}
+	s->rec_at += size;
+	if (s->rec_at + size <= s->rec_end)
+		return;
+	if (s->rec_tell & 1)
+		rounds_a++;
+	if (s->rec_tell & 2)
+		rounds_7++;
+	if (s->rec_loop && s->rec_next && s->rec_next + size <= s->rec_next_end)
+	{
+		s->rec = s->rec_at = s->rec_next;
+		s->rec_end = s->rec_next_end;
+		s->rec_base = s->rec_next_base;
+	}
+	else
+	{
+		s->rec_on = false;
+	}
+}
+
+static void record(STREAM *s, int n, int rate)
+{
+	uint64_t f = s->rec_phase + (uint64_t)n * (uint64_t)((double)s->rate / rate * 65536);
+
+	s->rec_phase = (uint32_t)(f & 65535);
+	tap(&s->rec_tap, s->rate, (int)(f >> 16), NULL, to_buffer, s);
+}
+
+/* somebody wants it, or nobody any more: with the lock; the answer is for want_mic() after it */
+static bool mic_needed(void)
+{
+	int k;
+
+	for (k = 0; k < MOST; k++)
+		if (stream[k].used && (stream[k].s_in || stream[k].rec_on))
+			return true;
+	return false;
+}
+
+/* ---- version 2: rings in the program's memory ---- */
+
+static void add_share(STREAM *s, int32_t (*sum)[2], int n, int rate)
+{
+	uint32_t by = (uint32_t)((uint64_t)s->rate * 65536 / (unsigned)rate), first = s->played, at = first, mask = s->s_frames - 1, written = get(s->share + S_WRITTEN);
+	int i, c, v, vol[2], loud = 0;
+
+	vol[0] = s->left * master / 256;
+	vol[1] = s->right * master / 256;
+	for (i = 0; i < n; i++)
+	{
+		if (s->s_out && (int32_t)(written - at) > 0)
+		{
+			const uint8_t *a = s->s_out + (at & mask) * 4, *b = (int32_t)(written - at) > 1 ? s->s_out + ((at + 1) & mask) * 4 : a;
+
+			for (c = 0; c < 2; c++)
+			{
+				int x = (int16_t)(a[c * 2] << 8 | a[c * 2 + 1]), y = (int16_t)(b[c * 2] << 8 | b[c * 2 + 1]);
+
+				v = (x + (int)((int64_t)(y - x) * s->phase >> 16)) * vol[c] / 256;
+				if (abs(v) > loud)
+					loud = abs(v);
+				sum[i][c] += v;
+			}
+		}
+		s->phase += by;
+		for (; s->phase >= 65536; s->phase -= 65536, at++)
+			if (s->s_out && written && (int32_t)(written - at) <= 0)
+				s->s_missed++;
+	}
+	if (loud > s->peak)
+		s->peak = loud;
+	if (s->s_in)
+	{
+		set(s->share + S_IN_STATE, (uint32_t)mic_state);
+		tap(&s->tap, s->rate, (int)(at - first), &s->s_lost, to_ring, s);      /* counts 'played' */
+		set(s->share + S_LOST, s->s_lost);
+		set(s->share + S_RECORDED, at);
+		set(s->share + S_IN_LATE, mic_state == 2 && mic_rate ? (uint32_t)((late_in + (int64_t)(in_hand() * 1e9 / mic_rate)) * s->rate / 1000000000LL) : 0);
+	}
+	s->played = at;
+	s->mixed = now();
+	set(s->share + S_MISSED, s->s_missed);
+	set(s->share + S_OUT_LATE, (uint32_t)(late_out * s->rate / 1000000000LL));
+	set(s->share + S_PLAYED, at);
+}
+
+/* what is due while these frames play; they are sent when the lock is free again */
+static EVENT *due(STREAM *s, EVENT **last)
+{
+	EVENT *e, *first = s->due;
+
+	for (e = NULL; s->due && (int32_t)(s->due->frame - s->played) < 0; s->due = s->due->next, s->dues--)
+		e = s->due;
+	if (!e)
+		return NULL;
+	*last = e;
+	return first;
+}
+
+static void drop_events(STREAM *s)
+{
+	EVENT *e;
+
+	while ((e = s->due))
+	{
+		s->due = e->next;
+		free(e);
+	}
+	while ((e = s->came))
+	{
+		s->came = e->next;
+		free(e);
+	}
+	s->dues = s->cames = 0;
+	s->came_end = &s->came;
+}
+
+/* the notes that a stream has begun on port p end */
+static void quiet(STREAM *s, int p)
+{
+	uint8_t m[3] = { 0, 0, 0 };
+	int c;
+
+	for (c = 0; c < 16; c++)
+	{
+		if (!(s->rang[p] & 1 << c) || !front.midi)
+			continue;
+		m[0] = (uint8_t)(0xb0 | c);
+		m[1] = 64;                      /* the pedal */
+		front.midi(p + 1, m, 3, 0);
+		m[1] = 123;                     /* all notes off */
+		front.midi(p + 1, m, 3, 0);
+	}
+	s->rang[p] = 0;
+}
+
+static void listen_to(int p, bool on)
+{
+	int k;
+
+	for (k = 0; !on && k < MOST; k++)
+		if (stream[k].used && (stream[k].opened & 1ULL << p))
+			return;
+	if (port[p].input && front.midi_listen)
+		front.midi_listen(p + 1, on);
+}
+
+static void end_stream(STREAM *s)
+{
+	uint64_t was = s->opened;
+	int p;
+
+	drop_events(s);
+	for (p = 0; p < PORTS; p++)
+		if (was & 1ULL << p)
+			quiet(s, p);
+	free(s->ring);
+	memset(s, 0, sizeof(*s));
+	for (p = 0; p < PORTS; p++)
+		if (was & 1ULL << p)
+			listen_to(p, false);
+}
+
 void audio_mix(int16_t *out, int n, int rate)
 {
 	static float gain = 1;                  /* lower while all together is too loud */
 	static int32_t sum[4096][2];
 	int i, k, c;
 	bool any = false;
+	EVENT *send = NULL, **end = &send, *e;
+	struct { int64_t played; uint32_t rate; } of[MOST];
 
 	if (n > 4096)
 		n = 4096;
@@ -214,9 +567,11 @@ void audio_mix(int16_t *out, int n, int rate)
 	{
 		STREAM *s = &stream[k];
 
+		if (s->used && s->rec_on)
+			record(s, n, rate);
 		if (!s->used || s->paused || (s->ram && !s->on))
 			continue;
-		if (!s->ram && !s->lets)
+		if (!s->share && !s->ram && !s->lets)
 		{
 			/* a little in hand first, or all there is if no more comes */
 			unsigned want = s->rate / 25 < s->limit / 2 ? s->rate / 25 : s->limit / 2;
@@ -225,8 +580,7 @@ void audio_mix(int16_t *out, int n, int rate)
 			{
 				if (s->closing && s->in == s->out)
 				{
-					free(s->ring);
-					memset(s, 0, sizeof(*s));
+					end_stream(s);
 				}
 				else if (s->in != s->out)
 				{
@@ -245,9 +599,39 @@ void audio_mix(int16_t *out, int n, int rate)
 					sum[i][c] = out[i * 2 + c];
 			any = true;
 		}
+		if (s->share)
+		{
+			EVENT *last;
+			uint32_t from = s->played;
+
+			add_share(s, sum, n, rate);
+			*end = due(s, &last);
+			for (e = *end; e; e = e == last ? NULL : e->next)
+			{
+				e->n |= k << 24;        /* whose it is: for the time that is left */
+				of[k].played = from;
+				of[k].rate = s->rate;
+			}
+			if (*end)
+			{
+				end = &last->next;
+				*end = NULL;
+			}
+			continue;
+		}
 		add(s, sum, n, rate);
 	}
 	pthread_mutex_unlock(&lock);
+	while ((e = send))
+	{
+		int64_t after = (int32_t)(e->frame - (uint32_t)of[e->n >> 24].played);
+
+		send = e->next;
+		after = after < 0 ? 0 : after * 1000000000LL / of[e->n >> 24].rate + late_out;
+		if (front.midi)
+			front.midi(e->port, e->bytes, e->n & 0xffffff, after);
+		free(e);
+	}
 	if (!any && gain > 0.999f)
 		return;
 	for (i = 0; i < n; i++)
@@ -269,6 +653,12 @@ void audio_mix(int16_t *out, int n, int rate)
 
 static unsigned room(const STREAM *s)
 {
+	if (s->share)
+	{
+		int32_t w = (int32_t)(get(s->share + S_WRITTEN) - s->played);
+
+		return w <= 0 ? s->limit : (unsigned)w >= s->limit ? 0 : s->limit - (unsigned)w;
+	}
 	return s->in - s->out >= s->limit ? 0 : s->limit - (s->in - s->out);
 }
 
@@ -319,6 +709,8 @@ static int32_t put(STREAM *s, uint32_t addr, uint32_t n)
 		return M_ERANGE;
 	if (!n)
 		return 0;
+	if (s->share)
+		return M_EACCDN;
 	if (s->plain)
 		head(s, p, n);
 	if (s->skip)
@@ -410,8 +802,26 @@ static int32_t changed(void)
 
 		if (!s->used)
 			continue;
-		if (s->ram && s->on && s->tell)
+		if ((s->ram && s->on && s->tell) || (s->rec_on && s->rec_tell))
 			waits = true;
+		if (s->until)
+		{
+			if (s->paused || (int32_t)(s->played - s->until_frame) >= 0)
+			{
+				s->until = false;
+				return 1;
+			}
+			waits = true;
+		}
+		if (s->mwatch)
+		{
+			if (s->came)
+			{
+				s->mwatch = false;
+				return 1;
+			}
+			waits = true;
+		}
 		if (!s->watch)
 			continue;
 		if (room(s) >= s->limit / 4)
@@ -448,6 +858,7 @@ static int32_t open_one(uint32_t name, uint32_t pid)
 	s->channels = 2;
 	s->left = s->right = 256;
 	s->limit = 8192;
+	s->came_end = &s->came;
 	return k + 1;
 }
 
@@ -461,6 +872,175 @@ static int32_t volume(STREAM *s, uint32_t v)
 	return s->left << 16 | s->right;
 }
 
+static int32_t share(STREAM *s, uint32_t addr)
+{
+	uint8_t *p = memory(addr, S_SIZE);
+	uint32_t rate, frames, out, in, channels;
+
+	if (!p || (addr & 3) || s->share)
+		return M_ERANGE;
+	rate = get(p + S_RATE);
+	frames = get(p + S_FRAMES);
+	out = get(p + S_OUT);
+	in = get(p + S_IN);
+	channels = get(p + S_CHANNELS);
+	if (rate < 8000 || rate > 96000 || frames < 256 || frames > 1048576 || (frames & (frames - 1)) || ((out | in) & 1)
+	    || (in && channels != 1 && channels != 2))
+		return M_ERANGE;
+	if ((out && !memory(out, (int64_t)frames * 4)) || (in && !memory(in, (int64_t)frames * 2 * channels)))
+		return M_ERANGE;
+	s->rate = rate;
+	s->format = 16;
+	s->channels = 2;
+	s->phase = 0;
+	s->played = 0;
+	s->s_frames = frames;
+	s->s_channels = channels;
+	s->s_out = out ? memory(out, (int64_t)frames * 4) : NULL;
+	s->s_in = in ? memory(in, (int64_t)frames * 2 * channels) : NULL;
+	s->limit = frames / 2 < 1024 ? frames / 2 : 1024;
+	s->ram = NULL;
+	s->mixed = now();
+	set(p + S_PLAYED, 0);
+	set(p + S_MISSED, 0);
+	set(p + S_RECORDED, 0);
+	set(p + S_LOST, 0);
+	set(p + S_OUT_LATE, (uint32_t)(late_out * rate / 1000000000LL));
+	set(p + S_IN_LATE, 0);
+	set(p + S_IN_STATE, in ? 1 : 0);
+	s->share = p;
+	return 0;
+}
+
+static int32_t send_at(STREAM *s, uint32_t addr)
+{
+	const uint8_t *p = memory(addr, 16), *m;
+	EVENT *e, **q;
+	uint32_t n;
+	int which, i;
+
+	if (!p)
+		return M_ERANGE;
+	which = (int)get(p) - 1;
+	n = get(p + 8);
+	m = memory(get(p + 12), n);
+	if (which < 0 || which >= PORTS || port[which].input || !(s->opened & 1ULL << which))
+		return M_EIHNDL;
+	if (!m || !n || n > 65536 || !(m[0] & 0x80))
+		return M_ERANGE;
+	if (!s->share)
+		return M_EACCDN;
+	if (s->dues >= EVENTS)
+		return M_EAGAIN;
+	e = malloc(sizeof(*e) + n);
+	if (!e)
+		return M_ENSMEM;
+	e->frame = get(p + 4);
+	e->port = which + 1;
+	e->n = (int)n;
+	memcpy(e->bytes, m, n);
+	for (i = 0; i < (int)n && m[i] != 0xf0; i++)
+		if ((m[i] & 0xf0) == 0x90)
+			s->rang[which] |= (uint16_t)(1 << (m[i] & 15));
+	/* mostly it comes after all others; equal ones stay in order */
+	for (q = &s->due; *q && (int32_t)((*q)->frame - e->frame) <= 0; q = &(*q)->next)
+		;
+	e->next = *q;
+	*q = e;
+	s->dues++;
+	return 0;
+}
+
+static int32_t read_one(STREAM *s, uint32_t addr)
+{
+	uint8_t *p = memory(addr, 16), *m;
+	EVENT *e = s->came;
+	uint32_t room;
+
+	if (!p)
+		return M_ERANGE;
+	if (!e)
+		return 0;
+	room = get(p + 8);
+	m = memory(get(p + 12), room);
+	if (!m)
+		return M_ERANGE;
+	set(p, (uint32_t)e->port);
+	set(p + 4, e->frame);
+	set(p + 8, (uint32_t)e->n < room ? (uint32_t)e->n : room);
+	memcpy(m, e->bytes, (uint32_t)e->n < room ? (uint32_t)e->n : room);
+	s->came = e->next;
+	if (!s->came)
+		s->came_end = &s->came;
+	s->cames--;
+	free(e);
+	return 1;
+}
+
+/* number, two shorts and a name, for both lists */
+static int32_t entry(uint32_t addr, uint32_t number, bool a, bool b, const char *name)
+{
+	uint8_t *p = memory(addr, 72);
+
+	if (!p)
+		return M_ERANGE;
+	memset(p, 0, 72);
+	set(p, number);
+	p[5] = a;
+	p[7] = b;
+	memcpy(p + 8, name, strnlen(name, 63));
+	return (int32_t)number;
+}
+
+/* the loudspeakers are 1, 2, 3..., the microphones 1001, 1002... */
+static int32_t devices(uint32_t number, uint32_t addr)
+{
+	char name[64] = "";
+	bool chosen = false;
+
+	if (!front.device)
+		return 0;
+	if (number < 1000)
+	{
+		if (front.device(false, (int)number, name, &chosen))
+			return entry(addr, number + 1, false, chosen, name);
+		number = 1000;
+	}
+	number -= 1000;
+	return number < 1000 && front.device(true, (int)number, name, &chosen) ? entry(addr, 1001 + number, true, chosen, name) : 0;
+}
+
+static int32_t open_port(STREAM *s, uint32_t a, bool on)
+{
+	uint64_t bit;
+
+	if (a < 1 || a > PORTS || !*port[a - 1].name)
+		return M_EIHNDL;
+	bit = 1ULL << (a - 1);
+	if (on == !!(s->opened & bit))
+		return 0;
+	if (!on)
+	{
+		EVENT *e, **q;
+
+		for (q = &s->due; (e = *q);)
+		{
+			if (e->port != (int)a)
+			{
+				q = &e->next;
+				continue;
+			}
+			*q = e->next;
+			free(e);
+			s->dues--;
+		}
+		quiet(s, (int)a - 1);
+	}
+	s->opened ^= bit;
+	listen_to((int)a - 1, on);
+	return 0;
+}
+
 static int32_t call(const uint32_t *o)
 {
 	uint32_t n = o[1], a = o[2], b = o[3], c = o[4], size;
@@ -472,6 +1052,16 @@ static int32_t call(const uint32_t *o)
 	case AU_OPEN:    return open_one(a, b);
 	case AU_CHANGED: return changed();
 	case AU_LIST:    return list(a, b);
+	case AU_DEVICES: return devices(a, b);
+	case AU_CHOOSE:
+		if (!front.choose || a < 1 || a >= 2000)
+			return M_EIHNDL;
+		front.choose(a > 1000, (int)(a > 1000 ? a - 1001 : a - 1));
+		return 0;
+	case AU_PORTS:
+		for (; a < PORTS && !*port[a].name; a++)
+			;
+		return a < PORTS ? entry(b, a + 1, port[a].input, port[a].there, port[a].name) : 0;
 	case AU_MASTER:
 		if (a != ASK)
 			master = a > 256 ? 256 : (int)a;
@@ -485,10 +1075,9 @@ static int32_t call(const uint32_t *o)
 	switch (o[0])
 	{
 	case AU_CLOSE:
-		if (s->ram || s->paused || s->in == s->out)
+		if (s->ram || s->share || s->paused || s->in == s->out)
 		{
-			free(s->ring);
-			memset(s, 0, sizeof(*s));
+			end_stream(s);
 		}
 		else
 		{
@@ -496,9 +1085,73 @@ static int32_t call(const uint32_t *o)
 		}
 		return 0;
 	case AU_KILL:
-		free(s->ring);
-		memset(s, 0, sizeof(*s));
+		end_stream(s);
 		return 0;
+	case AU_SHARE:
+		return share(s, a);
+	case AU_WATCH:                  /* until 'played' is a */
+		if ((int32_t)(s->played - a) >= 0)
+			return 1;
+		if (s->paused || !s->share)
+			return M_EAGAIN;
+		if (!s->until || (int32_t)(a - s->until_frame) < 0)
+			s->until_frame = a;
+		s->until = true;
+		return 0;
+	case AU_MOPEN:
+		return open_port(s, a, true);
+	case AU_MCLOSE:
+		return open_port(s, a, false);
+	case AU_MSEND:
+		return send_at(s, a);
+	case AU_MREAD:
+		return read_one(s, a);
+	case AU_MFORGET:
+	{
+		EVENT *e;
+		int p;
+
+		while ((e = s->due))
+		{
+			s->due = e->next;
+			free(e);
+		}
+		s->dues = 0;
+		for (p = 0; p < PORTS; p++)
+			quiet(s, p);
+		return 0;
+	}
+	case AU_MREADY:
+		if (s->came)
+			return 1;
+		s->mwatch = true;
+		return 0;
+	case AU_RBUFFER:
+		size = b > a ? b - a : 0;
+		s->rec_next = size ? memory(a, size) : NULL;
+		s->rec_next_end = s->rec_next ? s->rec_next + size : NULL;
+		s->rec_next_base = a;
+		return size && !s->rec_next ? M_ERANGE : 0;
+	case AU_RECORD:
+		if (a != ASK)
+		{
+			bool on = (a & 1) && s->rec_next && s->rec_next < s->rec_next_end;
+
+			s->rec_loop = (a & 2) != 0;
+			s->rec_tell = (int)b;
+			if (on && !s->rec_on)
+			{
+				s->rec = s->rec_at = s->rec_next;
+				s->rec_end = s->rec_next_end;
+				s->rec_base = s->rec_next_base;
+				s->rec_phase = 0;
+				s->rec_tap.runs = false;
+			}
+			s->rec_on = on;
+		}
+		return (s->rec_on ? 1 : 0) | (s->rec_on && s->rec_loop ? 2 : 0);
+	case AU_RPLACE:
+		return s->rec ? (int32_t)(s->rec_base + (uint32_t)(s->rec_at - s->rec)) : 0;
 	case AU_WRITE:
 		return put(s, a, b);
 	case AU_ROOM:                   /* (1: somebody waits for it) in bytes */
@@ -541,6 +1194,8 @@ static int32_t call(const uint32_t *o)
 		s->lets = false;
 		return 0;
 	case AU_WAITING:
+		if (s->share)
+			return (int32_t)(get(s->share + S_WRITTEN) - s->played) > 0 ? (int32_t)(get(s->share + S_WRITTEN) - s->played) : 0;
 		return (int32_t)(s->in - s->out);
 	case AU_PLAYED:
 		return (int32_t)s->played;
@@ -588,6 +1243,7 @@ static int32_t call(const uint32_t *o)
 bool audio_native(uint32_t what, uint32_t arg, uint32_t *ret)
 {
 	uint32_t o[5];
+	bool wanted, tell_it;
 	int i;
 
 	if (what != AU_OP)
@@ -596,17 +1252,120 @@ bool audio_native(uint32_t what, uint32_t arg, uint32_t *ret)
 		o[i] = STMemory_ReadLong(arg + i * 4);
 	pthread_mutex_lock(&lock);
 	*ret = (uint32_t)call(o);
+	wanted = mic_needed();
+	tell_it = wanted != mic_wanted;
+	mic_wanted = wanted;
 	pthread_mutex_unlock(&lock);
+	if (tell_it && front.record)
+		front.record(wanted);
 	return true;
 }
 
 void audio_stop(void)
 {
+	bool tell_it;
 	int k;
 
 	pthread_mutex_lock(&lock);
 	for (k = 0; k < MOST; k++)
-		free(stream[k].ring);
-	memset(stream, 0, sizeof(stream));
+		if (stream[k].used)
+			end_stream(&stream[k]);
+	tell_it = mic_wanted;
+	mic_wanted = false;
+	pthread_mutex_unlock(&lock);
+	if (tell_it && front.record)
+		front.record(false);
+}
+
+/* ---- the front end ---- */
+
+void host_sound_front(const SOUND_FRONT *f)
+{
+	pthread_mutex_lock(&lock);
+	front = *f;
+	pthread_mutex_unlock(&lock);
+}
+
+void host_sound_in(const int16_t *in, int n, int rate)
+{
+	int i;
+
+	pthread_mutex_lock(&lock);
+	if (mic_rate != rate)
+	{
+		for (i = 0; i < MOST; i++)
+			stream[i].tap.runs = stream[i].rec_tap.runs = false;
+		mic_rate = rate;
+		mic_in = 0;
+		mic_chunk = 0;
+	}
+	if (n > mic_chunk && n < (int)MIC / 8)
+		mic_chunk = n;
+	for (i = 0; i < n; i++, mic_in++)
+	{
+		mic[mic_in % MIC][0] = in[i * 2];
+		mic[mic_in % MIC][1] = in[i * 2 + 1];
+	}
+	mic_state = 2;
+	pthread_mutex_unlock(&lock);
+}
+
+void host_sound_in_state(int state)
+{
+	pthread_mutex_lock(&lock);
+	mic_state = state;
+	if (state != 2)
+		mic_in = 0;
+	pthread_mutex_unlock(&lock);
+}
+
+void host_sound_late(int64_t out, int64_t in)
+{
+	pthread_mutex_lock(&lock);
+	late_out = out;
+	late_in = in;
+	pthread_mutex_unlock(&lock);
+}
+
+void host_midi_port(int p, bool input, bool there, const char *name)
+{
+	if (p < 1 || p > PORTS)
+		return;
+	pthread_mutex_lock(&lock);
+	port[p - 1].input = input;
+	port[p - 1].there = there;
+	memset(port[p - 1].name, 0, 64);
+	memcpy(port[p - 1].name, name, strnlen(name, 63));
+	pthread_mutex_unlock(&lock);
+}
+
+void host_midi_from(int p, const uint8_t *m, int n, int64_t ago)
+{
+	int64_t t = now() - ago;
+	int k;
+
+	if (p < 1 || p > PORTS || n < 1)
+		return;
+	pthread_mutex_lock(&lock);
+	for (k = 0; k < MOST; k++)
+	{
+		STREAM *s = &stream[k];
+		EVENT *e;
+
+		if (!s->used || !s->share || !(s->opened & 1ULL << (p - 1)) || s->cames >= EVENTS)
+			continue;
+		e = malloc(sizeof(*e) + (size_t)n);
+		if (!e)
+			continue;
+		e->next = NULL;
+		e->port = p;
+		e->n = n;
+		/* 'played' is what goes to the loudspeaker next; heard is what went there before */
+		e->frame = s->played + (uint32_t)(s->paused ? 0 : ((t - s->mixed) - late_out) * (int64_t)s->rate / 1000000000LL);
+		memcpy(e->bytes, m, (size_t)n);
+		*s->came_end = e;
+		s->came_end = &e->next;
+		s->cames++;
+	}
 	pthread_mutex_unlock(&lock);
 }

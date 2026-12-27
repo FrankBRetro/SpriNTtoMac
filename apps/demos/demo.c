@@ -247,8 +247,11 @@ static void menu_make(void)
         case T_NAME:
             line(box[i], "  About this demo...", DO_ABOUT);
             line(box[i], dashes, 0);
-            for (k = 0; k < ACCS; k++)
+            for (k = 0; k < ACCS; k++)      /* the AES puts the accessories here */
+            {
                 line(box[i], "", 0);
+                bar[bar[box[i]].ob_tail].ob_state = OS_NORMAL;
+            }
             break;
         case T_FILE:
             line(box[i], "  Quit      Q ", DO_QUIT);

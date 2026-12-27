@@ -17,6 +17,7 @@ bool atari_mouse(uint32_t linea, int *x, int *y);
 uint32_t atari_linea(void);
 uint32_t atari_long(uint32_t addr);     /* for tests */
 uint32_t atari_pc(void);
+uint32_t atari_sp(void);
 uint32_t atari_sr(void);
 void atari_stop(void);              /* level 7: the kernel ends the program that hangs */
 void atari_autostart(const char *program);           /* before the machine starts: "C:\\GAME.PRG" */

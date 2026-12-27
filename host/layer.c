@@ -33,7 +33,9 @@ enum
 	MV_OVER,                /* base, id, rectangle, how opaque: a menu, above all; no rectangle: gone */
 	MV_HOLD,                /* base, on, desktop?: the program has the screen (BEG_UPDATE) */
 	MV_MOVE = 48,           /* base, id, x << 16 | y, last?: a window is dragged */
-	MV_FLY = 53,            /* base, id, 0 it will hide, 1 it will be there again: see fly() */
+	MV_FLY = 53,            /* base, id, 0 it will hide, 1 it will be there again: see fly(); */
+	                        /* 2, 3: the same, but over the nearest edge */
+	MV_BORN = 58,           /* process, x << 16 | y: the first window of this one grows from there */
 	MV_FINE = 43,           /* text, finer than the pixels: see fine_text() */
 	MV_FINEFOR = 44,        /* process, 0 or 1: may this program have it? */
 	MV_GLASSES = 39,        /* base, id, list, count: parts of it have their own; see parts() */
@@ -258,6 +260,8 @@ static bool set(LAYER *l, int x, int y, int w, int h)
  */
 static void flies_end(uint32_t base);
 
+static void grow(SCREEN *s, const LAYER *l);
+
 static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 {
 	const uint8_t *p = memory(list, (int64_t)count * ENTRY * 2), *d = memory(desk, 8);
@@ -304,12 +308,14 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 	for (i = 0; i < count; i++, p += ENTRY * 2)
 	{
 		LAYER l;
+		bool fresh = true;
 
 		memset(&l, 0, sizeof(l));
 		for (k = 0; k < s->n; k++)
 		{
 			if (s->l[k].id == word(p))
 			{
+				fresh = false;
 				l = s->l[k];
 				s->l[k].p = NULL;
 				s->l[k].f = NULL;
@@ -338,7 +344,11 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 		if (l.moved && (l.x != word(p + 4) || l.y != word(p + 6)))
 			l.moved = 0;            /* its program has moved it */
 		if (set(&l, word(p + 4), word(p + 6), word(p + 8), word(p + 10)))
+		{
 			now[n++] = l;
+			if (fresh)
+				grow(s, &l);
+		}
 		else
 			drop(&l);
 	}
@@ -395,15 +405,22 @@ static void over(SCREEN *s, int id, int x, int y, int w, int h, int opaque)
 /* All times are in sixtieths of a second. From the first window to the last wave it is over
  * after LONGEST, however many windows there are */
 #define LONGEST 70
+enum { WATER, SLIDE, GROW };    /* how */
+#define SLIDES  17
+#define GROWS   13              /* the first window of a program: from the icon to its place, */
+#define PATIENCE 30             /* once there is something in it, but no later than this */
+#define SEED    40              /* how large it is at first */
 enum { FLIES = 64, AWAY = 28, BACK = 34, NEXT = 2, SLOW = 90, IDLE = 0, LEAVING, HIDDEN, COMING };
 #define DIPS    0.16            /* when it goes under, and when it is up: parts of the time */
 #define RISES   0.42
 
 static struct fly
 {
-	int state, id, pid;
+	int state, id, pid, how;
 	uint32_t base;
 	int x, y, w, h;
+	int top;                        /* the first line of the desk */
+	int fx, fy;                     /* SLIDE: where to; GROW: the middle of where it comes from */
 	int t, len;                     /* pictures since it began, below 0: not its turn yet; and in all */
 	int above;                      /* it was so high in the pile */
 	LAYER l;                        /* until there is ... */
@@ -477,7 +494,28 @@ static void splash(const struct fly *f)
 	waves[i].high = f->state == LEAVING ? 5.5f : 6.5f;
 }
 
-static void fly(SCREEN *s, int id, bool back)
+/* so many windows are on their way in this manner, and one has just begun */
+static void slides(struct fly *f, const SCREEN *s, int n)
+{
+	int left = f->x + f->w, right = s->dx + s->dw - f->x, up = f->y + f->h - s->dy, down = s->dy + s->dh - f->y;
+
+	f->how = SLIDE;
+	f->top = s->dy;
+	f->len = SLIDES;
+	f->t = -(n > 4 ? 4 : n);
+	f->fx = f->x;
+	f->fy = f->y;
+	if (left <= right && left <= up && left <= down)
+		f->fx = s->dx - f->w - 8;
+	else if (right <= up && right <= down)
+		f->fx = s->dx + s->dw + 8;
+	else if (down <= up)
+		f->fy = s->dy + s->dh + 8;
+	else
+		f->fy = s->dy - f->h - 8;
+}
+
+static void fly(SCREEN *s, int id, bool back, bool slide)
 {
 	struct fly *f = NULL;
 	LAYER *l = NULL;
@@ -498,7 +536,10 @@ static void fly(SCREEN *s, int id, bool back)
 		if (f && (f->pic || f->l.p))
 		{
 			f->state = COMING;
+			f->how = WATER;
 			begins(f, before, BACK);
+			if (slide)
+				slides(f, s, before);
 		}
 		return;
 	}
@@ -533,7 +574,43 @@ static void fly(SCREEN *s, int id, bool back)
 	f->w = l->w;
 	f->h = l->h;
 	f->above = (int)(l - s->l) + before;
+	f->how = WATER;
 	begins(f, before, AWAY);
+	if (slide)
+		slides(f, s, before);
+}
+
+/* programs that have been started just now, and where: their first window comes from there */
+static struct { short x, y; bool waits; } born[PIDS];
+
+static void grow(SCREEN *s, const LAYER *l)
+{
+	struct fly *f = NULL;
+	int i;
+
+	if (l->pid <= 0 || l->pid >= PIDS || !born[l->pid].waits || l->id >= DIALOG || !l->p)
+		return;
+	born[l->pid].waits = false;
+	for (i = 0; !f && i < FLIES; i++)
+		if (!flies[i].state)
+			f = &flies[i];
+	if (!f)
+		return;
+	memset(f, 0, sizeof(*f));
+	f->state = COMING;
+	f->how = GROW;
+	f->top = s->dy;
+	f->base = s->base;
+	f->id = l->id;
+	f->pid = l->pid;
+	f->x = l->x;
+	f->y = l->y;
+	f->w = l->w;
+	f->h = l->h;
+	f->fx = born[l->pid].x;
+	f->fy = born[l->pid].y;
+	f->t = -PATIENCE;
+	f->len = GROWS;
 }
 
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
@@ -552,6 +629,18 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 		i = (int16_t)STMemory_ReadLong(stack);
 		if (i > 0 && i < PIDS)
 			coarse[i] = !STMemory_ReadLong(stack + 4);
+		return true;
+	}
+	if (what == MV_BORN)
+	{
+		i = (int16_t)STMemory_ReadLong(stack);
+		if (i > 0 && i < PIDS)
+		{
+			n = (int)STMemory_ReadLong(stack + 4);
+			born[i].x = (short)(n >> 16);
+			born[i].y = (short)n;
+			born[i].waits = n != -1;
+		}
 		return true;
 	}
 	if (what != MV_GLASSES && what != MV_MOVE && what != MV_FLY && (what < MV_LAYERS || what > MV_RUNNING))
@@ -599,7 +688,7 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 			}
 		break;
 	case MV_FLY:
-		fly(s, (int)a[1], a[2] != 0);
+		fly(s, (int)a[1], a[2] & 1, a[2] & 2);
 		break;
 	case MV_OVER:
 		over(s, (int)a[1], (int16_t)(a[2] >> 16), (int16_t)a[2], (int16_t)(a[3] >> 16), (int16_t)a[3], (int)a[4]);
@@ -1491,6 +1580,45 @@ static void fly_picture(SCREEN *s, struct fly *f, const uint32_t *desk, int widt
 	drop(&f->l);
 }
 
+static bool drawn(const LAYER *l);
+
+/* A window that has just opened: when there is something in it, a picture of it is made */
+static void grow_picture(SCREEN *s, struct fly *f, const uint32_t *desk, int width, int height)
+{
+	LAYER *l = NULL;
+	int i, k;
+
+	for (i = 0; i < s->n; i++)
+		if (s->l[i].id == f->id && s->l[i].pid == f->pid)
+			l = &s->l[i];
+	if (!l || !l->p)
+	{
+		fly_end(f);
+		return;
+	}
+	if (++f->t < 0 && !drawn(l))
+		return;
+	f->x = l->x;
+	f->y = l->y;
+	f->w = l->w;
+	f->h = l->h;
+	f->l = *l;
+	f->l.f = NULL;
+	f->l.moved = 0;
+	f->l.p = gpu_room((size_t)l->bw * l->bh * 4);
+	if (!f->l.p)
+	{
+		memset(f, 0, sizeof(*f));
+		return;
+	}
+	memcpy(f->l.p, l->p, (size_t)l->bw * l->bh * 4);
+	for (k = 0; k < l->bw * l->bh; k++)
+		if (f->l.p[k * 4] == L_FINE)
+			f->l.p[k * 4] = 0;
+	f->t = 0;
+	fly_picture(s, f, desk, width, height);
+}
+
 /* has its program been there again? */
 static bool drawn(const LAYER *l)
 {
@@ -1517,7 +1645,7 @@ static int surface(const struct fly *f)
 /* is it below the water?  Then the others are above it, and the waves */
 static bool fly_under(const struct fly *f)
 {
-	return f->state == LEAVING || f->t < surface(f);
+	return f->how == WATER && (f->state == LEAVING || f->t < surface(f));
 }
 
 /* before a picture is made: what is on its way is a little further */
@@ -1535,11 +1663,16 @@ static void fly_further(SCREEN *s, const uint32_t *desk, int width, int height)
 
 		if (!f->state || f->base != s->base)
 			continue;
+		if (f->how == GROW && !f->pic)
+		{
+			grow_picture(s, f, desk, width, height);
+			continue;
+		}
 		if (!f->pic)
 			fly_picture(s, f, desk, width, height);
 		if (f->state == LEAVING)
 		{
-			if (++f->t == (int)(f->len * DIPS))
+			if (++f->t == (int)(f->len * DIPS) && f->how == WATER)
 				splash(f);
 			if (f->t >= f->len)
 				f->state = HIDDEN;
@@ -1548,7 +1681,7 @@ static void fly_further(SCREEN *s, const uint32_t *desk, int width, int height)
 			continue;
 		for (k = 0; k < s->n && s->l[k].id != f->id; k++)
 			;
-		if (f->t + 1 == surface(f))             /* those that are above it come out first */
+		if (f->how == WATER && f->t + 1 == surface(f))             /* those that are above it come out first */
 		{
 			for (n = k + 1; n < s->n; n++)
 				if ((g = fly_of(s, s->l[n].id)) && fly_under(g) && g->x < f->x + f->w && f->x < g->x + g->w
@@ -1596,6 +1729,42 @@ static bool fly_step(const struct fly *f, STEP *o, int width, int height)
 {
 	double t = f->t < 0 ? 0 : f->t > f->len ? 1 : (double)f->t / f->len, size, deep, w, h;
 
+	if (f->how != WATER)
+	{
+		double at = f->state == LEAVING ? 1 - t * t * t : 1 - (1 - t) * (1 - t) * (1 - t), x = f->x, y = f->y;
+
+		if (!f->pic)
+			return false;
+		w = f->w;
+		h = f->h;
+		if (f->how == SLIDE)
+		{
+			x = f->fx + (f->x - f->fx) * at;
+			y = f->fy + (f->y - f->fy) * at;
+		}
+		else
+		{
+			w = f->w < SEED ? f->w : SEED + (f->w - SEED) * at;
+			h = f->h < SEED ? f->h : SEED + (f->h - SEED) * at;
+			x = f->fx + (f->x + f->w * 0.5 - f->fx) * at - w * 0.5;
+			y = f->fy + (f->y + f->h * 0.5 - f->fy) * at - h * 0.5;
+		}
+		memset(o, 0, sizeof(*o));
+		o->width = width;
+		o->height = height;
+		o->lx = (int)floor(x + 0.5);
+		o->ly = (int)floor(y + 0.5);
+		o->lw = f->w;
+		o->bw = f->h;
+		o->bx = (int)(65536.0 / 4 * f->w / w);
+		o->by = (int)(65536.0 / 4 * f->h / h);
+		o->parts = f->how == GROW && at < 0.5 ? (int)(80 + 352 * at) : 256;
+		o->x1 = o->lx < 0 ? 0 : o->lx;
+		o->y1 = o->ly < f->top ? f->top : o->ly;        /* below the menu bar */
+		o->x2 = o->lx + (int)w + 1 > width ? width : o->lx + (int)w + 1;
+		o->y2 = o->ly + (int)h + 1 > height ? height : o->ly + (int)h + 1;
+		return o->x1 < o->x2 && o->y1 < o->y2;
+	}
 	if (f->state == LEAVING)
 	{
 		deep = t < DIPS ? 0 : (t - DIPS) / (1 - DIPS);
@@ -1737,7 +1906,7 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 	/* what is below the water, and the waves on it */
 	for (above = 0; above < 2 * FLIES; above++)
 		for (i = 0; i < FLIES; i++)
-			if (flies[i].state == LEAVING && flies[i].base == s->base && flies[i].above == above)
+			if (flies[i].state == LEAVING && flies[i].how == WATER && flies[i].base == s->base && flies[i].above == above)
 				fly_draw(&flies[i], out, width, height, by_gpu);
 	for (i = 0; i < s->n; i++)
 		if (s->l[i].id < DIALOG && (f = fly_of(s, s->l[i].id)) && fly_under(f))
@@ -1766,6 +1935,11 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 		}
 		one(s, l, out, width, height, l->id >= DIALOG || l->theme & 0x200, false);
 	}
+	/* those that go over the edge are above the others */
+	for (above = 0; above < 2 * FLIES; above++)
+		for (i = 0; i < FLIES; i++)
+			if (flies[i].state == LEAVING && flies[i].how == SLIDE && flies[i].base == s->base && flies[i].above == above)
+				fly_draw(&flies[i], out, width, height, by_gpu);
 	for (i = 0; i < s->overs; i++)
 		one(s, &s->over[i], out, width, height, true, true);
 	if (s->stray_used)

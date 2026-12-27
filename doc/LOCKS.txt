@@ -1,0 +1,78 @@
+THE BIG LOCK OF THE KERNEL, AND SMALLER ONES
+============================================
+27 December 2026.  What was measured, what was done at once, and a plan for the rest.
+
+HOW IT WAS MEASURED
+SPRINT_COUNT=1 in the environment: host/smp.c notes each return of a program to the first processor: what
+it came for, how long it had been at work, how long it waited, and prints a table at the end.  A Linux
+machine inside the Mac (4 of its cores, with the JIT, no window and no GPU) ran:
+  A  LINES, SHAPES, TEAPOT, PLASMA, FIRE, WATER, GALAXY, all at 40 to 50 pictures a second
+  B  ten jobs in MShell, five "ls -lR /c/APPS | wc", five "cat | gzip -6 | gzip -d | wc", for ever
+
+WHAT IT SHOWED
+A: the first processor is in the kernel for 1/7 of the time.  The lock does not matter there.
+B: the first processor had no time left, but 60 % of that was the PROGRAMS' OWN CODE, and the other
+   processors did next to nothing: 5, 0 and 0 % at work.  So it was not the lock.  The kernel did not send them away:
+   it asked for 0.2 ms on average between two system calls, and once a way had been too short,
+   the program had to stay for 200 ms.  Programs like ls and gzip make a call every 20 to 400 us.
+
+DONE (kernel/smp.c)
+Each process has a small table now: how long was it in user mode after the call at this place in the
+program?  After one of them comes a long computation, after another only the next call.  From
+30 us on it is sent away, if somebody else waits for the first processor.  A processor without work
+looks for it a little longer before it sleeps.
+
+   processes that B could start and end in 10 s      before 492 to 507    now 703 to 722   (+ 43 %)
+   the same with three demos beside it                      286                389   (+ 36 %)
+   the other three processors at work                  5, 0, 0 %           61, 36, 21 %
+Demos beside it: 43 to 50 pictures a second in both.  SMPTEST and SPRTEST pass.  With more than 4 cores
+there is more to win: more than a third of the programs' time on the first processor was for want of a free one.
+
+THE LIMIT NOW IS THE LOCK
+In B the first processor is in the kernel for 57 % of the time.  When all programs are away, the kernel
+alone is about 8 ms for each process that begins and ends.  So with any number of processors B cannot be
+more than 1.7 times as fast as now.  From here on it needs smaller locks.
+
+THE PLAN: SYSTEM CALLS ON THE OTHER PROCESSORS
+Each of them is a process of the Mac with a whole 68030 in it, so it can run supervisor code as well.
+Three things are missing.
+
+1. Variables that each processor has for itself: curproc, need_resched, the depth of the ROM, the
+   stack pointers in entry.S.  Put them into one section, on a page of its own, and let each of the
+   Mac's processes map memory of its own there.  Then "curproc" is right on each of them, and not one
+   line of the kernel that uses it changes.
+2. Real locks.  tas is one step between processors if the engine makes it so (an atomic exchange on the
+   Mac; compiled code must call it).  A lock is taken with interrupts off for a few us at most; who has to
+   wait longer gives its program back to the first processor, as today.
+3. A table of the calls that may stay where they are.  All others come back, as today: so it can grow call by
+   call, and what is not in the table is as safe as now.
+
+In this order, by what B and A come back for:
+
+   calls                                      lock                                   needs
+   a  Pgetpid, Pgetppid, Pgetuid, Tgettime,   none                                   1
+      Prusage, Sysconf, Fcntl(F_GETFL)
+   b  Malloc, Mfree, Mshrink                  one for memory                         1, 2
+   c  Fread, Fwrite, Finstat, Fcntl on pipes  one in each pipe; the run queue's lock 1, 2
+   d  Fopen, Fread, Fseek, Fclose, Fsnext,    one in each open file, one for the     1, 2, and the engine's
+      Fxattr on the Mac's folder              names.  They end in a native call      GEMDOS without globals
+   e  Psemaphore, evnt_multi, wind_update,    the AES has its own lock already,      1, 2; AES_SEMAPHORE as
+      wind_get, wind_set, graf_mkstate        the semaphore                          a lock that spins
+   f  VDI: text, lines, blits into a window   one per window's layer                 the ROM's VDI has one set
+      that is a layer                                                                of variables: per
+                                                                                     processor, see 1
+   never: Pexec, Pterm, signals, U:, drivers, TOS programs, everything that touches hardware
+
+b, c and d are what the shell needs, e and f the desktop.  One thing is not to be had: two programs
+in one supervisor routine of a driver or of the TOS.  Those stay on the first processor.
+
+THREADS on several processors (now all threads of a program stay on the first one): possible once tas is one
+step and the program says that it is made for it, a flag for spr_thread().  "addq.l #1,x" in two
+threads at once is wrong there, and right on an ST.
+
+ORDER
+1. per-processor page, and (a): small, shows whether the idea carries          after the release
+2. tas, the locks, (c) and (b): B again
+3. (d), where most of B's kernel time is
+4. (e), then threads, then (f)
+After each step: SMPTEST, SPRTEST, AESUI, AESMT, AESCONF, and B for an hour.
