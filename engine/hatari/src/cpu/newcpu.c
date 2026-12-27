@@ -8000,6 +8000,13 @@ void SprintHost_WorkerInit(void)
 #endif
 }
 
+void SprintHost_CodePart(uint32_t a, uint32_t n)
+{
+#ifdef SPRINT_JIT
+	jit_flush_part(a, n);
+#endif
+}
+
 void SprintHost_NewCode(void)
 {
 #ifdef SPRINT_JIT

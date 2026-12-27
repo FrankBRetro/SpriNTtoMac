@@ -283,7 +283,7 @@ relocated:
         kmemset(bp->p_bbase, 0, h.blen);
     else
         kmemset(bp->p_bbase, 0, bp->p_hitpa - bp->p_bbase);
-    icache_flush();               /* the text was just loaded and relocated */
+    code_changed((ulong)bp, bp->p_hitpa - (char *)bp);     /* the text was just loaded and relocated */
     *bpout = bp;
     return E_OK;
 fail:
@@ -389,7 +389,6 @@ static struct proc *spawn(struct basepage *bp, struct mregion *tpa,
     proc_setup_frame(c, &tf);
     c->ctx.usp = usp;
     bp->p_parent = curproc->tk->base;
-    icache_flush();               /* Pexec 4/6: the caller wrote the code */
     return c;
 }
 
@@ -480,6 +479,7 @@ long p_exec(short mode, const char *name, const char *cmd, const char *env)
         envr = bp->p_env ? region_of((ulong)bp->p_env, &ei) : NULL;
         if (!tpa)
             return EIMBA;
+        icache_flush();             /* Pexec 4 and 6: the caller wrote the code */
         c = spawn(bp, tpa, envr == tpa ? NULL : envr, share,
                   name ? name : curproc->name);
         if (!c)

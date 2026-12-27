@@ -1150,11 +1150,15 @@ static inline blockinfo* alloc_blockinfo(void)
 {
     blockinfo* bi = BlockInfoAllocator.acquire();
     bi->csi = NULL;
+    bi->part_prev_p = NULL;
     return bi;
 }
 
+static void part_remove(blockinfo* bi);
+
 static inline void free_blockinfo(blockinfo* bi)
 {
+    part_remove(bi);
     free_checksum_info_chain(bi->csi);
     bi->csi = NULL;
     BlockInfoAllocator.release(bi);
@@ -3481,6 +3485,106 @@ static inline void flush_icache_lazy(int v)
     active = NULL;
 }
 
+/*
+ * SpriNTtoMac: new code in one part of the memory only (host addresses).  What is
+ * there is looked at again before it runs, like all blocks after flush_icache_lazy();
+ * everybody else goes on without that.
+ */
+static bool block_in(const blockinfo* bi, uintptr from, uintptr to)
+{
+    if ((uintptr)bi->pc_p >= from && (uintptr)bi->pc_p < to)
+        return true;
+    for (const checksum_info* c = bi->csi; c; c = c->next)
+        if ((uintptr)c->start_p < to && (uintptr)c->start_p + c->length > from)
+            return true;
+    return false;
+}
+
+/* the compiled blocks by the 64 KB that they are in; the last list is for those that are in more */
+static blockinfo* part[65537];
+
+static void part_remove(blockinfo* bi)
+{
+    if (!bi->part_prev_p)
+        return;
+    *bi->part_prev_p = bi->part_next;
+    if (bi->part_next)
+        bi->part_next->part_prev_p = bi->part_prev_p;
+    bi->part_prev_p = NULL;
+}
+
+static void part_add(blockinfo* bi)
+{
+    uae_u32 at = (uae_u32)(bi->pc_p - jit_natmem) >> 16;
+    const checksum_info* c = bi->csi;
+    blockinfo** list = &part[at];
+
+    if (!c || c->next || (uae_u32)(c->start_p - jit_natmem) >> 16 != at
+        || (uae_u32)(c->start_p + c->length - 1 - jit_natmem) >> 16 != at)
+        list = &part[65536];
+    part_remove(bi);
+    bi->part_next = *list;
+    if (*list)
+        (*list)->part_prev_p = &bi->part_next;
+    *list = bi;
+    bi->part_prev_p = list;
+}
+
+static void block_check_later(blockinfo* bi, uintptr from, uintptr to)
+{
+    uae_u32 cl = cacheline(bi->pc_p);
+
+    if (bi->status == BI_NEED_CHECK)
+        return;
+    if (bi->status == BI_INVALID || bi->status == BI_NEED_RECOMP) {
+        if (bi == cache_tags[cl + 1].bi)
+            cache_tags[cl].handler = (cpuop_func*)popall_execute_normal;
+        bi->handler_to_use = (cpuop_func*)popall_execute_normal;
+        set_dhtu(bi, bi->direct_pen);
+        bi->status = BI_INVALID;
+    } else {
+        if (bi == cache_tags[cl + 1].bi)
+            cache_tags[cl].handler = (cpuop_func*)popall_check_checksum;
+        bi->handler_to_use = (cpuop_func*)popall_check_checksum;
+        set_dhtu(bi, bi->direct_pcc);
+        bi->status = BI_NEED_CHECK;
+    }
+    remove_from_list(bi);
+    add_to_dormant(bi);
+    /* blocks from elsewhere that jump to it: they may count on the flags that it needs */
+    for (dependency* d = bi->deplist; d; d = d->next)
+        if (d->source && (d->source->status == BI_ACTIVE) && !block_in(d->source, from, to))
+            block_check_later(d->source, from, to);
+}
+
+void flush_icache_part(uae_u8* start, size_t n)
+{
+    static blockinfo** found;
+    static int room;
+    int k = 0;
+    uintptr from = (uintptr)start, to = from + n;
+    uae_u32 at = (uae_u32)(start - jit_natmem) >> 16, last = (uae_u32)(start + (n - 1) - jit_natmem) >> 16;
+    blockinfo* bi = part[65536];
+
+    for (;; bi = bi->part_next) {
+        while (!bi && at <= last)
+            bi = part[at++];
+        if (!bi)
+            break;
+        if (bi->status == BI_ACTIVE && block_in(bi, from, to)) {
+            if (k == room) {
+                room = room ? 2 * room : 4096;
+                found = (blockinfo**)realloc(found, room * sizeof(*found));
+                if (!found)
+                    abort();
+            }
+            found[k++] = bi;
+        }
+    }
+    while (k > 0)
+        block_check_later(found[--k], from, to);
+}
+
 int failure;
 
 static inline unsigned int get_opcode_cft_map(unsigned int f)
@@ -3592,6 +3696,8 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
         remove_deps(bi); /* We are about to create new code */
         bi->optlevel = optlev;
         bi->pc_p = (uae_u8*)pc_hist[0].location;
+        for (i = 0; i < blocklen; i++)
+            jit_code_at[(uae_u32)((uae_u8*)pc_hist[i].location - jit_natmem) >> 16] = 1;
         free_checksum_info_chain(bi->csi);
         bi->csi = NULL;
 
@@ -3893,6 +3999,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             add_to_dormant(bi);
         } else {
             calc_checksum(bi, &(bi->c1), &(bi->c2));
+            part_add(bi);
             add_to_active(bi);
         }
 

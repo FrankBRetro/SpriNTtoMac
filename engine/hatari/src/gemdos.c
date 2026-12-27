@@ -157,6 +157,7 @@ typedef struct
 	struct dirent **found;              /* legal files */
 	char path[MAX_GEMDOS_PATH];
 	char dta_attrib;
+	uint32_t search;                     /* SpriNTtoMac: its number, a new one each time */
 } INTERNAL_DTA;
 
 /* DTA population ignores archive & read-only attributes */
@@ -165,6 +166,7 @@ typedef struct
 
 static FILE_HANDLE  FileHandles[MAX_FILE_HANDLES];
 static INTERNAL_DTA *InternalDTAs;
+static uint32_t Searches;   /* so many Fsfirst() */
 static int DTACount;        /* Current DTA cache size */
 static uint16_t DTAIndex;     /* Circular index into above */
 static uint16_t CurrentDrive; /* Current drive (0=A,1=B,2=C etc...) */
@@ -1272,6 +1274,8 @@ static int clip_to_83(char *name)
 }
 
 /*-----------------------------------------------------------------------*/
+static struct known { char *path, *match; } Known[4096];     /* add_path_component() */
+
 /**
  * Check whether given TOS file/dir exists in given host path.
  * If it does, add the matched host filename to the given path,
@@ -1303,10 +1307,41 @@ static bool add_path_component(char *path, int maxlen, const char *origname, boo
 	strcpy(name, origname);
 	namelen = clip_to_83(name);
 
+	/* SpriNTtoMac: it was asked for before, and is still there? Then nobody has to
+	 * read the folder. */
+	unsigned int hash = 5381;
+	for (tmp = path; *tmp; tmp++)
+		hash = hash * 33 + (unsigned char)*tmp;
+	for (tmp = name; *tmp; tmp++)
+		hash = hash * 33 + (unsigned char)*tmp;
+	struct known *k = &Known[hash % ARRAY_SIZE(Known)];
+	if (k->path && !strncmp(k->path, path, pathlen) && !strcmp(k->path + pathlen, name)
+	    && pathlen + (int)strlen(k->match) < maxlen)
+	{
+		strcpy(path + pathlen, k->match);
+		if (access(path, F_OK) == 0)
+			return true;
+		path[pathlen] = 0;
+	}
+
 	/* first try exact (case insensitive) match */
 	match = match_host_dir_entry(path, name, use_pattern, only_invalid);
 	if (match)
 	{
+		free(k->path);
+		free(k->match);
+		k->path = malloc(pathlen + strlen(name) + 1);
+		k->match = strdup(match);
+		if (k->path && k->match)
+		{
+			strcpy(k->path, path);
+			strcat(k->path, name);
+		}
+		else
+		{
+			free(k->path);
+			k->path = NULL;
+		}
 		Str_Copy(path + pathlen, match, maxlen - pathlen);
 		free(match);
 		return true;
@@ -3077,6 +3112,61 @@ static bool GemDOS_SNext(bool trace)
 	return true;
 }
 
+/**
+ * SpriNTtoMac: what the next calls of Fsnext() would find for the search in this DTA, up
+ * to n DTAs in the ST's memory, all at once. Returns how many, + 256: and that is all.  After the DTAs come the
+ * number of the search and where each of them was, for GemDOS_GiveBack().
+ */
+int GemDOS_NextOnes(uint32_t dta, uint32_t to, int n)
+{
+	INTERNAL_DTA *d;
+	DTA *was, *p;
+	int i = 0, r;
+	unsigned int index;
+
+	if (!STMemory_CheckAreaType(dta, sizeof(DTA), ABFLAG_RAM)
+	    || !STMemory_CheckAreaType(to, n * sizeof(DTA), ABFLAG_RAM))
+		return 0;
+	was = (DTA *)STMemory_STAddrToPointer(dta);
+	index = do_get_mem_word(was->index);
+	if (do_get_mem_long(was->magic) != DTA_MAGIC_NUMBER || index >= DTACount || !InternalDTAs[index].bUsed
+	    || IS_VOLUME_LABEL(InternalDTAs[index].dta_attrib))
+		return 0;
+	d = &InternalDTAs[index];
+	while (i < n && d->centry < d->nentries)
+	{
+		p = (DTA *)STMemory_STAddrToPointer(to + i * sizeof(DTA));
+		memcpy(p, was, sizeof(DTA));
+		r = PopulateDTA(d, d->found[d->centry++], p, to + i * sizeof(DTA));
+		if (r == DTA_ERR)
+		{
+			d->centry--;            /* Fsnext() itself will say so */
+			break;
+		}
+		if (r != DTA_SKIP)
+			STMemory_WriteLong(to + n * sizeof(DTA) + 4 + 4 * i++, d->centry - 1);
+	}
+	STMemory_WriteLong(to + n * sizeof(DTA), d->search);
+	if (!i)
+		memcpy(STMemory_STAddrToPointer(to), was, 21);  /* so that one sees whose end it is */
+	return d->centry >= d->nentries ? i | 0x100 : i;
+}
+
+/* These are not wanted now, from the one with this number on (from 0): find them again later */
+void GemDOS_GiveBack(uint32_t to, int n, int i)
+{
+	DTA *p;
+	unsigned int index;
+
+	if (i >= n || !STMemory_CheckAreaType(to, n * sizeof(DTA) + 4 + 4 * n, ABFLAG_RAM))
+		return;
+	p = (DTA *)STMemory_STAddrToPointer(to);
+	index = do_get_mem_word(p->index);
+	if (index < DTACount && InternalDTAs[index].bUsed
+	    && InternalDTAs[index].search == STMemory_ReadLong(to + n * sizeof(DTA)))
+		InternalDTAs[index].centry = STMemory_ReadLong(to + n * sizeof(DTA) + 4 + 4 * i);
+}
+
 
 /*-----------------------------------------------------------------------*/
 /**
@@ -3139,6 +3229,12 @@ static bool GemDOS_SFirst(uint32_t Params)
 
 	pDTA = (DTA *)STMemory_STAddrToPointer(DTA_Gemdos);
 
+	/* SpriNTtoMac: the cache has a limit and begins anew then. An entry that was used
+	 * again (below) may be a new search in an old place: not that one */
+	for (i = 0; i < DTACount && InternalDTAs[DTAIndex].bUsed
+	     && Searches - InternalDTAs[DTAIndex].search < (uint32_t)DTACount / 2; i++)
+		DTAIndex = (DTAIndex + 1) % DTACount;
+
 	/* re-use earlier Hatari DTA? */
 	if (do_get_mem_long(pDTA->magic) == DTA_MAGIC_NUMBER)
 	{
@@ -3160,6 +3256,7 @@ static bool GemDOS_SFirst(uint32_t Params)
 	{
 		ClearInternalDTA(useidx);
 	}
+	InternalDTAs[useidx].search = ++Searches;
 	InternalDTAs[useidx].bUsed = true;
 	InternalDTAs[useidx].addr = DTA_Gemdos;
 	InternalDTAs[useidx].dta_attrib = attrib;

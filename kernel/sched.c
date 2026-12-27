@@ -433,6 +433,8 @@ void wakeup_val(void *chan, long val)
     ushort sr = spl7();
 
     for (p = proclist; p; p = p->gnext) {
+        if (smp_shares && !(p = smp_sleeps(chan, p)))
+            break;                      /* the Mac looks through them faster */
         if (p->wchan == chan && (p->state == S_WAIT || p->state == S_IOWAIT)) {
             p->wakeval = val;
             p->wchan = NULL;

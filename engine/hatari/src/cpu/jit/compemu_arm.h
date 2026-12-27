@@ -352,6 +352,9 @@ typedef struct blockinfo_t {
 
   dependency  dep[2];  /* Holds things we depend on */
   dependency* deplist; /* List of things that depend on this */
+
+  struct blockinfo_t* part_next;      /* those with code in the same 64 KB: part_add() */
+  struct blockinfo_t** part_prev_p;
 } blockinfo;
 
 #define BI_INVALID 0

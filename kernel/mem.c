@@ -377,6 +377,8 @@ static short mem_forked;            /* how many regions are M_FORKED */
 void mem_free_region(struct mregion *r)
 {
     ushort sr = spl7();
+    if (nf_feature)
+        code_changed(r->base, r->len);  /* no old code when it is used again */
     if (r->flags & M_FORKED)
         mem_forked--;
     r->flags &= M_TT;
@@ -777,6 +779,8 @@ long m_shrink(ulong addr, long newlen)
             rest->flags = r->flags & M_TT;
             rest->next = r->next;
             r->next = rest;
+            if (nf_feature)
+                code_changed(rest->base, rest->len);
             curproc->tk->memused -= rest->len;
             r->len = newlen;
             arena_merge(ARENA_OF(r));

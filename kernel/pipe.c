@@ -47,12 +47,17 @@
 
 #include "sprint.h"
 #include "tty.h"
+#include "shared.h"
 
 struct fifo {
     short readers, writers;
     short unopened;         /* named pipe nobody has opened for writing
                                yet: reads wait instead of seeing EOF */
-    short busy;
+    short busy;             /* for this kernel, that can sleep */
+    /* SpriNTtoMac: another processor may read and write here, too (host/smp.c) */
+    uchar hold;             /* whoever has set this may touch what comes next */
+    uchar rwait, wwait;     /* somebody sleeps until there is data, or space: tell us */
+    uchar sel;              /* Fselect has looked */
     long head, tail, count;
     char buf[PIPESIZ];
 };
@@ -99,6 +104,28 @@ static struct pipe *named_pipes;
 #define DATA_CHAN(f)  ((void *)&(f)->head)
 #define SPACE_CHAN(f) ((void *)&(f)->tail)
 
+static uchar tas(uchar *p)              /* and a barrier for all processors */
+{
+    uchar r;
+    __asm__ volatile ("tas %1\n\tsne %0" : "=d"(r), "+m"(*p) : : "cc", "memory");
+    return r;
+}
+
+static void untas(uchar *p)
+{
+    uchar old = 0x80;
+    __asm__ volatile ("cas.b %0,%2,%1" : "+d"(old), "+m"(*p) : "d"((uchar)0) : "cc", "memory");
+}
+
+/* before a sleep, at spl7: is it still so? */
+static short still(struct fifo *f, uchar *who, long count)
+{
+    if (!smp_use)
+        return 1;
+    tas(who);
+    return f->count == count;
+}
+
 static void fifo_lock(struct fifo *f)
 {
     ushort sr = spl7();
@@ -106,10 +133,14 @@ static void fifo_lock(struct fifo *f)
         sleep(&f->busy, S_IOWAIT);
     f->busy = 1;
     spl(sr);
+    while (smp_use && tas(&f->hold))    /* they have it for some us only */
+        ;
 }
 
 static void fifo_unlock(struct fifo *f)
 {
+    if (smp_use)
+        untas(&f->hold);
     f->busy = 0;
     wakeup(&f->busy);
 }
@@ -127,7 +158,7 @@ static long fifo_read(struct fifo *f, char *buf, long n, short nowait)
                 spl(sr);
                 return 0;
             }
-            if (sleep(DATA_CHAN(f), S_WAIT) == EINTR) {
+            if (still(f, &f->rwait, 0) && sleep(DATA_CHAN(f), S_WAIT) == EINTR) {
                 spl(sr);
                 return EINTR;
             }
@@ -173,7 +204,7 @@ static long fifo_write(struct fifo *f, const char *buf, long n, short nowait,
                 return done;
             }
             wakeup(DATA_CHAN(f));       /* readers only */
-            if (sleep(SPACE_CHAN(f), S_WAIT) == EINTR) {
+            if (still(f, &f->wwait, PIPESIZ) && sleep(SPACE_CHAN(f), S_WAIT) == EINTR) {
                 spl(sr);
                 return done ? done : EINTR;
             }
@@ -734,6 +765,8 @@ static long pipe_select(struct fdesc *f, short mode)
     struct pend *e = f->data;
     struct fifo *r = RFIFO(e), *w = WFIFO(e);
 
+    if (smp_use)
+        tas(mode ? &w->sel : &r->sel);
     if (mode == 0) {
         if (e->p->tty && e->client && e->p->readypos < e->p->readylen)
             return 1;
@@ -988,4 +1021,44 @@ short kalert(const char *msg)
         pipe_write_nb(f, buf, n);
     fdesc_put(f, curproc->tgid);
     return n != 0;
+}
+
+/* for the others (host/smp.c): where is what? */
+#define AT(s, m)  ((long)&((struct s *)0)->m)
+void pipe_share(long *t)
+{
+    t[SH_PIPE_OPS] = (long)&pipe_ops;
+    t[SH_PIPE] = AT(pend, p);
+    t[SH_CLIENT] = AT(pend, client);
+    t[SH_NAMED] = AT(pipe, named);
+    t[SH_ONEWAY] = AT(pipe, oneway);
+    t[SH_TTY] = AT(pipe, tty);
+    t[SH_FIFO_A] = AT(pipe, a);
+    t[SH_FIFO_B] = AT(pipe, b);
+    t[SH_SG] = AT(pipe, sg);
+    t[SH_TPGRP] = AT(pipe, pgrp);
+    t[SH_STOPPED] = AT(pipe, stopped);
+    t[SH_READYLEN] = AT(pipe, readylen);
+    t[SH_READYPOS] = AT(pipe, readypos);
+    t[SH_READERS] = AT(fifo, readers);
+    t[SH_WRITERS] = AT(fifo, writers);
+    t[SH_UNOPENED] = AT(fifo, unopened);
+    t[SH_HOLD] = AT(fifo, hold);
+    t[SH_RWAIT] = AT(fifo, rwait);
+    t[SH_WWAIT] = AT(fifo, wwait);
+    t[SH_SEL] = AT(fifo, sel);
+    t[SH_HEAD] = AT(fifo, head);
+    t[SH_TAIL] = AT(fifo, tail);
+    t[SH_COUNT] = AT(fifo, count);
+    t[SH_BUF] = AT(fifo, buf);
+    t[SH_PIPESIZ] = PIPESIZ;
+}
+
+/* another processor has put data into this FIFO, or taken some out */
+void pipe_changed(ulong fifo, short space)
+{
+    struct fifo *f = (struct fifo *)fifo;
+
+    wakeup(space ? SPACE_CHAN(f) : DATA_CHAN(f));
+    select_wake(f);
 }

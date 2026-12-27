@@ -33,7 +33,38 @@ In B the first processor is in the kernel for 57 % of the time.  When all progra
 alone is about 8 ms for each process that begins and ends.  So with any number of processors B cannot be
 more than 1.7 times as fast as now.  From here on it needs smaller locks.
 
-THE PLAN: SYSTEM CALLS ON THE OTHER PROCESSORS
+DONE, UPDATE 52: SYSTEM CALLS ON THE OTHER PROCESSORS
+Not with 68k code, as the plan below has it, but in C: host/smp.c, do_call().  When a program makes a
+call, its processor looks at it first.  What is in the table there it does itself, in the kernel's own structures,
+and the program goes on at once.  Everything else goes to the first processor, as before, and so does a call
+that turns out not to be simple: an unknown handle, a pipe that stays full.  So no line of the kernel runs
+twice at a time, and nothing is lost if do_call() says no.
+   kernel/shared.h    what it must know: addresses, and where a part is in its structure.  smp_share() fills it in
+   itself            Pgetpid and its kind, Pumask, Psigblock, Fsetdta, Fgetdta, Dgetdrv, F_GETFL, F_GETFD
+   pipes             Fread, Fwrite, Finstat, Foutstat; a program's output to a terminal, too
+   folders           Fsnext, Dreaddir: the kernel gets 24 names at a time from the Mac (struct ahead)
+The lock in a pipe is one byte in each direction (hold), taken with TAS.  A program that sleeps on a pipe sleeps
+in the kernel; it sets rwait or wwait before, and who changes the pipe elsewhere sees that and sends word
+(SMP_NEWS, an interrupt).  An Fwrite that is half done goes on in the kernel where it stopped (->did).
+Pipes hold 16 KB now, not 4.
+
+Two things that were found on the way cost more than the lock:
+   Each program that was loaded made the JIT look at ALL its code again, on all processors: 28 % of the first one's
+   time.  Now only at the memory where the program is (code_changed(), flush_icache_part()), and at
+   memory that is given back.
+   For each part of each path the folder was read, for upper and lower case.  Now it is remembered
+   (gemdos.c, Known), and one access() says whether it is still there.
+
+   processes that B could start and end in 10 s      before 722      now about 1,200   (+ 65 %)
+   user time of the four processors, of 40 s         15.6            24
+TESTS: SMPPIPE (six chains of three programs, every byte checked), SMPDIR (a tree, read in two ways by six programs),
+SMPTEST, THRTEST, THRSMP, and B with its results checked.
+BACK TO THE ONE LOCK: ONE_LOCK=YES in C:\SPRINT\SPRINT.CNF, or SPRINT_ONE_LOCK=1 in the environment.
+SPRINT_PROFILE=file shows where the first processor is, 1,000 times a second.
+
+NEXT: files on the Mac's folder (Fopen, Fread, Fseek, Fclose, Fxattr), Malloc and Mfree; then e and f below.
+
+THE PLAN AS IT WAS: SYSTEM CALLS ON THE OTHER PROCESSORS
 Each of them is a process of the Mac with a whole 68030 in it, so it can run supervisor code as well.
 Three things are missing.
 

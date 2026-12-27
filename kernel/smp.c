@@ -39,12 +39,21 @@
  */
 
 #include "sprint.h"
+#include "shared.h"
 
 #define NF_COUNT 64             /* the others; they stand still after this */
 #define NF_RUN   65             /* (cpu, frame) go on with the program there */
 #define NF_STOP  66             /* (cpu) it comes back at once */
 #define NF_GET   67             /* (cpu, frame) take it back.  The exception, 0: none */
 #define NF_STATE 68             /* (cpu) */
+#define NF_SHARE 71             /* (table) shared.h: they do some calls themselves; 0: none */
+#define NF_NEWS  72             /* a FIFO that has changed, +1: there is space.  Or 0 */
+#define NF_DID   73             /* (cpu, 0) how much of an Fwrite is done, (cpu, 1) from where */
+#define NF_AHEAD 74             /* (DTA, ahead) what comes next in this search */
+#define NF_SLEEPS 75            /* (channel, process) the first from there on that sleeps on it */
+#define NF_BACK  76             /* (ahead, n) this one and those that follow were not used */
+#define NF_CODE  77             /* (address, length) code may have changed there: no others need look */
+#define NF_CLEAR 78             /* (address, length) zeros.  1: done */
 #define NF_SPAN  70             /* us that the one that was taken back last has been at work */
 #define RUNNING  1
 #define DONE     2
@@ -63,6 +72,7 @@
 #define NF_HIGH  49              /* (0 or 1) memory beyond 2 GB, that the ROM does not know: where, how much */
 long nf_feature;                /* the native feature SPRINTTOMAC, or 0 */
 short smp_others;               /* how many there are ... */
+short smp_shares;               /* they do some system calls themselves */
 short smp_use;                  /* ... and may be used */
 static struct cpu {
     struct proc *p;             /* what runs there */
@@ -160,6 +170,47 @@ void smp_init(void)
     MFP(0x13) |= BIT6;                  /* IMRA */
     spl(sr);
     nf(NF_ON, smp_set(-1, 0), 0);
+    smp_share(1);
+}
+
+#define AT(s, m)  ((long)&((struct s *)0)->m)
+/* May they do system calls themselves?  0: all calls come here, under the one lock */
+void smp_share(short on)
+{
+    static long t[SH_MOST];
+
+    if (!smp_others)
+        return;
+    t[SH_CURPROC] = (long)&curproc;
+    t[SH_DEBUG] = (long)&debug_level;
+    t[SH_TK] = AT(proc, tk);
+    t[SH_TGID] = AT(proc, tgid);
+    t[SH_LEADER] = AT(proc, leader);
+    t[SH_PPID] = AT(proc, ppid);
+    t[SH_PGRP] = AT(proc, pgrp);
+    t[SH_UID] = AT(proc, uid);
+    t[SH_GID] = AT(proc, gid);
+    t[SH_EUID] = AT(proc, euid);
+    t[SH_EGID] = AT(proc, egid);
+    t[SH_SIGMASK] = AT(proc, sigmask);
+    t[SH_USERS] = AT(task, users);
+    t[SH_FD] = AT(task, fd);
+    t[SH_FDFLAGS] = AT(task, fdflags);
+    t[SH_BASE] = AT(task, base);
+    t[SH_CURDRV] = AT(task, curdrv);
+    t[SH_UMASK] = AT(task, umask);
+    t[SH_FIRST_FD] = MIN_HANDLE;
+    t[SH_LAST_FD] = MAX_OPEN - 1;
+    t[SH_OPS] = AT(fdesc, ops);
+    t[SH_DATA] = AT(fdesc, data);
+    t[SH_FLAGS] = AT(fdesc, flags);
+    t[SH_AHEAD] = AT(proc, ahead);
+    t[SH_GNEXT] = AT(proc, gnext);
+    t[SH_WCHAN] = AT(proc, wchan);
+    t[SH_STATE] = AT(proc, state);
+    pipe_share(t);
+    dir_share(t);
+    smp_shares = nf(NF_SHARE, on ? (long)t : 0, SH_MOST);
 }
 
 /* Is all that p has its own? */
@@ -228,6 +279,11 @@ static short go(struct proc *p, struct tframe *tf)
     if (!nf(NF_STOP, n, 0))
         smp_use = 0;
     vec = nf(NF_GET, n, (long)tf);
+    r = nf(NF_DID, n, 0);
+    if (r) {
+        p->did = r;
+        p->didbuf = nf(NF_DID, n, 1);
+    }
     p->away = 0;
     c->p = NULL;
     /* worth it?  Then again after this call */
@@ -421,12 +477,50 @@ void smp_shared(struct mregion *r)
     }
 }
 
+/* Code may have changed, but only there */
+void code_changed(ulong a, ulong n)
+{
+    if (!nf_feature)
+        icache_flush();
+    else if (n)
+        nf(NF_CODE, a, n);
+}
+
+/* The Mac's own memset() */
+short smp_clear(void *p, ulong n)
+{
+    return (ulong)p >= 0x1000000UL && nf_feature && nf(NF_CLEAR, (long)p, n);
+}
+
+void smp_ahead(uchar *dta, struct ahead *a)
+{
+    a->at = a->have = 0;
+    if (smp_shares)
+        a->have = nf(NF_AHEAD, (long)dta, (long)a);
+}
+
+/* another search begins; this one may go on later */
+void smp_giveback(struct ahead *a)
+{
+    if (a->at < (a->have & 255))
+        nf(NF_BACK, (long)a, a->at);
+    a->at = a->have = 0;
+}
+
+struct proc *smp_sleeps(void *chan, struct proc *p)
+{
+    return (struct proc *)nf(NF_SLEEPS, (long)chan, (long)p);
+}
+
 /* the interrupt: a program has come back */
 void smp_done(struct tframe *tf)
 {
+    ulong news;
     short i;
 
     MFP(0x0f) = (uchar)~BIT6;           /* ISRA */
+    while ((news = nf(NF_NEWS, 0, 0)) != 0)
+        pipe_changed(news & ~1UL, news & 1);
     for (i = 0; i < smp_others; i++)
         if (cpu[i].p && nf(NF_STATE, i, 0) == DONE)
             wakeup_proc(cpu[i].p);

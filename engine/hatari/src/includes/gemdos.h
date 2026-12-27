@@ -33,4 +33,6 @@ extern void GemDOS_Boot(void);
 extern int GemDOS_LoadAndReloc(const char *psPrgName, uint32_t baseaddr, uint32_t *offsets, uint32_t *bssEnd, bool bFullBpSetup);
 extern void GemDOS_PexecBpCreated(void);
 
+extern int GemDOS_NextOnes(uint32_t dta, uint32_t to, int n);
+extern void GemDOS_GiveBack(uint32_t to, int n, int i);
 #endif /* HATARI_GEMDOS_H */

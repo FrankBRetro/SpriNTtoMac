@@ -41,7 +41,7 @@ sprint.prg: $(KOBJS)
 %.o: %.S asm.h
 	$(CC) $(KCFLAGS) -c $< -o $@
 
-%.o: %.c sprint.h types.h mintfs.h spraudio.h
+%.o: %.c sprint.h shared.h types.h mintfs.h spraudio.h
 	$(CC) $(KCFLAGS) -c $< -o $@
 
 install: sprint.prg

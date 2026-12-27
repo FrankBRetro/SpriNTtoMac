@@ -76,6 +76,8 @@ void kmemset(void *d, int c, ulong n)
 {
     char *dp = d;
 
+    if (!c && n >= 256 && smp_clear(d, n))
+        return;
     if (n >= 16) {
         ulong v = (ulong)c & 0xff;
         ulong *lp, i;
@@ -132,6 +134,16 @@ int kstrcmp(const char *a, const char *b)
         a++; b++;
     }
     return (uchar)*a - (uchar)*b;
+}
+
+int kmemcmp(const void *a, const void *b, long n)
+{
+    const uchar *x = a, *y = b;
+
+    for (; n > 0; n--, x++, y++)
+        if (*x != *y)
+            return *x - *y;
+    return 0;
 }
 
 int ktoupper(int c)

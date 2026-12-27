@@ -38,6 +38,7 @@
  */
 
 #include "sprint.h"
+#include "shared.h"
 
 #define U_DRV 20
 
@@ -923,6 +924,13 @@ long f_write(short h, long n, const char *buf)
         return EACCDN;
     if (n <= 0)
         return 0;
+    if (curproc->did && curproc->didbuf == (ulong)buf) {    /* smp.c: the rest of it */
+        long did = curproc->did;
+
+        curproc->did = 0;
+        r = did < n ? f->ops->write(f, buf + did, n - did) : 0;
+        return r < 0 ? did : did + r;
+    }
     if (f->ops->needs_lock)
         klock();
     r = f->ops->write(f, buf, n);
@@ -1838,15 +1846,39 @@ long f_sfirst(const char *spec, short attr)
     uchar *dta = (uchar *)curproc->tk->base->p_dta;
     if (!dta)
         return EINTRN;
+    smp_giveback(&curproc->ahead);
     return sfirst_into(spec, attr, dta);
+}
+
+/* SpriNTtoMac: is the next one here already?  1: no */
+static long ahead_next(struct ahead *a, uchar *dta)
+{
+    short have = a->have & 255;
+
+    if (!a->have || kmemcmp(dta, a->dta[a->at < have ? a->at : 0], 21))
+        return 1;                       /* another search */
+    if (a->at < have) {
+        kmemcpy(dta, a->dta[a->at++], 44);
+        return E_OK;
+    }
+    return a->have > 255 ? ENMFIL : 1;
 }
 
 long f_snext(void)
 {
     uchar *dta = (uchar *)curproc->tk->base->p_dta;
+    struct ahead *a = &curproc->ahead;
+    long r;
+
     if (!dta)
         return EINTRN;
-    return snext_into(dta);
+    if ((r = ahead_next(a, dta)) != 1)
+        return r;
+    smp_giveback(a);
+    r = snext_into(dta);
+    if (smp_shares && r == E_OK)
+        smp_ahead(dta, a);
+    return r;
 }
 
 long f_setdta(char *dta)
@@ -1963,8 +1995,16 @@ struct dirh {
     char spec[PATH_MAX];
     uchar dta[44];
     struct proc *owner;
+    struct ahead ahead;
 };
 #define DIRH_MAGIC 0x44495248UL
+
+void dir_share(long *t)                 /* host/smp.c */
+{
+    t[SH_DIR_MAGIC] = DIRH_MAGIC;
+    t[SH_DIR_FLAG] = (long)&((struct dirh *)0)->flag;
+    t[SH_DIR_AHEAD] = (long)&((struct dirh *)0)->ahead;
+}
 
 long d_opendir(const char *name, short flag)
 {
@@ -2024,8 +2064,12 @@ long d_readdir(short len, long dirh, char *buf)
     if (!d->started) {
         r = sfirst_into(d->spec, 0x17, d->dta);
         d->started = 1;
-    } else {
+        if (smp_shares && r == E_OK)
+            smp_ahead(d->dta, &d->ahead);
+    } else if ((r = ahead_next(&d->ahead, d->dta)) == 1) {
         r = snext_into(d->dta);
+        if (smp_shares && r == E_OK)
+            smp_ahead(d->dta, &d->ahead);
     }
     if (r < 0) {
         d->done = 1;
@@ -2057,6 +2101,7 @@ long d_rewind(long dirh)
     if (!d)
         return EIHNDL;
     d->started = d->done = 0;
+    d->ahead.have = d->ahead.at = 0;
     return E_OK;
 }
 

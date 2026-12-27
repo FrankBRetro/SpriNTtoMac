@@ -49,7 +49,7 @@
 #define NAME_MAX    PATH_MAX     /* one name can take up the whole path */
 #define NDRIVES     32
 #define HZ          200         /* Timer C rate                          */
-#define PIPESIZ     4096
+#define PIPESIZ     16384
 
 /* ---------- 68k exception / trap frame ---------- */
 
@@ -346,6 +346,14 @@ struct task {
     char *env_copy;
 };
 
+/* what a search in the Mac's folder finds next: read in one go, given out one by one */
+#define AHEAD 24
+struct ahead {
+    short have, at;             /* have: + 256 if nothing comes after them */
+    uchar dta[AHEAD][44];
+    long search, place[AHEAD];  /* for the Mac */
+};
+
 struct proc {
     struct context ctx;          /* must stay first: used by switch.S  */
     ulong syslo, systop;         /* system stack; used by entry.S       */
@@ -422,6 +430,9 @@ struct proc {
     ushort wsr, wfmt, wfn;
     short rommem;                /* what it allocates is the system's (VS_ROMMEM) */
     short lost;                  /* turn time owed, 1/192 tick (sched.c) */
+    struct ahead ahead;          /* Fsnext */
+    long did;                    /* bytes of an Fwrite that are written, on another processor */
+    ulong didbuf;                /* ... from here */
     short away;                  /* on another processor, 1..., or 0 (smp.c) */
     short recall;                /* and shall come back                 */
     short hogs;                  /* ticks in supervisor mode: hog()      */
@@ -549,6 +560,7 @@ INLINE ushort getsr(void)
 void  kmemcpy(void *d, const void *s, ulong n);
 void  kmemset(void *d, int c, ulong n);
 long  kstrlen(const char *s);
+int kmemcmp(const void *a, const void *b, long n);
 void  kstrcpy(char *d, const char *s);
 void  kstrncpy(char *d, const char *s, long n);
 int   kstrcmp(const char *a, const char *b);
@@ -759,6 +771,17 @@ extern struct devops tos_ops;
 /* pipe.c */
 long  f_pipe(short *fds);
 long  pipe_open_named(const char *name, short mode, short create, short attr);
+void pipe_share(long *t);
+void pipe_changed(ulong fifo, short space);
+void smp_share(short on);
+void dir_share(long *t);
+void code_changed(ulong a, ulong n);
+short smp_clear(void *p, ulong n);
+void smp_ahead(uchar *dta, struct ahead *a);
+void smp_giveback(struct ahead *a);
+struct proc *smp_sleeps(void *chan, struct proc *p);
+extern short smp_shares;
+extern long nf_feature;
 extern struct devops pipe_ops;
 short pipe_is(struct fdesc *f);
 short pipe_is_tty(struct fdesc *f);

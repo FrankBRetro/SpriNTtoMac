@@ -195,6 +195,8 @@ static void var(char *name, char *val)
     } else if (!kstricmp(name, "MINT_VERSION")) {
         mint_version = (ushort)katol(v);
         cookie_set(0x4D694E54UL, mint_version);
+    } else if (!kstricmp(name, "ONE_LOCK")) {
+        smp_share(!yes(v));            /* all system calls on the first processor */
     } else if (!kstricmp(name, "PREEMPT_KERNEL")) {
         kernel_preempt = yes(v);
     } else if (!kstricmp(name, "CON")) {

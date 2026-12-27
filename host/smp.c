@@ -39,6 +39,8 @@
 #include "stMemory.h"
 #include "host.h"
 #include "smp.h"
+#include "gemdos.h"
+#include "../kernel/shared.h"
 
 extern char **environ;
 
@@ -48,7 +50,7 @@ extern char **environ;
 #define FD_WAKE   21
 #define FD_DONE   22
 
-enum { SMP_COUNT = 64, SMP_RUN, SMP_STOP, SMP_GET, SMP_STATE, SMP_TIME, SMP_SPAN };
+enum { SMP_COUNT = 64, SMP_RUN, SMP_STOP, SMP_GET, SMP_STATE, SMP_TIME, SMP_SPAN, SMP_SHARE, SMP_NEWS, SMP_DID, SMP_AHEAD, SMP_SLEEPS, SMP_BACK, SMP_CODE, SMP_CLEAR };
 enum { IDLE, RUNNING, DONE };
 
 typedef struct
@@ -59,8 +61,14 @@ typedef struct
 	atomic_ullong time;             /* ns, at work */
 	atomic_ullong since;            /* when this work began, or 0 */
 	uint64_t ended;                 /* ... and when it was over: for count() */
+	uint32_t proc;                  /* the kernel's structure of the program */
+	uint32_t did, didbuf;           /* bytes of an Fwrite that is not at its end, and from where */
+	atomic_uint calls, back;        /* that it has done itself; that it has seen, but left */
 	struct sprint_user user;
 } CPU;
+
+#define NEWS 1024
+#define PARTS 256
 
 typedef struct
 {
@@ -68,7 +76,12 @@ typedef struct
 	atomic_int first_waits;         /* the first processor needs a byte in its pipe */
 	atomic_int hold;
 	volatile int lock;              /* the engine's, for a CAS where the Mac has none */
-	atomic_uint code;               /* counts the times that code may have changed */
+	atomic_uint code;               /* counts the times that code may have changed ... */
+	struct { uint32_t at, n; } part[PARTS];         /* ... and where.  n is 0: anywhere */
+	atomic_int share;               /* they may do system calls: this is true */
+	uint32_t at[SH_MOST];
+	atomic_uint put, got;           /* FIFOs of the kernel that have changed */
+	atomic_uint news[NEWS];
 	CPU cpu[MOST];
 } SHARED;
 
@@ -281,10 +294,21 @@ bool SprintHost_Poll(bool wait)
 	return true;
 }
 
+static void code_at(uint32_t a, uint32_t n)
+{
+	unsigned i;
+
+	if (!shared)
+		return;
+	i = atomic_load(&shared->code);
+	shared->part[i % PARTS].at = a;
+	shared->part[i % PARTS].n = n;
+	atomic_store(&shared->code, i + 1);
+}
+
 void SprintHost_CodeChanged(void)
 {
-	if (shared)
-		atomic_fetch_add(&shared->code, 1);
+	code_at(0, 0);
 }
 
 /* not RUNNING any more after this; false: it has gone */
@@ -384,6 +408,9 @@ static void count_print(void)
 		if (kinds[i].n)
 			fprintf(stderr, "COUNT %3d %4x %8u %8.1f %8.1f   %8.1f ms waited\n", kinds[i].what >> 16, kinds[i].what & 0xffff,
 			        kinds[i].n, kinds[i].work / 1e3 / kinds[i].n, kinds[i].wait / 1e3 / kinds[i].n, kinds[i].wait / 1e6);
+	for (i = 0; i < others; i++)
+		fprintf(stderr, "COUNT processor %d did %u calls itself, left %u\n", i + 2, atomic_load(&shared->cpu[i].calls),
+		        atomic_load(&shared->cpu[i].back));
 }
 
 static void count(const CPU *c)
@@ -402,6 +429,8 @@ static void count(const CPU *c)
 		return;
 	if (u->exception == 33 || u->exception >= 45)
 		what |= STMemory_ReadWord(u->reg[15]);
+	if (what == (33 << 16 | 0x104))
+		what = 33 << 16 | STMemory_ReadWord(u->reg[15] + 8);    /* Fcntl: which one? */
 	else if (u->exception == 34)
 		what |= (u->reg[0] & 0xffff) == 0x73 ? 0x1000 | STMemory_ReadWord(STMemory_ReadLong(u->reg[1]))
 		                                     : STMemory_ReadWord(STMemory_ReadLong(u->reg[1]));
@@ -413,12 +442,71 @@ static void count(const CPU *c)
 	kinds[i].wait += now() - c->ended;
 }
 
+/*
+ * SPRINT_PROFILE=file: where is the first processor?  1,000 times a second: the 68k's pc,
+ * and on Linux this program's own, from prof_tick() on.
+ */
+#include <dlfcn.h>
+#include <sys/time.h>
+#ifdef __linux__
+#include <ucontext.h>
+#endif
+static unsigned prof[1 << 24];
+static intptr_t prof_host[1 << 17], prof_from[1 << 17];
+static int prof_n;
+
+static void prof_tick(int n, siginfo_t *info, void *c)
+{
+	(void)n, (void)info, (void)c;
+	prof[(uint32_t)m68k_getpc() >> 1 & 0xffffff]++;
+#if defined(__linux__) && defined(__aarch64__)
+	if (prof_n < 1 << 17)
+	{
+		prof_host[prof_n] = (intptr_t)((ucontext_t *)c)->uc_mcontext.pc - (intptr_t)prof_tick;
+		prof_from[prof_n++] = (intptr_t)((ucontext_t *)c)->uc_mcontext.regs[30] - (intptr_t)prof_tick;
+	}
+#endif
+}
+
+static void prof_end(void)
+{
+	FILE *f = fopen(getenv("SPRINT_PROFILE"), "w");
+	int i;
+
+	for (i = 0; f && i < 1 << 24; i++)
+		if (prof[i])
+			fprintf(f, "%x %u\n", i * 2, prof[i]);
+	for (i = 0; f && i < prof_n; i++)
+	{
+		Dl_info d = { 0 };
+		void *pc = (void *)(prof_host[i] + (intptr_t)prof_tick);
+
+		dladdr(pc, &d);
+		fprintf(f, "host %lld %lld %s\n", (long long)prof_host[i], (long long)prof_from[i], !d.dli_fname ? "jit" : d.dli_sname ? d.dli_sname : "?");
+	}
+	if (f)
+		fclose(f);
+}
+
+static void prof_begin(void)
+{
+	struct itimerval t = { { 0, 1000 }, { 0, 1000 } };
+	struct sigaction a = { 0 };
+
+	a.sa_sigaction = prof_tick;
+	a.sa_flags = SA_SIGINFO | SA_RESTART;
+	sigaction(SIGPROF, &a, NULL);
+	setitimer(ITIMER_PROF, &t, NULL);
+	atexit(prof_end);
+}
+
 bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 {
 	CPU *c;
 	uint64_t t;
+	int i;
 
-	if (what < SMP_COUNT || what > SMP_SPAN)
+	if (what < SMP_COUNT || what > SMP_CLEAR)
 		return false;
 	*ret = 0;
 	if (what == SMP_COUNT)
@@ -434,6 +522,62 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 		*ret = last_us;
 		return true;
 	}
+	if (what == SMP_SHARE)
+	{
+		if (!shared)
+			return true;
+		smp_stop();
+		*ret = arg && arg2 == SH_MOST && !getenv("SPRINT_ONE_LOCK");
+		for (i = 0; *ret && i < SH_MOST; i++)
+			shared->at[i] = STMemory_ReadLong(arg + 4 * i);
+		atomic_store(&shared->share, *ret);
+		if (getenv("SPRINT_PROFILE"))
+			prof_begin(), fprintf(stderr, "PROFILE curproc is at %x\n", STMemory_ReadLong(arg));
+		return true;
+	}
+	if (what == SMP_AHEAD)
+	{
+		*ret = GemDOS_NextOnes(arg, arg2 + 4, 24);
+		return true;
+	}
+	if (what == SMP_BACK)
+	{
+		GemDOS_GiveBack(arg + 4, 24, arg2);
+		return true;
+	}
+	if (what == SMP_CODE)
+	{
+		SprintHost_CodePart(arg, arg2);
+		code_at(arg, arg2);
+		return true;
+	}
+	if (what == SMP_CLEAR)
+	{
+		if (arg < ram && arg2 <= ram - arg)
+		{
+			memset(base + arg, 0, arg2);
+			*ret = 1;
+		}
+		return true;
+	}
+	if (what == SMP_SLEEPS)
+	{
+		for (*ret = arg2; *ret; *ret = STMemory_ReadLong(*ret + shared->at[SH_GNEXT]))
+			if (STMemory_ReadLong(*ret + shared->at[SH_WCHAN]) == arg)
+				break;
+		return true;
+	}
+	if (what == SMP_NEWS)
+	{
+		if (shared)
+		{
+			t = atomic_load_explicit(&shared->got, memory_order_relaxed);
+			*ret = atomic_exchange(&shared->news[t % NEWS], 0);
+			if (*ret)
+				atomic_store(&shared->got, t + 1);
+		}
+		return true;
+	}
 	if (!started || arg >= (uint32_t)others)
 		return true;
 	c = &shared->cpu[arg];
@@ -444,6 +588,8 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 			break;
 		get_registers(&c->user, arg2);
 		c->stop = 0;
+		c->did = 0;
+		c->proc = shared->at[SH_CURPROC] ? STMemory_ReadLong(shared->at[SH_CURPROC]) : 0;
 		atomic_store(&c->since, now());
 		atomic_store(&c->state, RUNNING);
 		if (atomic_exchange(&c->asleep, 0))
@@ -465,6 +611,9 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 		count(c);
 		atomic_store(&c->state, IDLE);
 		break;
+	case SMP_DID:
+		*ret = arg2 ? c->didbuf : c->did;
+		break;
 	case SMP_STATE:
 		*ret = atomic_load(&c->state);
 		break;
@@ -478,6 +627,435 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 }
 
 /* ---- the other processors' side ------------------------------------------ */
+
+/*
+ * System calls that need nobody else are done here, by the processor that has the
+ * program: what a program asks about itself, and pipes.  They read and change the
+ * kernel's own structures (kernel/shared.h says where all is; pipe.c has the other side
+ * of the FIFOs).  Whatever is not quite simple is left alone: do_call() says false, the
+ * program goes back to the first processor and makes the call again, there.
+ *
+ * The program is ->away for the kernel, so its files stay open: only the kernel could
+ * close them for it, and that waits until this processor has stopped.
+ */
+#define AT(x) (shared->at[SH_##x])
+
+static bool in_ram(uint32_t a, uint32_t n)
+{
+	uint32_t st = (uint32_t)ConfigureParams.Memory.STRamSize_KB * 1024;
+
+	if (a < 0x1000000)
+		return a >= 0x800 && n <= st && a <= st - n;
+	return a < ram && n <= ram - a;
+}
+
+static uint32_t get4(uint32_t a)
+{
+	uint32_t v;
+
+	if (a > ram - 4)
+		return 0;
+	memcpy(&v, base + a, 4);
+	return __builtin_bswap32(v);
+}
+
+static int get2(uint32_t a)
+{
+	uint16_t v;
+
+	if (a > ram - 2)
+		return 0;
+	memcpy(&v, base + a, 2);
+	return (int16_t)__builtin_bswap16(v);
+}
+
+static void put4(uint32_t a, uint32_t v)
+{
+	v = __builtin_bswap32(v);
+	memcpy(base + a, &v, 4);
+}
+
+static void put2(uint32_t a, uint32_t v)
+{
+	uint16_t w = __builtin_bswap16((uint16_t)v);
+
+	memcpy(base + a, &w, 2);
+}
+
+/* count is read by the others without the lock: always in one piece */
+static uint32_t count_of(uint32_t fifo)
+{
+	return __builtin_bswap32(__atomic_load_n((uint32_t *)(base + fifo + AT(COUNT)), __ATOMIC_SEQ_CST));
+}
+
+static void count_is(uint32_t fifo, uint32_t n)
+{
+	__atomic_store_n((uint32_t *)(base + fifo + AT(COUNT)), __builtin_bswap32(n), __ATOMIC_SEQ_CST);
+}
+
+static void relax(void)
+{
+#if defined(__aarch64__)
+	__asm__ volatile ("isb");
+#elif defined(__x86_64__)
+	__builtin_ia32_pause();
+#endif
+}
+
+/* the kernel may have been interrupted with it, so only for a while */
+static bool hold(uint32_t fifo)
+{
+	uint8_t *p = base + fifo + AT(HOLD);
+	int i;
+
+	for (i = 0; i < 2000; i++)
+	{
+		if (!__atomic_load_n(p, __ATOMIC_RELAXED) && !__atomic_fetch_or(p, 0x80, __ATOMIC_SEQ_CST))
+			return true;
+		relax();
+	}
+	return false;
+}
+
+static void unhold(uint32_t fifo)
+{
+	__atomic_store_n(base + fifo + AT(HOLD), 0, __ATOMIC_SEQ_CST);
+}
+
+/* does the kernel want to know that there is something, or space? */
+static void tell(uint32_t fifo, int space)
+{
+	bool sel, sleeper;
+	unsigned n, none;
+
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	sel = __atomic_load_n(base + fifo + AT(SEL), __ATOMIC_SEQ_CST)
+	      && __atomic_exchange_n(base + fifo + AT(SEL), 0, __ATOMIC_SEQ_CST);
+	sleeper = __atomic_load_n(base + fifo + (space ? AT(WWAIT) : AT(RWAIT)), __ATOMIC_SEQ_CST)
+	          && __atomic_exchange_n(base + fifo + (space ? AT(WWAIT) : AT(RWAIT)), 0, __ATOMIC_SEQ_CST);
+	if (!sel && !sleeper)
+		return;
+	n = atomic_fetch_add(&shared->put, 1) % NEWS;
+	for (none = 0; !atomic_compare_exchange_weak(&shared->news[n], &none, fifo | space); none = 0)
+		usleep(50);
+	atomic_fetch_add(&shared->done, 1);
+	if (atomic_load(&shared->first_waits))
+		(void)!write(FD_DONE, "", 1);
+}
+
+/* wait a moment for another processor: the way to the first one takes longer */
+static bool changes(const CPU *c, uint32_t fifo, uint32_t n)
+{
+	uint64_t end = now() + 20000;
+
+	while (count_of(fifo) == n)
+	{
+		if (c->stop || now() > end)
+			return false;
+		relax();
+	}
+	return true;
+}
+
+/* bytes, 0: the end, -1: leave it to the kernel */
+static int fifo_read(const CPU *c, uint32_t fifo, uint32_t buf, uint32_t n, bool nowait)
+{
+	uint32_t size = AT(PIPESIZ), have, tail, some, did = 0;
+
+	while (!count_of(fifo))
+	{
+		if (get2(fifo + AT(WRITERS)) <= 0 && !get2(fifo + AT(UNOPENED)))
+			return count_of(fifo) ? -1 : 0;
+		if (nowait)
+			return 0;
+		if (!changes(c, fifo, 0))
+			return -1;
+	}
+	if (!hold(fifo))
+		return -1;
+	have = count_of(fifo);
+	tail = get4(fifo + AT(TAIL));
+	while (did < n && have && tail < size)
+	{
+		some = size - tail;
+		if (some > have)
+			some = have;
+		if (some > n - did)
+			some = n - did;
+		memcpy(base + buf + did, base + fifo + AT(BUF) + tail, some);
+		tail = (tail + some) % size;
+		have -= some;
+		did += some;
+	}
+	put4(fifo + AT(TAIL), tail);
+	count_is(fifo, have);
+	unhold(fifo);
+	if (!did)
+		return -1;
+	tell(fifo, 1);
+	return did;
+}
+
+/* What goes in now.  cr: a terminal, a line feed gets its return.  -1: nothing can be said */
+static int fifo_write(uint32_t fifo, const uint8_t *buf, uint32_t n, bool cr, uint8_t last)
+{
+	uint32_t size = AT(PIPESIZ), have, head, some, did = 0;
+	uint8_t *to = base + fifo + AT(BUF);
+
+	if (!hold(fifo))
+		return -1;
+	have = count_of(fifo);
+	head = get4(fifo + AT(HEAD));
+	if (cr)
+		for (; did < n && have + 2 <= size && head < size; last = buf[did++])
+		{
+			if (buf[did] == '\n' && last != '\r')
+				to[head] = '\r', head = (head + 1) % size, have++;
+			to[head] = buf[did], head = (head + 1) % size, have++;
+		}
+	else
+		while (did < n && have < size && head < size)
+		{
+			some = size - head;
+			if (some > size - have)
+				some = size - have;
+			if (some > n - did)
+				some = n - did;
+			memcpy(to + head, buf + did, some);
+			head = (head + some) % size;
+			have += some;
+			did += some;
+		}
+	put4(fifo + AT(HEAD), head);
+	count_is(fifo, have);
+	unhold(fifo);
+	if (did)
+		tell(fifo, 0);
+	return did;
+}
+
+static bool pipe_call(CPU *c, int call, uint32_t f, uint32_t n, uint32_t buf, uint32_t *ret)
+{
+	uint32_t e = get4(f + AT(DATA)), p = get4(e + AT(PIPE)), in, out, size = AT(PIPESIZ), had;
+	int client = get2(e + AT(CLIENT)), oneway = get2(p + AT(ONEWAY)), tty = get2(p + AT(TTY));
+	int flags = get2(f + AT(FLAGS)), mode = get2(p + AT(SG) + 4), r;
+	bool nowait = flags & 0x100, cr;
+
+	in = p + (oneway || client ? AT(FIFO_A) : AT(FIFO_B));
+	out = p + (oneway || !client ? AT(FIFO_A) : AT(FIFO_B));
+	if (!e || !p || (p & 3) || !in_ram(p, 2 * size))
+		return false;
+	switch (call)
+	{
+	case 0x3f:
+		if ((flags & 3) == 1 || (tty && (client || get2(p + AT(STOPPED)))))
+			return false;
+		r = fifo_read(c, in, buf, n, nowait);
+		*ret = r;
+		return r >= 0;
+	case 0x40:
+		if (tty && (!client || (mode & 0x100)))         /* T_TOSTOP */
+			return false;
+		cr = tty && !(mode & 0x10) && (mode & 1);       /* T_RAW, T_CRMODE */
+		for (;;)
+		{
+			if (get2(out + AT(READERS)) <= 0)
+				break;
+			had = count_of(out);
+			r = had < size ? fifo_write(out, base + buf + c->did, n - c->did, cr, c->did ? base[buf + c->did - 1] : 0) : 0;
+			if (r < 0)
+				break;
+			c->did += r;
+			if (c->did == n || nowait)
+			{
+				*ret = c->did;
+				c->did = 0;
+				return true;
+			}
+			had = count_of(out);
+			if (had + 2 > size && !changes(c, out, had))
+				break;
+		}
+		c->didbuf = buf;
+		return false;                   /* the kernel does the rest: file.c, f_write() */
+	case 0x105:
+		if (tty && !client && get2(p + AT(STOPPED)))
+			*ret = 0;
+		else
+			*ret = count_of(in) + (tty && client ? get2(p + AT(READYLEN)) - get2(p + AT(READYPOS)) : 0);
+		return true;
+	case 0x106:
+		*ret = size - count_of(out);
+		return true;
+	case 0x5400:                            /* TIOCGETP */
+		if (!tty && (!get2(p + AT(NAMED)) || oneway || !client))
+		{
+			*ret = (uint32_t)-32;           /* EINVFN: only a terminal has that */
+			return true;
+		}
+		if (!tty || !in_ram(buf, 6))
+			return false;
+		memcpy(base + buf, base + p + AT(SG), 6);
+		*ret = 0;
+		return true;
+	case 0x5406:                            /* TIOCGPGRP */
+		if (!tty || !in_ram(buf, 4))
+			return false;
+		put4(buf, get2(p + AT(TPGRP)));
+		*ret = 0;
+		return true;
+	}
+	return false;
+}
+
+/* the number of a file: as file.c has it */
+static uint32_t name_hash(const uint8_t *s)
+{
+	uint32_t h = 5381;
+
+	while (*s)
+	{
+		h = h * 33 + (*s >= 'a' && *s <= 'z' ? *s - 32 : *s);
+		s++;
+	}
+	return h & 0x7fffffff;
+}
+
+/* A search in a folder goes on: struct ahead of the kernel.  The next DTA, or ret: there is none */
+static bool next_one(uint32_t a, uint32_t dta, uint32_t *next, uint32_t *ret)
+{
+	int have = get2(a), at = get2(a + 2);
+
+	*next = a + 4 + 44 * (at < (have & 255) ? at : 0);
+	if (!have || at > 24 || (dta && memcmp(base + dta, base + *next, 21)))
+		return false;
+	if (at < (have & 255))
+		put2(a + 2, at + 1);
+	else if (have < 256)
+		return false;
+	else
+		*ret = (uint32_t)-49;           /* ENMFIL */
+	return true;
+}
+
+static bool do_call(CPU *c)
+{
+	struct sprint_user *u = &c->user;
+	uint32_t a = u->reg[15], p, tk, f = 0, ret = 0, n, old;
+	int call, h, what;
+	bool ok = true;
+
+	if (!atomic_load(&shared->share) || !in_ram(a, 16) || (int16_t)get2(AT(DEBUG)) >= 3)
+		return false;
+	call = get2(a) & 0xffff;
+	p = c->proc;
+	tk = get4(p + AT(TK));
+	if (!p || !tk)
+		return false;
+	switch (call)
+	{
+	case 0x19:  ret = get2(tk + AT(CURDRV)); break;                 /* Dgetdrv */
+	case 0x1a:                                                      /* Fsetdta */
+		f = get4(tk + AT(BASE));
+		if ((ok = in_ram(f, 256)))
+			put4(f + 32, get4(a + 2));
+		break;
+	case 0x4f:                                                      /* Fsnext */
+		f = get4(get4(tk + AT(BASE)) + 32);
+		ok = in_ram(f, 44) && get2(tk + AT(USERS)) == 1 && next_one(p + AT(AHEAD), f, &old, &ret);
+		if (ok && !ret)
+			memcpy(base + f, base + old, 44);
+		break;
+	case 0x129:                                                     /* Dreaddir */
+		f = get4(a + 4);
+		ok = false;
+		if ((f & 1) || !in_ram(f, 2048) || get4(f) != AT(DIR_MAGIC) || get2(tk + AT(USERS)) != 1)
+			break;
+		if (!next_one(f + AT(DIR_AHEAD), 0, &old, &ret))
+			break;
+		ok = true;
+		if (ret)
+			break;
+		old += 30;                                              /* the name */
+		what = (int)strnlen((char *)base + old, 13) + 1;
+		n = get4(a + 8);
+		if (!in_ram(n, 32) || what + (get2(f + AT(DIR_FLAG)) ? 0 : 4) > get2(a + 2))
+		{
+			put2(f + AT(DIR_AHEAD) + 2, get2(f + AT(DIR_AHEAD) + 2) - 1);
+			ok = false;                                     /* not read then */
+			break;
+		}
+		if (!get2(f + AT(DIR_FLAG)))
+		{
+			put4(n, name_hash(base + old));
+			n += 4;
+		}
+		memcpy(base + n, base + old, what);
+		break;
+	case 0x2f:  ret = get4(get4(tk + AT(BASE)) + 32); break;        /* Fgetdta */
+	case 0x10b: ret = get2(p + AT(TGID)); break;                    /* Pgetpid ... */
+	case 0x10c:
+		f = get4(p + AT(LEADER));
+		ret = get2((f ? f : p) + AT(PPID));
+		break;
+	case 0x10d: ret = get2(p + AT(PGRP)); break;
+	case 0x10f: ret = get2(p + AT(UID)); break;
+	case 0x114: ret = get2(p + AT(GID)); break;
+	case 0x138: ret = get2(p + AT(EUID)); break;
+	case 0x139: ret = get2(p + AT(EGID)); break;
+	case 0x133:                                                     /* Pumask */
+		ret = get2(tk + AT(UMASK));
+		put2(tk + AT(UMASK), get2(a + 2) & 0777);
+		break;
+	case 0x116:                                                     /* Psigblock */
+		old = get4(p + AT(SIGMASK));
+		put4(p + AT(SIGMASK), old | (get4(a + 2) & ~(1u << 9 | 1u << 17 | 1u << 19)));
+		ret = old;
+		break;
+	case 0x3f: case 0x40: case 0x104: case 0x105: case 0x106:
+		h = get2(a + 2);
+		if (h < (int32_t)AT(FIRST_FD) || h > (int32_t)AT(LAST_FD)
+		    || !(f = get4(tk + AT(FD) + 4 * (h - (int32_t)AT(FIRST_FD)))))
+		{
+			ok = false;
+			break;
+		}
+		what = call == 0x104 ? get2(a + 8) & 0xffff : call;
+		if (what == 3)                                          /* F_GETFL */
+		{
+			ret = get2(f + AT(FLAGS));
+			break;
+		}
+		if (what == 1)                                          /* F_GETFD */
+		{
+			ret = base[tk + AT(FDFLAGS) + h - (int32_t)AT(FIRST_FD)];
+			break;
+		}
+		/* threads could close it meanwhile */
+		if (get4(f + AT(OPS)) != AT(PIPE_OPS) || get2(tk + AT(USERS)) != 1)
+		{
+			ok = false;
+			break;
+		}
+		n = get4(a + 4);
+		if (call == 0x104)
+			ok = pipe_call(c, what, f, 0, n, &ret);
+		else if (call > 0x40)
+			ok = pipe_call(c, what, f, 0, 0, &ret);
+		else
+			ok = n && in_ram(get4(a + 8), n) && pipe_call(c, call, f, n, get4(a + 8), &ret);
+		break;
+	default:
+		ok = false;
+	}
+	atomic_fetch_add_explicit(ok ? &c->calls : &c->back, 1, memory_order_relaxed);
+	if (!ok)
+		return false;
+	u->reg[0] = ret;
+	u->pc += 2;
+	u->exception = 0;
+	return true;
+}
 
 static void work(CPU *c)
 {
@@ -511,10 +1089,15 @@ static void work(CPU *c)
 		d = atomic_load(&shared->code);
 		if (d != code)
 		{
+			for (i = d - code; i > 0 && i < PARTS / 2 && shared->part[(d - i) % PARTS].n; i--)
+				SprintHost_CodePart(shared->part[(d - i) % PARTS].at, shared->part[(d - i) % PARTS].n);
+			if (i)
+				SprintHost_NewCode();
 			code = d;
-			SprintHost_NewCode();
 		}
-		SprintHost_RunUser(&c->user, &c->stop);
+		do
+			SprintHost_RunUser(&c->user, &c->stop);
+		while (c->user.exception == 33 && do_call(c));
 		t = atomic_load(&c->since);
 		c->ended = now();
 		atomic_fetch_add(&c->time, c->ended - t);
