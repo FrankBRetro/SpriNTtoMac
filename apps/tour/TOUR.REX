@@ -1216,32 +1216,41 @@ play: procedure expose guide away       /* lines: HOLD as for the AES, WAIT in 1
   call close 'k'
   return
 
-AMIGA_:                                 /* A-UAE: disks of the user's own, the first of these that is there */
+AMIGA_:                                 /* A-UAE: LOTUS.UAE, with a disk of the user's own, or else DEMO.UAE */
   uae = 'C:\APPS\A-UAE\'
   if ~exists(uae'AMIGA.PRG') then return
-  do t = 1 to 3
-    demo = uae || word('ENIGMA DEMO AGONY', t)'.UAE'
-    if exists(demo) then leave
-  end
-  if t > 3 then return
+  lotus = exists(uae'LOTUS.UAE') & exists(uae'DISKS\LOTUS.ADF')
+  if lotus then demo = uae'LOTUS.UAE'
+  else demo = uae'DEMO.UAE'
+  if ~exists(demo) then return
   call say_ 'Amiga', 'Now something from our old friends', 'across the playground.'
   call delay 150
   a = start(uae'AMIGA.PRG', demo, 20)
   call find_ 'Amiga'                    /* the emulator is a program of its own */
   do 40 until h_ > 0; call delay 25; call find_ 'Amiga'; end
   if h_ = 0 then return
+  t0 = time('E')
   if o_ <> a then started = started o_
-  'WINDOW' h_ 'MOVE' max(4, trunc(SW * .78 - ww) % 2) trunc(SH * .05)
+  ax = max(4, trunc(SW * .78 - ww) % 2); ay = trunc(SH * .05)
+  'WINDOW' h_ 'MOVE' ax ay
   call say_ 'Amiga', 'An Amiga 500, 7 MHz. It reads its disk', 'as it always did. There is time for tea.'
-  call delay 450
+  call delay 350
+  if lotus then do                      /* a click on the first picture, and the game goes on by itself */
+    call hush_
+    'MOUSE' ax + ww % 2 ay + wh % 2 300
+    do t = 17 to 26 by 3
+      do while time('E') - t0 < t; call delay 10; end
+      'BUTTON DOWN'; call delay 10; 'BUTTON UP'
+    end
+  end
   call say_ 'Amiga', 'Copper, blitter, four voices, all of its chips,', 'in a window of an ST, in a window of a Mac.'
+  call delay 400
+  call hush_
+  do while time('E') - t0 < 62; call delay 25; end      /* it speaks for itself */
+  call say_ 'Amiga', 'Hats off. If we had been this friendly then,', 'the schoolyard would have been quieter.'
   call delay 450
   call hush_
-  call delay 2800                       /* it speaks for itself */
-  call say_ 'Amiga', 'Hats off. If we had been this friendly then,', 'the schoolyard would have been quieter.'
-  call delay 500
-  call hush_
-  call delay 600
+  call delay 150
   return
 
 BUILD_:                                 /* SpIDE opens, builds and starts Marshal, which is a real program */
