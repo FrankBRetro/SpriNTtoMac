@@ -23,6 +23,8 @@ public domain).  The desktop gets the dots of its screen, and the AES draws
 them: object type G_PICTURE (60), ob_spec is an MFDB with the format of the
 screen.  shel_write(0x57, 8, ...) returns 1 if the AES knows it.
 
+EACH WORKSPACE has a picture of its own: see DOCK.txt.
+
 LIVE PICTURES
 
 At the end of the list there are pictures that move ("Live: ..."): the wreck in the sea, a

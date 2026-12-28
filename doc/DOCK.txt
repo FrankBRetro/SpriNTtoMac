@@ -1,0 +1,47 @@
+THE DOCK, AND WINDOWS OVER EVERY SCREEN
+=======================================
+
+The dock (LAUNCH.ACC) has the groups of programs, the recent documents and three more icons:
+
+  Workspaces   a small panel comes out of the icon, with all workspaces as they are at this
+               moment: what draws there goes on drawing in the panel.  A click on one goes
+               there, a click beside the panel or Escape puts it away.  The larger view of
+               the same, "All workspaces" in the menu at the right, is still there.
+  Pulse        how busy each processor is, and a switch for it.  Another click ends it.
+  GPU Pulse    how busy we keep the Mac's graphics processor.
+
+OVER AN ST'S SCREEN
+
+"Programs..." in the menu at the right also works in a workspace with an ST's resolution.  The
+dock then lies on top of that screen, with all the pixels of the Mac.  What is started from
+it, from its groups or the documents, runs in the ST's workspace, with its resolution and
+its colours.  A click beside the dock goes back to the ST.  Pulse and GPU Pulse stay where
+they are, also over the ST's screen, and Stapley does so, too.  (Not over a game or another
+program that has the whole machine for itself: Install application > Runs in: Low or Med.)
+
+FOR PROGRAMS
+
+wind_set(window, WF_TAB (0x5755), flags + 16, ...) before wind_open(): the window is seen on top
+of every ST's screen that lies on its workspace.  A click on it gives that workspace the
+mouse, one beside it gives it back.
+shel_write(0x57, 22, 0, 0, 0): the number of the ST's workspace below, or 0; with 1 it gets
+the mouse again.  shel_write(0x57, 11, number, 0, 0) before the next shel_write() starts a
+program there.
+shel_write(0x57, 23, 0, &rectangle, 0): the panel comes out of that rectangle; it returns the
+number of the workspace that was chosen, and which is shown now, or 0.
+
+A PICTURE FOR EACH WORKSPACE
+
+The first workspace has the picture that you have chosen (Options > Desktop background).  Each
+other one gets another picture from the folder by itself, so that one sees where one is.  If
+you choose one there it is only for that number, and Save desktop keeps it.  The live
+pictures are at the end of the list.
+shel_write(0x57, 21, number, name, 0) asks for its name ("": none has been chosen), with
+number + 0x100 it is another one.  Number 0 is the caller's workspace.
+
+FOR SCRIPTS (ADDRESS 'AES.1')
+
+  DOCK                      as "Programs..." in the menu at the right
+  PICTURE [name]            the picture behind this workspace; -: the usual one
+  HOLD scan ms [scan]       a key of the keyboard, or two, that stay down so long, for games
+  EXPOSE WORKSPACES         the larger view

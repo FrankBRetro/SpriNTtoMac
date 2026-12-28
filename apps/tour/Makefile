@@ -10,7 +10,7 @@ tour.prg: tour.c
 install: tour.prg
 	mkdir -p $(DRIVE)/TOUR
 	cp tour.prg $(DRIVE)/TOUR/TOUR.PRG
-	cp TOUR.REX $(DRIVE)/TOUR/TOUR.REX
+	cp TOUR.REX WELCOME.RTF $(DRIVE)/TOUR/
 
 clean:
 	rm -f tour.prg

@@ -1355,12 +1355,22 @@ static uint32_t *bottom(void)
 	return b;
 }
 
+static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale);
+
 bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
+{
+	if (!all_of_it(pixels, width, height, scale))
+		return false;
+	*pixels = spread_over(*pixels, *width, *height, *scale);
+	return true;
+}
+
+static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale)
 {
 	uint32_t *p;
 
 	*scale = 1;
-	if (spread_on())
+	if (spread_on() && !spread_panel())
 	{
 		p = bottom();
 		p = p ? spread_picture(p, show.width, show.height, dots) : NULL;
@@ -1429,6 +1439,11 @@ static bool other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
 bool macvdi_other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
 {
 	return other(base, w, h, planes, pixels);
+}
+
+uint32_t *macvdi_finer(uint32_t *p, int *width, int *height, int *scale)
+{
+	return finer(p, width, height, scale, 0);
 }
 
 bool macvdi_behind(uint32_t base, int w, int h, int planes, uint32_t **pixels, int *width, int *height, int *scale)

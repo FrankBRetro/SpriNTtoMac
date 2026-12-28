@@ -16,7 +16,7 @@
 #include "robot.h"
 
 enum { MV_ROBOT = 51,           /* 0: is it busy?  1, x, y (of 65536), ms: go there;  2, button, down; */
-                                /* 3, ms: wait;  4, scan code: a key;  5: forget all of it */
+                                /* 3, ms: wait;  4, scan code, another one or 0, ms: a key;  5: forget all of it */
        MV_CAPTION = 52,         /* text or 0; 2: the user has clicked on it */
        MOST = 64 };
 
@@ -61,7 +61,11 @@ void robot_step(double rate)
 		if (j->what == 2)
 			host_button(j->a, j->b);
 		if (j->what == 4)
+		{
 			host_key(j->a, true);
+			if (j->b)
+				host_key(j->b, true);
+		}
 	}
 	at += ms;
 	if (j->what == 1)
@@ -77,7 +81,11 @@ void robot_step(double rate)
 	if (at < j->ms + (j->what == 1 ? 60 : 0))       /* the machine must see where it is before a click */
 		return;
 	if (j->what == 4)
+	{
+		if (j->b)
+			host_key(j->b, false);
 		host_key(j->a, false);
+	}
 	first = (first + 1) % MOST;
 	jobs--;
 	began = false;
@@ -150,7 +158,7 @@ bool robot_native(uint32_t what, uint32_t stack, uint32_t *ret)
 		add(3, 0, 0, (int)a[1]);
 		break;
 	case 4:
-		add(4, a[1] & 127, 0, 80);
+		add(4, a[1] & 127, a[2] & 127, a[3] ? (int)a[3] : 80);
 		break;
 	case 5:
 		robot_reset();

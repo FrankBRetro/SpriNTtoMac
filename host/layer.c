@@ -3334,12 +3334,40 @@ static void live_below(uint32_t *out, int width, int height, bool by_gpu)
 				px_live(x, y, &o, out, live_pic, NULL);
 }
 
+/* only the windows that are for all workspaces, with their programs' dialogs and menus */
+static bool only_every;
+#define EVERY 0x400             /* in LAYER.theme */
+
+static bool for_all(const SCREEN *s, const LAYER *l)
+{
+	int i;
+
+	if (l->id < DIALOG)
+		return l->theme & EVERY;
+	for (i = 0; i < s->n; i++)
+		if (s->l[i].theme & EVERY && s->l[i].pid == l->pid)
+			return true;
+	return false;
+}
+
+static bool flies_for_all(const SCREEN *s, const struct fly *f)
+{
+	int i;
+
+	for (i = 0; i < s->n; i++)
+		if (s->l[i].id == f->id)
+			return s->l[i].theme & EVERY;
+	return f->id < 0;               /* an icon */
+}
+
 static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (*one)(const SCREEN *, const LAYER *, uint32_t *, int, int, bool, bool), bool by_gpu)
 {
 	struct fly *f;
 	int i, above;
 
-	if (s->icons)
+	if (only_every)
+		;
+	else if (s->icons)
 	{
 		LAYER *l = desk_now ? &desk_l : NULL;
 
@@ -3350,20 +3378,23 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 	else
 		live_below(out, width, height, by_gpu);
 	/* what is below the water, and the waves on it */
-	for (above = 0; above < 2 * FLIES; above++)
+	for (above = 0; above < 2 * FLIES && !only_every; above++)
 		for (i = 0; i < FLIES; i++)
 			if (flies[i].state == LEAVING && flies[i].how == WATER && flies[i].base == s->base && flies[i].above == above)
 				fly_draw(&flies[i], out, width, height, by_gpu);
-	for (i = 0; i < s->n; i++)
+	for (i = 0; i < s->n && !only_every; i++)
 		if (s->l[i].id < DIALOG && (f = fly_of(s, s->l[i].id)) && fly_under(f))
 			fly_draw(f, out, width, height, by_gpu);
-	water(s, out, width, height, by_gpu);
+	if (!only_every)
+		water(s, out, width, height, by_gpu);
 
 	for (i = 0; i < s->n; i++)
 	{
 		static LAYER there;             /* (the finer letters need it later) */
 		LAYER *l = &s->l[i];
 
+		if (only_every && !for_all(s, l))
+			continue;
 		if (l->id < DIALOG && (f = fly_of(s, l->id)))
 		{
 			if (!fly_under(f))
@@ -3384,10 +3415,13 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 	/* those that go over the edge are above the others */
 	for (above = 0; above < 2 * FLIES; above++)
 		for (i = 0; i < FLIES; i++)
-			if (flies[i].state == LEAVING && flies[i].how != WATER && flies[i].base == s->base && flies[i].above == above)
+			if (flies[i].state == LEAVING && flies[i].how != WATER && flies[i].base == s->base && flies[i].above == above
+			    && (!only_every || flies_for_all(s, &flies[i])))
 				fly_draw(&flies[i], out, width, height, by_gpu);
 	for (i = 0; i < s->overs; i++)
 		one(s, &s->over[i], out, width, height, true, true);
+	if (only_every)
+		return;
 	if (s->stray_used)
 		one(s, &s->stray, out, width, height, true, true);
 	if (s->lines_used)
@@ -3756,6 +3790,54 @@ uint32_t *layer_fine(uint32_t *out, int width, int height, int down, int dots, b
 	memcpy(out, twin, n);
 	free(twin);
 	return big;
+}
+
+bool layer_every(uint32_t base)
+{
+	const SCREEN *s = find(base);
+	int i;
+
+	for (i = 0; s && i < s->n; i++)
+		if (s->l[i].theme & EVERY)
+			return true;
+	return false;
+}
+
+bool layer_every_at(uint32_t base, int x, int y)
+{
+	const SCREEN *s = find(base);
+	int i;
+
+	for (i = 0; s && i < s->n + s->overs; i++)
+	{
+		const LAYER *l = i < s->n ? &s->l[i] : &s->over[i - s->n];
+
+		if (l->p && x >= l->x && y >= l->y && x < l->x + l->w && y < l->y + l->h && (i >= s->n || for_all(s, l)))
+			return true;
+	}
+	return false;
+}
+
+void layer_compose_every(uint32_t base, uint32_t *out, int width, int height)
+{
+	SCREEN *s = find(base);
+	uint32_t was = shown;
+
+	if (!s)
+		return;
+	only_every = true;
+	letters = 0;
+	by_gpu = false;
+	desk_now = false;
+	live_pic = NULL;
+	fly_on(s, out, width, height);
+	if (gpu && !gpu_stop && gpu_compose(s, out, width, height))
+		by_gpu = true;
+	else
+		put_together(s, out, width, height, one, false);
+	gpu_out = out;
+	only_every = false;
+	shown = was;
 }
 
 const LAYER *layer_window(uint32_t base, int id)

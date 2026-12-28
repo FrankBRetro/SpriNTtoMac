@@ -86,6 +86,13 @@ bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height);
 /* everything above the screen itself, into a picture of 0xffRRGGBB */
 void layer_compose(uint32_t base, uint32_t *out, int width, int height);
 const LAYER *layer_window(uint32_t base, int id);
+/*
+ * Windows that are for all workspaces (WF_TAB + 16 of the AES), above the picture of one that has
+ * no windows as layers: are there any (at x, y), and only these, on top of 'out'
+ */
+bool layer_every(uint32_t base);
+bool layer_every_at(uint32_t base, int x, int y);
+void layer_compose_every(uint32_t base, uint32_t *out, int width, int height);
 bool layer_covers(uint32_t base, int x, int y);
 void layer_active(uint32_t base);
 void layer_reset(void);

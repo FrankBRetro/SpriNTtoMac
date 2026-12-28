@@ -34,7 +34,7 @@ enum
 {
 	MV_WALLS = 40,          /* how many are there? Looks into the folder again */
 	MV_WALLNAME,            /* number from 0, buffer, its length: the name without .jpg */
-	MV_WALL                 /* number or -1: any, buffer, width, height, planes, how: */
+	MV_WALL                 /* number or -1: any, buffer, width, height, planes, how | workspace << 8: */
 };                              /* returns 1 + its number, 0: not possible */
 
 enum { FIT_WIDTH, TILE, ALL_OF_IT, FILL };     /* FILL: no edge is left free, what is too much is cut off */
@@ -198,9 +198,13 @@ static int picture(int n, uint32_t addr, int w, int h, int planes, int how)
 	uint8_t *p, *q, *d, top[3] = { 0, 0, 0 }, below[3] = { 0, 0, 0 };
 	int pw, ph, nw, nh, x, y, dx, dy, bytes = planes / 8;
 	static unsigned seed;
+	int space = how >> 8 & 0xff;            /* workspace 2...: another picture for each, by itself */
 
+	how &= 0xff;
 	if (!names)
 		look();
+	if (space > 1 && n >= 0 && names > 1)
+		n = (n >= names ? space : n + (space - 1) * (names > 25 ? names / 9 : names / 4 + 1)) % names;
 	if (n >= names && n < names + live_scenes() && w > 0 && h > 0 && w <= 8192 && h <= 8192 && (planes == 16 || planes == 32))
 	{
 		/* a still one, in half the size; the marks say where the live one is seen */

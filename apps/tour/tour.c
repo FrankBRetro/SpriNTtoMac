@@ -17,6 +17,7 @@ static const struct { const char *word, *text; } chapters[] =
 {
     { "WINDOWS", "   Windows as layers, moved while they draw" },
     { "THEMES",  "   The title bars of nine other systems" },
+    { "LOOKS",   "   Another theme in each workspace" },
     { "GLASS",   "   Seeing through windows, dialogs and menus" },
     { "SHELLS",  "   MShell: Unix, Amiga, VMS, CP/M and DOS" },
     { "JOBS",    "   Jobs in the shell: stop, go on, end" },
@@ -26,11 +27,15 @@ static const struct { const char *word, *text; } chapters[] =
     { "SPACES",  "   Workspaces, pulled down with the mouse" },
     { "SMALL",   "   The ST's low resolution in a window" },
     { "WORD",    "   EdWord: small, large and smooth" },
+    { "HIRES",   "   The ST's high resolution, up to Retina" },
+    { "DOCK",    "   The dock, also over an ST's screen" },
     { "EXPOSE",  "   All windows and workspaces at a glance" },
     { "APPS",    "   Programs made with SpIDE, in themes" },
     { "PC",      "   A PC with its own GEM" },
     { "SOUND",   "   MIDI and the mixer" },
+    { "GAMES",   "   Spectrum and ST games, if there are any" },
     { "WATER",   "   Windows that sink and rise" },
+    { "BUILD",   "   A program designed and built with SpIDE" },
     { "STAPLEY", "   Stapley, and what can be done about him" },
 };
 #define N ((int)(sizeof(chapters) / sizeof(chapters[0])))
@@ -39,6 +44,31 @@ enum { TITLE = 1, NOTE1, NOTE2, FIRST, START = FIRST + N, CANCEL, NOBJ };
 
 static OBJECT box[NOBJ];
 static char path[128], line[130];
+
+
+/* what Stapley made the last time, so that he can begin again: only this folder, and only files in it */
+static void clear(void)
+{
+    static const char folder[] = "C:\\TOUR\\BUTTON";
+    _DTA dta, *was = Fgetdta();
+    char name[64];
+
+    Fsetdta(&dta);
+    strcpy(name, folder);
+    strcat(name, "\\*.*");
+    while (Fsfirst(name, 0) == 0)
+    {
+        char file[64];
+
+        strcpy(file, folder);
+        strcat(file, "\\");
+        strcat(file, dta.dta_name);
+        if (Fdelete(file) < 0)
+            break;
+    }
+    Ddelete(folder);
+    Fsetdta(was);
+}
 
 
 static int run(const char *program, const char *arg)
@@ -159,6 +189,7 @@ int main(int argc, char **argv)
         appl_exit();
         return 0;
     }
+    clear();
     if (appl_find("REXXD   ") < 0)
     {
         run(PLACE "REXXD.PRG", "");

@@ -22,6 +22,7 @@
 #define PLACE       "C:\\STAPLEY\\"
 #define STREX       "C:\\STREX\\"
 #define WF_GLASS    0x5753              /* our AES: see its aesdefs.h */
+/* + 16: also on top of a workspace with an ST's screen */
 #define WF_TAB      0x5755
 #define WF_TITLE    0x5756
 #define FLOATS      8                   /* above the others, and never active */
@@ -307,7 +308,7 @@ static void say(const char *what, const char *yes)
     bubble = wind_create(0, bub.g_x, bub.g_y, bub.g_w, bub.g_h);
     if (bubble <= 0)
         return;
-    wind_set(bubble, WF_TAB, FLOATS, 0, 0, 0);
+    wind_set(bubble, WF_TAB, FLOATS | 16, 0, 0, 0);
     wind_set(bubble, WF_GLASS, 0, 0, KEY_R, KEY_GB);
     wind_open(bubble, bub.g_x, bub.g_y, bub.g_w, bub.g_h);
     draw_bubble();
@@ -983,7 +984,7 @@ static void count_bubble(void)
     bubble = wind_create(0, bub.g_x, bub.g_y, bub.g_w, bub.g_h);
     if (bubble > 0)
     {
-        wind_set(bubble, WF_TAB, FLOATS, 0, 0, 0);
+        wind_set(bubble, WF_TAB, FLOATS | 16, 0, 0, 0);
         wind_set(bubble, WF_GLASS, 0, 0, KEY_R, KEY_GB);
         wind_open(bubble, bub.g_x, bub.g_y, bub.g_w, bub.g_h);
     }
@@ -1048,7 +1049,7 @@ static void detonate(void)
     window = wind_create(0, all.g_x, all.g_y, all.g_w, all.g_h);
     if (window > 0)
     {
-        wind_set(window, WF_TAB, FLOATS, 0, 0, 0);
+        wind_set(window, WF_TAB, FLOATS | 16, 0, 0, 0);
         wind_set(window, WF_GLASS, 0, 0, 0, 0);
         wind_open(window, all.g_x, all.g_y, all.g_w, all.g_h);
         Dosound(bang);
@@ -1086,8 +1087,9 @@ static void detonate(void)
 /* the right button */
 static void choose(short x, short y)
 {
-    static char *const line[] = { "  Can you help me?", "  Please go away", "-------------------", "  Detonate" };
-    static OBJECT tree[5];
+    static char *const line[] = { "  Can you help me?", "  Show me around", "  Please go away",
+                                  "-------------------", "  Detonate" };
+    static OBJECT tree[6];
     MENU menu, chosen;
     short i, cw, ch, d, k;
 
@@ -1098,22 +1100,22 @@ static void choose(short x, short y)
         graf_mkstate(&d, &d, &k, &d);
     } while (k & 3);
     memset(tree, 0, sizeof(tree));
-    for (i = 0; i < 5; i++)
+    for (i = 0; i < 6; i++)
     {
-        tree[i].ob_next = i ? (i < 4 ? i + 1 : 0) : -1;
+        tree[i].ob_next = i ? (i < 5 ? i + 1 : 0) : -1;
         tree[i].ob_head = i ? -1 : 1;
-        tree[i].ob_tail = i ? -1 : 4;
+        tree[i].ob_tail = i ? -1 : 5;
         tree[i].ob_type = i ? G_STRING : G_BOX;
         tree[i].ob_width = 20 * cw;
-        tree[i].ob_height = i ? ch : 4 * ch;
+        tree[i].ob_height = i ? ch : 5 * ch;
         tree[i].ob_y = i ? (i - 1) * ch : 0;
         if (i)
             tree[i].ob_spec.free_string = line[i - 1];
         else
             tree[i].ob_spec.index = 0x00ff1100L;
     }
-    tree[3].ob_state = OS_DISABLED;
-    tree[4].ob_flags = OF_LASTOB;
+    tree[4].ob_state = OS_DISABLED;
+    tree[5].ob_flags = OF_LASTOB;
     menu.mn_tree = tree;
     menu.mn_menu = 0;
     menu.mn_item = 1;
@@ -1127,10 +1129,14 @@ static void choose(short x, short y)
         called();
         break;
     case 2:
+        if (run("C:\\TOUR\\TOUR.PRG", "") <= 0)
+            say("I seem to have lost my tour.|It was in C:\\TOUR.", NULL);
+        break;
+    case 3:
         say("As you wish.|I will be in the drawer.", NULL);
         leaving = 1;
         break;
-    case 4:
+    case 5:
         detonate();
         break;
     }
@@ -1319,7 +1325,7 @@ int main(void)
     him = wind_create(0, at.g_x, at.g_y, at.g_w, at.g_h);
     if (him > 0)
     {
-        wind_set(him, WF_TAB, FLOATS, 0, 0, 0);
+        wind_set(him, WF_TAB, FLOATS | 16, 0, 0, 0);
         wind_set(him, WF_GLASS, 0, 0, 0, 0);
         wind_open(him, at.g_x, at.g_y, at.g_w, at.g_h);
     }

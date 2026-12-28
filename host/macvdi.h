@@ -32,6 +32,8 @@ int macvdi_retina(void);        /* pixels of the Mac for one of ours, across: 1 
 bool macvdi_small(int *width, int *height);
 /* for small.c: a workspace that is not shown; the same with finer letters; the pointer */
 bool macvdi_other(uint32_t base, int w, int h, int planes, uint32_t **pixels);
+/* the same picture with its finer letters, as large as the display has pixels */
+uint32_t *macvdi_finer(uint32_t *p, int *width, int *height, int *scale);
 bool macvdi_behind(uint32_t base, int w, int h, int planes, uint32_t **pixels, int *width, int *height, int *scale);
 void macvdi_arrow(uint32_t *d, int width, int height, int scale, int mx, int my);
 

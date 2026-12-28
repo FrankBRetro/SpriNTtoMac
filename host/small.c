@@ -24,6 +24,7 @@
 #include "layer.h"
 #include "small.h"
 #include "spread.h"
+#include "gpu.h"
 
 enum { MV_SMALL = 46 };         /* number, behind it, 1 in front or 0 or -1 gone or 2 toggle or 3 full? or 4 has the gadget, */
                                 /* its width << 16 | height, its planes, name, own base, font */
@@ -46,12 +47,19 @@ typedef struct
 	uint32_t *p;                    /* the last picture */
 	int w, h, room;
 	int cw, ch;                     /* its size there */
+	/* its screen with 1, 2, 4 or 8 planes, for the time that another one is shown */
+	uint32_t st;
+	int st_w, st_h, st_planes, learned;
+	uint32_t colour[256];
+	bool known[256];
 } SMALL;
 
 static SMALL list[MOST];
 static const uint8_t *font;             /* 8x16, 256 bytes for a line of all characters */
 static uint32_t shown;                  /* the base of what the machine shows, 0: VIDEL's */
 static int big_w, big_h;                /* the picture */
+static int staged;                      /* see small_staged() */
+static int leaving;                     /* it was, and its own screen is going to be shown */
 
 static struct
 {
@@ -111,6 +119,8 @@ static void set_full(SMALL *s, bool on)
 
 static void drop(SMALL *s)
 {
+	if (staged && staged == s->number)
+		staged = 0;
 	free(s->p);
 	memset(s, 0, sizeof(*s));
 	if (mouse.over == s)
@@ -131,14 +141,14 @@ void small_reset(void)
 
 bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
 {
-	uint32_t a[9];
+	uint32_t a[12];
 	const uint8_t *p;
 	SMALL *s;
 	int i;
 
 	if (what != MV_SMALL)
 		return false;
-	for (i = 0; i < 9; i++)
+	for (i = 0; i < 12; i++)
 		a[i] = STMemory_ReadLong(stack + i * 4);
 	*ret = 0;
 	s = a[0] ? find((int)a[0]) : NULL;
@@ -167,6 +177,18 @@ bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
 		}
 		return true;
 	}
+	if (a[2] == 6)                          /* the other workspace is shown next, but only what is for all */
+	{
+		if (s && !s->tos)
+			staged = s->number;
+		*ret = s != NULL;
+		return true;
+	}
+	if (a[2] == 7)
+	{
+		*ret = (uint32_t)small_staged();
+		return true;
+	}
 	if (a[2] == 4)
 	{
 		if (s)
@@ -188,6 +210,18 @@ bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	s->behind = (int)a[1] & 0xff;
 	s->tos = (a[1] & 0x100) != 0;
 	s->front = a[2] != 0;
+	if (s->front)
+	{
+		leaving = staged == s->number ? staged : 0;
+		staged = 0;
+	}
+	s->st = a[9];
+	s->st_w = (int)(a[10] >> 16);
+	s->st_h = (int)(a[10] & 0xffff);
+	s->st_planes = (int)a[11];
+	if (s->st_w < 16 || s->st_h < 16 || s->st_w > 2048 || s->st_h > 2048 || !s->st
+	    || (s->st_planes != 1 && s->st_planes != 2 && s->st_planes != 4 && s->st_planes != 8))
+		s->st = 0;
 	if (!s->front && s->pulled)
 	{
 		s->pulled = false;
@@ -235,10 +269,14 @@ void small_font(uint32_t addr)
 		font = small_memory((uint32_t)p[76] << 24 | (uint32_t)p[77] << 16 | (uint32_t)p[78] << 8 | p[79], 4096);
 }
 
+static void live(SMALL *s);
+
 uint32_t *small_last(int number, int *w, int *h)
 {
 	SMALL *s = find(number);
 
+	if (s)
+		live(s);
 	if (!s || !s->p || !s->w)
 		return NULL;
 	*w = s->w;
@@ -295,7 +333,7 @@ static void size(SMALL *s)
 	if (!s->placed)
 	{
 		s->x = (s->width - s->cw) / 2 - EDGE + (s->number & 3) * 24 - 36;
-		s->y = (s->height - s->ch - BAR) / 2 + (s->number & 3) * 24 - 36;
+		s->y = (s->height - s->ch - BAR) / 5 + (s->number & 3) * 8;
 		s->placed = true;
 	}
 	if (s->x > s->width - 60) s->x = s->width - 60;
@@ -353,6 +391,83 @@ static void frame(const SMALL *s, bool front)
 	}
 }
 
+/*
+ * Its programs go on drawing while another workspace is shown.  Which colours they have we
+ * have seen before: what was on the display then, beside what was in memory
+ */
+static inline int dot(const uint8_t *line, int x, int planes)
+{
+	const uint8_t *p = line + (x >> 4) * 2 * planes + (x >> 3 & 1);
+	int bit = 7 - (x & 7), v = 0, i;
+
+	for (i = 0; i < planes; i++)
+		v |= (p[i * 2] >> bit & 1) << i;
+	return v;
+}
+
+static const uint8_t *st_screen(const SMALL *s)
+{
+	return s->st ? small_memory(s->st, (int64_t)(s->st_w / 8) * s->st_planes * s->st_h) : NULL;
+}
+
+static void learn(SMALL *s)
+{
+	const uint8_t *m = st_screen(s);
+	int x, y, wrap = s->st_w / 8 * s->st_planes;
+
+	if (!m || !s->p || s->learned++ % 25)
+		return;
+	/* (not each: they are twice as large there, or it is the pointer) */
+	for (y = 1; y < s->h; y += 3)
+	{
+		const uint8_t *line = m + (size_t)(y * s->st_h / s->h) * wrap;
+		const uint32_t *p = s->p + (size_t)y * s->w;
+
+		for (x = 1; x < s->w; x += 3)
+		{
+			int v = dot(line, x * s->st_w / s->w, s->st_planes);
+
+			s->colour[v] = p[x];
+			s->known[v] = true;
+		}
+	}
+}
+
+static void live(SMALL *s)
+{
+	const uint8_t *m = st_screen(s);
+	int x, y, wrap = s->st_w / 8 * s->st_planes, last = -1;
+
+	if (!m || !s->p || !s->w || s->front || s->tos || !s->learned)
+		return;
+	for (y = 0; y < s->h; y++)
+	{
+		int from = y * s->st_h / s->h;
+		uint32_t *p = s->p + (size_t)y * s->w;
+
+		if (from == last)
+		{
+			memcpy(p, p - s->w, (size_t)s->w * 4);
+			continue;
+		}
+		last = from;
+		for (x = 0; x < s->w; x++)
+		{
+			int v = dot(m + (size_t)from * wrap, x * s->st_w / s->w, s->st_planes);
+
+			if (s->known[v])
+				p[x] = s->colour[v];
+		}
+	}
+}
+
+int small_staged(void)
+{
+	SMALL *s = staged ? find(staged) : NULL;
+
+	return s && s->full && s->p && !s->front ? staged : 0;
+}
+
 /* those that go on working, before the picture is made */
 void small_fresh(void)
 {
@@ -364,6 +479,8 @@ void small_fresh(void)
 		uint32_t *p;
 		int w, h;
 
+		if (s->number && !s->own && !s->front && (!s->full || s->number == staged))
+			live(s);
 		if (!s->number || s->full || s->front || !s->own)
 			continue;
 		if (!layer_screen(s->own, &(uint32_t){ 0 }, &w, &h) || !macvdi_other(s->own, w, h, 32, &p))
@@ -508,6 +625,64 @@ static uint32_t *large(SMALL *s, int *width, int *height, int *scale, bool same)
 	return d;
 }
 
+/* the windows that are for all workspaces, on top of it: d is as large as the display */
+static uint32_t *every(SMALL *s, uint32_t *d, int *width, int *height, int *scale)
+{
+	static uint32_t *one, *was, *twin;
+	static size_t room, room2;
+	int dots = *scale, w = *width / dots, h = *height / dots, x, y, k, w2 = w, h2 = h, s2 = 1;
+	size_t n = (size_t)w * h;
+	uint32_t *fine;
+
+	if (s->planes != 32 || w != s->width || h != s->height || !layer_every(s->base))
+		return d;
+	if (n > room)
+	{
+		gpu_drop(one);
+		free(was);
+		one = gpu_room(n * 4);
+		was = malloc(n * 4);
+		room = one && was ? n : 0;
+		if (!room)
+			return d;
+	}
+	if (n * dots * dots > room2)
+	{
+		free(twin);
+		twin = malloc(n * dots * dots * 4);
+		room2 = twin ? n * dots * dots : 0;
+		if (!twin)
+			return d;
+	}
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+			one[(size_t)y * w + x] = was[(size_t)y * w + x] = d[(size_t)y * dots * *width + x * dots];
+	layer_compose_every(s->base, one, w, h);
+	memcpy(twin, d, n * dots * dots * 4);
+	/* only what is new: the rest has more dots already.  (The finer letters need 'one' as it is) */
+	for (x = 0; x < (int)n; x++)
+		was[x] ^= one[x];
+	fine = macvdi_finer(one, &w2, &h2, &s2);
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+			if (was[(size_t)y * w + x])
+				for (k = 0; k < dots * dots; k++)
+				{
+					int px = x * dots + k % dots, py = y * dots + k / dots;
+
+					twin[(size_t)py * *width + px] = 0xff000000u | (s2 == dots ? fine[(size_t)py * w2 + px]
+					                                                            : fine[(size_t)(y * s2) * w2 + x * s2]);
+				}
+	small_same = false;
+	return twin;
+}
+
+/* the pointer is that of the other workspace, whatever is shown */
+static bool foreign(const SMALL *f)
+{
+	return f && f->full && layer_every_at(f->base, mouse.x, mouse.y);
+}
+
 uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t base, int *width, int *height, int *scale)
 {
 	static SMALL *was;              /* the one that filled the picture last time */
@@ -527,6 +702,19 @@ uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t bas
 	{
 		big_w = w;
 		big_h = h;
+	}
+	if (s && base != s->base)
+		leaving = 0;
+	if ((!s && small_staged() && (s = find(staged))->base == base) || (s && s->number == leaving && s->full && s->p))
+	{
+		d = large(s, width, height, scale, false);
+		was = NULL;
+		if (!d)
+			return NULL;
+		d = every(s, d, width, height, scale);
+		small_same = false;
+		macvdi_arrow(d, *width, *height, *scale, mouse.x, mouse.y);
+		return d;
 	}
 	if (!s || base == s->base || (s->own && s->own != base))
 		return NULL;
@@ -551,6 +739,7 @@ uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t bas
 	s->w = w;
 	s->h = h;
 	was = NULL;
+	learn(s);
 	if (s->full)
 	{
 		if (s->own)
@@ -560,7 +749,16 @@ uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t bas
 		else
 			was = s;
 		was_dots = macvdi_retina();
-		return large(s, width, height, scale, same);
+		d = large(s, width, height, scale, same);
+		if (d && !s->tos)
+		{
+			uint32_t *top = every(s, d, width, height, scale);
+
+			if (top != d && foreign(s))
+				macvdi_arrow(top, *width, *height, *scale, mouse.x, mouse.y);
+			d = top;
+		}
+		return d;
 	}
 	if (!macvdi_behind(s->base, s->width, s->height, s->planes, &d, width, height, scale))
 		return NULL;
@@ -666,7 +864,14 @@ bool small_pointer(double fx, double fy, int w, int h, int *x, int *y)
 		mouse.moves->x = mouse.x - mouse.dx;
 		mouse.moves->y = mouse.y - mouse.dy;
 	}
-	if (f && inside(f, mouse.x, mouse.y))
+	if (!f && small_staged() && shown == find(staged)->base)
+	{
+		/* only the windows that are for all are there; a button that is down belongs to them */
+		if (!mouse.held)
+			mouse.over = layer_every_at(shown, mouse.x, mouse.y) ? NULL : find(staged);
+		return true;
+	}
+	if (f && inside(f, mouse.x, mouse.y) && !(foreign(f) && !f->tos))
 		s = f;
 	for (i = MOST - 1; i >= 0 && !s; i--)
 		if (list[i].number && !list[i].full && list[i].p && list[i].base == (f ? f->base : shown) && inside(&list[i], mouse.x, mouse.y)
@@ -734,8 +939,16 @@ int small_button(bool down)
 		mouse.rests = 0;
 		return mouse.held = 1;
 	}
+	if (!f && s && s->number == small_staged())
+	{
+		mouse.click = staged;           /* back to it */
+		mouse.through = false;
+		return mouse.held = 2;
+	}
 	if (!f && !s)
 		return 0;
+	if (f && !s && f->full && !f->tos)      /* a window that is for all: the other workspace has it */
+		staged = f->number;
 	if (s && s->full && s == f)
 		return 0;
 	if (s && mouse.y < s->y + BAR && mouse.x >= s->x + s->cw + 2 * EDGE - BAR)

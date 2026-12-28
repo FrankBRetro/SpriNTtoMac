@@ -38,6 +38,12 @@ int small_clicked(void);
 bool small_ready(void);
 bool small_through(bool take);
 bool small_in_front(void);
+/*
+ * One that fills the picture stays there while the other workspace has the mouse: windows of
+ * that one which are for all (layer_every()) are above it.  The number of the one that is
+ * shown like this, or 0
+ */
+int small_staged(void);
 /* a program without a menu bar has the whole picture: the gadget, if the mouse asks for it */
 bool small_corner(uint32_t *d, int w, int h);
 /* the one in front: in its window, or the whole picture */

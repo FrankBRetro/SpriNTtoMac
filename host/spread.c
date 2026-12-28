@@ -16,7 +16,7 @@
 #include "small.h"
 #include "spread.h"
 
-enum { MV_SPREAD = 47 };        /* 1, list, count, font: begin; 2: what is it? */
+enum { MV_SPREAD = 47 };        /* 1, list, count, font, 0 or x, y, w, h of an icon: begin; 2: what is it? */
                                 /* 0 not yet, -1 nothing, or the number of the entry from 1 */
 enum { MOST = 200, ENTRY = 32, MOVE = 14, AGAIN = 20, GAP = 14, LABEL = 22 };
 
@@ -25,7 +25,7 @@ typedef struct
 	int number, id;                 /* workspace; window, or -1: all of the workspace */
 	uint32_t base;
 	int width, height, planes;      /* its screen */
-	char name[48];
+	char name[100];
 	int x, y, w, h;                 /* the window there */
 	int tx, ty, tw, th;             /* the tile, in the picture's pixels */
 	uint32_t *p;                    /* its picture as it was last, w x h */
@@ -40,6 +40,21 @@ static int frame, asked;                /* pictures since it began; since the AE
 static int over = -1;
 static double fx, fy;
 
+/*
+ * The panel: a quarter of the display at most, with all workspaces, which go on.  It jumps out
+ * of an icon and goes back into it
+ */
+enum { POP = 20, SINK = 10 };           /* pictures */
+static struct
+{
+	bool on;
+	int ix, iy, iw, ih;             /* the icon, in the pixels of the workspace */
+	int x, y, w, h;                 /* where it is, in those of the display */
+	int sink;                       /* it goes: so many pictures are left */
+	uint32_t *p, *out;
+	size_t room, room2;
+} panel;
+
 static void leave(int what)
 {
 	int i;
@@ -49,6 +64,8 @@ static void leave(int what)
 	memset(tile, 0, sizeof(tile));
 	tiles = 0;
 	on = false;
+	panel.sink = 0;
+	panel.on = false;
 	result = what;
 }
 
@@ -60,6 +77,24 @@ void spread_reset(void)
 bool spread_on(void)
 {
 	return on;
+}
+
+bool spread_panel(void)
+{
+	return panel.on;
+}
+
+/* it is over; a panel is seen for a moment longer */
+static void done(int what)
+{
+	if (!panel.on)
+	{
+		leave(what);
+		return;
+	}
+	on = false;
+	result = what;
+	panel.sink = SINK;
 }
 
 static void read_name(char *d, int most, uint32_t addr)
@@ -96,6 +131,10 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	if (STMemory_ReadLong(stack) != 1 || n <= 0 || !small_memory(list, (int64_t)(n > MOST ? MOST : n) * ENTRY))
 		return true;
 	small_font(STMemory_ReadLong(stack + 12));
+	panel.iw = (int)STMemory_ReadLong(stack + 24);
+	panel.ih = (int)STMemory_ReadLong(stack + 28);
+	panel.ix = (int)STMemory_ReadLong(stack + 16);
+	panel.iy = (int)STMemory_ReadLong(stack + 20);
 	for (i = 0; i < n && i < MOST; i++, list += ENTRY)
 	{
 		TILE *t = &tile[i];
@@ -128,6 +167,8 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	frame = asked = 0;
 	over = -1;
 	on = true;
+	panel.on = panel.iw > 0 && panel.ih > 0;
+	panel.w = 0;
 	*ret = 1;
 	return true;
 }
@@ -363,10 +404,10 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
 				continue;
 			outline(tx, ty, tw, th, i == now ? 3 * dots : dots, i == now ? 0xff4a90ff : 0xff000000);
 			{
-				char s[48];
+				char s[100];
 				int most = (tw / dots + 40) / 8;
 
-				snprintf(s, sizeof(s), "%.*s", most < 47 ? most : 47, t->name);
+				snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
 				small_canvas(keep, width, height, dots);
 				x = (tx + tw / 2) / dots - (int)strlen(s) * 4;
 				y = (ty + th) / dots + 5;
@@ -385,6 +426,193 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
 	return out;
 }
 
+/* ---- the panel ---- */
+
+static void frosted(uint32_t *d, int w, int h, int dots)
+{
+	int r = 16 * dots, x, y;
+
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+		{
+			int cx = x < r ? r - x : x >= w - r ? x - (w - r - 1) : 0;
+			int cy = y < r ? r - y : y >= h - r ? y - (h - r - 1) : 0;
+			int far = cx && cy ? cx * cx + cy * cy : 0;
+			uint32_t v = 0xe01c2430;                /* how solid it is, and its colour */
+
+			if (far > r * r)
+				v = 0;
+			else if (far > (r - dots) * (r - dots) || x < dots || y < dots || x >= w - dots || y >= h - dots)
+				v = 0xf08494a8;
+			d[(size_t)y * w + x] = v;
+		}
+}
+
+/* how the panel is divided: the best number of columns for a quarter of the display */
+static void lay_out(int w, int h, int dots)
+{
+	int gap = 12 * dots, label = 20 * dots, best = 0, cols = 1, c, i, tw = 0, th = 0, rows, cx, cy;
+	double ratio = (double)h / w;           /* (what most of them look like) */
+
+	for (c = 1; c <= tiles; c++)
+	{
+		int r = (tiles + c - 1) / c, most = (w * 11 / 20 - gap) / c - gap, high = (h * 11 / 20 - gap) / r - gap - label;
+
+		if (high < most * ratio)
+			most = (int)(high / ratio);
+		if (most > w * 3 / 10)          /* two or one: no need for all of the room */
+			most = w * 3 / 10;
+		if (most > best)
+		{
+			best = most;
+			cols = c;
+		}
+	}
+	tw = best < 40 * dots ? 40 * dots : best;
+	th = (int)(tw * ratio);
+	rows = (tiles + cols - 1) / cols;
+	panel.w = cols * (tw + gap) + gap;
+	panel.h = rows * (th + label + gap) + gap;
+	/* beside the icon, where there is room */
+	cx = (panel.ix + panel.iw / 2) * dots;
+	cy = (panel.iy + panel.ih / 2) * dots;
+	panel.x = cx > w / 2 ? panel.ix * dots - panel.w - 14 * dots : (panel.ix + panel.iw + 14) * dots;
+	panel.y = cy - panel.h / 2;
+	if (panel.x + panel.w > w - 8 * dots) panel.x = w - 8 * dots - panel.w;
+	if (panel.x < 8 * dots) panel.x = 8 * dots;
+	if (panel.y + panel.h > h - 8 * dots) panel.y = h - 8 * dots - panel.h;
+	if (panel.y < 28 * dots) panel.y = 28 * dots;
+	for (i = 0; i < tiles; i++)
+	{
+		TILE *t = &tile[i];
+		double sx = (double)tw / t->w, sy = (double)th / t->h;
+
+		if (sy < sx) sx = sy;
+		t->tw = (int)(t->w * sx);
+		t->th = (int)(t->h * sx);
+		t->tx = gap + (i % cols) * (tw + gap) + (tw - t->tw) / 2;
+		t->ty = gap + (i / cols) * (th + label + gap) + (th - t->th) / 2;
+	}
+}
+
+static inline uint32_t blend(uint32_t a, uint32_t b, int f)
+{
+	uint32_t rb = ((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f) >> 8 & 0xff00ff;
+	uint32_t g = ((a & 0xff00) * (256 - f) + (b & 0xff00) * f) >> 8 & 0xff00;
+
+	return 0xff000000u | rb | g;
+}
+
+uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
+{
+	size_t n = (size_t)w * h;
+	double part, size, u;
+	int i, x, y, now = -1, x0, y0, pw, ph, cx, cy;
+
+	if (!panel.on)
+		return p;
+	if ((on && ++asked > 180) || (!on && --panel.sink <= 0))
+	{
+		leave(on ? -1 : result);
+		return p;
+	}
+	if (on && (frame == 0 || !panel.w))
+	{
+		for (i = 0; i < tiles; i++)
+			fresh(&tile[i]);
+		lay_out(w, h, dots);
+	}
+	if (n > panel.room || !panel.out)
+	{
+		free(panel.p);
+		free(panel.out);
+		panel.p = malloc(n * 4);
+		panel.out = malloc(n * 4);
+		panel.room = panel.p && panel.out ? n : 0;
+	}
+	if (!panel.room || panel.w > w || panel.h > h)
+	{
+		leave(-1);
+		return p;
+	}
+	frame++;
+	/* what they show now; one that is large costs most, so two of them each time */
+	for (i = 0; on && i < 2 && i < tiles; i++)
+		fresh(&tile[(frame * 2 + i) % tiles]);
+	for (i = 0; on && i < tiles; i++)
+	{
+		const TILE *t = &tile[i];
+
+		if (fx * w - panel.x >= t->tx && fy * h - panel.y >= t->ty && fx * w - panel.x < t->tx + t->tw
+		    && fy * h - panel.y < t->ty + t->th + 20 * dots)
+			now = i;
+	}
+	if (on)
+		over = now;
+
+	frosted(panel.p, panel.w, panel.h, dots);
+	small_canvas(panel.p, panel.w, panel.h, 1);
+	for (i = 0; i < tiles; i++)
+	{
+		const TILE *t = &tile[i];
+		char s[100];
+		int most = t->tw / dots / 8;
+
+		if (t->good)
+			put(t, panel.p, panel.w, panel.h, t->tx, t->ty, t->tw, t->th, false);
+		else
+			small_box(t->tx, t->ty, t->tw, t->th, 0xff101010);
+		outline(t->tx, t->ty, t->tw, t->th, i == over ? 3 * dots : dots, i == over ? 0xff4a90ff : 0xff000000);
+		snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
+		small_canvas(panel.p, panel.w, panel.h, dots);
+		x = (t->tx + t->tw / 2) / dots - (int)strlen(s) * 4;
+		y = (t->ty + t->th) / dots + 4;
+		small_text(x, y, s, i == over ? 0xff8fbcff : 0xffffffff);
+		small_canvas(panel.p, panel.w, panel.h, 1);
+	}
+
+	/* it jumps a little too far, and back */
+	u = on ? (frame >= POP ? 1 : (double)frame / POP) - 1 : 0;
+	size = on ? 1 + 2.7 * u * u * u + 1.7 * u * u : (double)panel.sink / SINK;
+	if (!on)
+		size *= size;
+	part = on ? (frame >= POP / 2 ? 1 : (double)frame * 2 / POP) : size;
+	if (size < 0.03)
+		size = 0.03;
+	pw = (int)(panel.w * size);
+	ph = (int)(panel.h * size);
+	cx = (panel.ix + panel.iw / 2) * dots;
+	cy = (panel.iy + panel.ih / 2) * dots;
+	/* its middle goes from the icon to its place */
+	x0 = (int)(cx + (panel.x + panel.w / 2 - cx) * (size > 1 ? 1 : size)) - pw / 2;
+	y0 = (int)(cy + (panel.y + panel.h / 2 - cy) * (size > 1 ? 1 : size)) - ph / 2;
+	memcpy(panel.out, p, n * 4);
+	/* a soft shadow */
+	for (i = 10 * dots; i > 0; i -= dots)
+		for (y = y0 + i / 2 - i; y < y0 + ph + i / 2 + i; y++)
+			for (x = y < 0 || y >= h ? x0 + pw + i : x0 - i; x < x0 + pw + i; x++)
+				if ((y < y0 + i / 2 - i + dots || y >= y0 + ph + i / 2 + i - dots || x < x0 - i + dots || x >= x0 + pw + i - dots)
+				    && x >= 0 && x < w)
+					panel.out[(size_t)y * w + x] = blend(panel.out[(size_t)y * w + x], 0, (int)((12 * dots - i) * 8 / dots * part));
+	for (y = y0 < 0 ? -y0 : 0; y < ph && y0 + y < h; y++)
+	{
+		const uint32_t *from = panel.p + (size_t)(y * panel.h / ph) * panel.w;
+		uint32_t *d = panel.out + (size_t)(y0 + y) * w;
+
+		for (x = x0 < 0 ? -x0 : 0; x < pw && x0 + x < w; x++)
+		{
+			uint32_t v = from[x * panel.w / pw];
+			int a = (int)((v >> 24) * part);
+
+			if (a)
+				d[x0 + x] = blend(d[x0 + x], v, a + (a >> 7));
+		}
+	}
+	if (on)
+		macvdi_arrow(panel.out, w, h, dots, (int)(fx * w / dots), (int)(fy * h / dots));
+	return panel.out;
+}
+
 /* ---- mouse and keyboard ---- */
 
 void spread_pointer(double x, double y)
@@ -396,7 +624,7 @@ void spread_pointer(double x, double y)
 void spread_click(void)
 {
 	if (on && frame > 2)
-		leave(over + 1 ? over + 1 : -1);
+		done(over + 1 ? over + 1 : -1);
 }
 
 bool spread_key(int scan, bool down)
@@ -415,7 +643,7 @@ bool spread_key(int scan, bool down)
 	if (scan == 0x01 && down)
 	{
 		held = true;
-		leave(-1);
+		done(-1);
 	}
 	return down;                    /* what was down before may come up */
 }
