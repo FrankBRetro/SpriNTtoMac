@@ -77,6 +77,16 @@ kernel void water(AT, device uint *out [[buffer(1)]], device const uint *from [[
 	px_water(X, Y, &o, out, from, wave);
 }
 
+kernel void finer(AT, device const uint *out [[buffer(1)]], device const uint *note [[buffer(2)]], device uint *to [[buffer(3)]])
+{
+	px_finer(X, Y, &o, out, note, to);
+}
+
+kernel void lens(AT, device uint *out [[buffer(1)]], device const uint *p [[buffer(2)]], device uint *note [[buffer(3)]])
+{
+	px_lens(X, Y, &o, out, p, note);
+}
+
 /* ---- the picture in the window ---- */
 
 struct SHOW

@@ -463,7 +463,7 @@ void mac_sound_start(void)
 {
 	static const AudioObjectPropertySelector what[] = { kAudioHardwarePropertyDevices,
 		kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice };
-	SOUND_FRONT f = { record, one, choose, mac_midi_send, mac_midi_listen };
+	SOUND_FRONT f = { record, one, choose, mac_midi_send, mac_midi_listen, mac_midi_volume };
 	unsigned i;
 	int in;
 

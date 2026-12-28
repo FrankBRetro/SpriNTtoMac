@@ -24,6 +24,10 @@ U:\DEV\AUDIO
   AUDIO_LIST, AUDIO_VOLUME_OF and AUDIO_MASTER are for a mixer: all streams, with
   their programs, their loudness, and their volumes.
 
+  The last one of the list is "Instruments": what the Mac plays from the MIDI port.  It is
+  there for a minute after the last note.  Its peak is not measured: it is how hard the keys
+  were struck, and fades.
+
 FOR A STUDIO: VERSION 2
   Rings in shared memory, a clock, the microphone, MIDI with a time, and the
   names of the devices: kernel/spraudio.h and AUDIO-FOR-FMIDI.txt.

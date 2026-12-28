@@ -15,6 +15,7 @@
  * the clock of the loudspeaker, as two devices never run equally fast. MIDI waits here until its
  * frame is mixed, and is handed over with the time that is left.
  */
+#include <math.h>
 #include <pthread.h>
 #include <time.h>
 #include <stdlib.h>
@@ -551,6 +552,8 @@ static void end_stream(STREAM *s)
 			listen_to(p, false);
 }
 
+static pthread_mutex_t notes = PTHREAD_MUTEX_INITIALIZER;
+
 void audio_mix(int16_t *out, int n, int rate)
 {
 	static float gain = 1;                  /* lower while all together is too loud */
@@ -629,7 +632,11 @@ void audio_mix(int16_t *out, int n, int rate)
 		send = e->next;
 		after = after < 0 ? 0 : after * 1000000000LL / of[e->n >> 24].rate + late_out;
 		if (front.midi)
+		{
+			if (e->port == 1)
+				audio_note(e->bytes, e->n & 0xffffff);
 			front.midi(e->port, e->bytes, e->n & 0xffffff, after);
+		}
 		free(e);
 	}
 	if (!any && gain > 0.999f)
@@ -738,18 +745,81 @@ static int32_t put(STREAM *s, uint32_t addr, uint32_t n)
 	return M_EAGAIN;
 }
 
+/*
+ * The Mac's instruments play what goes to the MIDI port, and their sound never comes here.  For
+ * the mixer they are one more line, after those of the programs, for a minute after the last note.
+ * What it shows is not measured: it is how hard the keys were struck, fading.
+ */
+#define NOTES (MOST + 1)
+
+static int notes_volume = 256, struck;
+static int64_t struck_at;
+
+/* half of it is gone after a quarter of a second */
+static int fading(void)
+{
+	int64_t gone = struck_at ? (now() - struck_at) / 1000000 : 1 << 20;
+
+	return gone > 4000 ? 0 : (int)(struck * exp2(-gone / 250.0));
+}
+
+void audio_note(const uint8_t *m, int n)
+{
+	int loud;
+
+	if (n < 3 || (m[0] & 0xf0) != 0x90 || !m[2])
+		return;
+	pthread_mutex_lock(&notes);
+	loud = m[2] * m[2] * 2;                 /* 127: 32258 */
+	if (loud > fading())
+	{
+		struck = loud;
+		struck_at = now();
+	}
+	pthread_mutex_unlock(&notes);
+}
+
+static void tell_instruments(void)
+{
+	if (front.instruments)
+		front.instruments(notes_volume * master / 256);
+}
+
+static int32_t list_notes(uint32_t addr, uint8_t *p)
+{
+	int loud;
+
+	pthread_mutex_lock(&notes);
+	loud = struck_at && now() - struck_at < 60000000000LL ? fading() : -1;
+	pthread_mutex_unlock(&notes);
+	if (loud < 0)
+		return 0;
+	memset(p, 0, 48);
+	STMemory_WriteLong(addr, NOTES);
+	STMemory_WriteLong(addr + 8, 44100);
+	STMemory_WriteWord(addr + 12, 0x10);
+	STMemory_WriteWord(addr + 14, 2);
+	STMemory_WriteWord(addr + 16, (uint16_t)notes_volume);
+	STMemory_WriteWord(addr + 18, (uint16_t)notes_volume);
+	STMemory_WriteWord(addr + 20, (uint16_t)(loud * notes_volume / 256 * master / 256));
+	memcpy(p + 28, "Instruments", 12);
+	return NOTES;
+}
+
 static int32_t list(uint32_t n, uint32_t addr)
 {
 	uint8_t *p = memory(addr, 48);
 	STREAM *s;
 
-	if (!p || n >= MOST)
+	if (!p || n > MOST)
 		return 0;
+	if (n == MOST)
+		return list_notes(addr, p);
 	for (s = &stream[n]; n < MOST; n++, s++)
 		if (s->used && (!s->ram || s->on))
 			break;
 	if (n >= MOST)
-		return 0;
+		return list_notes(addr, p);
 	memset(p, 0, 48);
 	STMemory_WriteLong(addr, n + 1);
 	STMemory_WriteLong(addr + 4, (uint32_t)s->pid);
@@ -1065,8 +1135,22 @@ static int32_t call(const uint32_t *o)
 	case AU_MASTER:
 		if (a != ASK)
 			master = a > 256 ? 256 : (int)a;
+		if (a != ASK)
+			tell_instruments();
 		return master;
 	case AU_VOLUME_OF:
+		if (a == NOTES)
+		{
+			if (b != ASK)
+			{
+				unsigned l = b >> 16, r = b & 0xffff;
+
+				l = (l + r) / 2;
+				notes_volume = l > 256 ? 256 : (int)l;
+				tell_instruments();
+			}
+			return notes_volume << 16 | notes_volume;
+		}
 		return a >= 1 && a <= MOST && stream[a - 1].used ? volume(&stream[a - 1], b) : M_EIHNDL;
 	}
 	if (n < 1 || n > MOST || !stream[n - 1].used)
@@ -1272,6 +1356,12 @@ void audio_stop(void)
 			end_stream(&stream[k]);
 	tell_it = mic_wanted;
 	mic_wanted = false;
+	if (notes_volume != 256)
+	{
+		notes_volume = 256;
+		tell_instruments();
+	}
+	struck_at = 0;
 	pthread_mutex_unlock(&lock);
 	if (tell_it && front.record)
 		front.record(false);

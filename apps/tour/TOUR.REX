@@ -1,8 +1,8 @@
 /* TOUR.REX - shows what SpriNTtoMac can do, by itself.  TOUR.PRG starts it.
  *
  *   TOUR [chapter ...]      only these: WINDOWS THEMES LOOKS GLASS SHELLS JOBS DEMOS CPUS
- *                           LOAD SPACES SMALL WORD HIRES DOCK EXPOSE APPS PC SOUND GAMES WATER
- *                           BUILD STAPLEY
+ *                           LOAD SPACES SMALL WORD HIRES DOCK EXPOSE LOUPE APPS PC SOUND GAMES
+ *                           WATER BUILD STAPLEY
  *   TOUR -chapter ...       all but these
  *
  * It uses the AES's port, AES.1, and MShell's, MSHELL.1.  The mouse is moved by the
@@ -23,7 +23,7 @@ signal on halt
 signal on break_c
 address 'AES.1'
 nl = '0A'x
-all = 'WINDOWS THEMES LOOKS GLASS SHELLS JOBS DEMOS CPUS LOAD SPACES SMALL WORD HIRES DOCK EXPOSE APPS PC SOUND GAMES WATER BUILD STAPLEY'
+all = 'WINDOWS THEMES LOOKS GLASS SHELLS JOBS DEMOS CPUS LOAD SPACES SMALL WORD HIRES DOCK EXPOSE LOUPE APPS PC SOUND GAMES WATER BUILD STAPLEY'
 started = ''; spaces = ''; shell = 0; guide = 0; away = 0; gone = 0; spide = 0; travelled = 0; staple = 0
 if left(strip(what), 1) = '-' then do   /* all but these */
   no = translate(what, ' ', '-'); what = ''
@@ -50,8 +50,8 @@ if SW < 800 | SH < 500 then do
   'CAPTION'
   exit 5
 end
-do i = 1 to 5                           /* what the user has set */
-  name = word('THEME WINDOWS MENUS DIALOGS LAYERS', i)
+do i = 1 to 6                           /* what the user has set */
+  name = word('THEME WINDOWS MENUS DIALOGS LAYERS BACKDROP', i)
   'SETTING' name; old.i = result
 end
 
@@ -250,8 +250,8 @@ over:
     'WINDOW' handle 'MOVE' wx wy
   end
   if guide & ~gone then address 'STAPLEY.1' 'GUIDE OFF'
-  do i = 1 to 5
-    'SETTING' word('THEME WINDOWS MENUS DIALOGS LAYERS', i) old.i
+  do i = 1 to 6
+    'SETTING' word('THEME WINDOWS MENUS DIALOGS LAYERS BACKDROP', i) old.i
   end
   'CAPTION'
   return
@@ -293,29 +293,77 @@ WINDOWS_:
   call delay 100
   return
 
-THEMES_:
+THEMES_:                                /* the control panel, and a real program beside it, with its dialogs */
   call say_ 'Themes', 'It can dress up as nine other systems,', 'with love, to the ones that we grew up with.'
-  a = start('C:\DEMOS\SHAPES.APP'); call place a, SW * .08, SH * .18
+  bench = app('FBENCH FBNCH030'); writer = app('EDWORD EDWRD030')
+  a = 0; b = 0
+  if bench = '' then do; a = start('C:\DEMOS\SHAPES.APP'); call place a, SW * .08, SH * .18; end
+  else do
+    a = start(bench); call place a, SW * .03, SH * .06, min(660, SW * .5), SH * .5
+  end
+  if writer <> '' then do; b = start(writer, letter()); call delay 120; call place b, SW * .16, SH * .28, SW * .46, SH * .5; end
   'MENU 3 "Control Panel"'
   call delay 60
-  'WINDOWS'; list = result
-  do while list <> ''
-    parse var list line (nl) list
-    if pos('CONTROL PANEL', line) > 0 then 'WINDOW' word(line, 1) 'MOVE' trunc(SW * .5) trunc(SH * .3)
-  end
+  call find_ 'CONTROL PANEL'
+  if h_ > 0 then 'WINDOW' h_ 'MOVE' trunc(SW * .64) trunc(SH * .06)
   names = 'GEM|Haiku|Windows 95|Amiga 1.3|Amiga 3|Classic Mac|Platinum|Aqua|NeXTSTEP|RISC OS|'
   do t = 1 to 9
     'SETTING THEME' t
     call say_ 'Themes', part(names, t + 1)'.', part('Quick, friendly, and still a joy to use.|The Start button. Everybody found it.|Real multitasking, in 1985. Hats off!|As elegant as a desktop has ever been.|It taught all of us to point and click.|Every pixel just where it should be.|It made everybody want to touch the screen.|So far ahead that it is still with us.|Beautiful letters, years before the rest.|', t)
-    call delay 170
+    who = a; m_ = '"Options" "Machine description..."'
+    if t // 2 = 0 then do; who = b; m_ = '"Tools" "Preferences..."'; end
+    if who = 0 | (who = a & bench = '') then do; call delay 170; iterate; end
+    call top who
+    call delay 60
+    'APP' who; call delay 8
+    call dialog who, m_
+    call delay 40
   end
   'SETTING THEME' old.1
-  'WINDOWS'; list = result
-  do while list <> ''
-    parse var list line (nl) list
-    if pos('CONTROL PANEL', line) > 0 then 'WINDOW' word(line, 1) 'CLOSE'
-  end
+  call find_ 'CONTROL PANEL'
+  if h_ > 0 then 'WINDOW' h_ 'CLOSE'
+  if b > 0 then address 'EDWORD.1' 'QUIT FORCE'
   return
+
+dialog:                                 /* opens one from the menu, lets one look, and leaves it again */
+  parse arg who_, entry_
+  before = window(who_)
+  'MENU' entry_
+  if rc <> 0 then return
+  call delay 130
+  if window(who_) = before then return
+  'KEY 011B'                            /* Esc */
+  call delay 25
+  if window(who_) <> before then 'WINDOW' window(who_) 'CLOSE'
+  call delay 10
+  return
+
+app: procedure                          /* one of the programs made with SpIDE: 'DIR NAME030'; '' = there is none */
+  parse arg dir name
+  p_ = 'C:\APPS\'dir'\SPIDE\'
+  if exists(p_ || name'.PRG') then return p_ || name'.PRG'
+  if exists(p_ || dir'.PRG') then return p_ || dir'.PRG'
+  p_ = 'C:\APPS\'dir'\'
+  if exists(p_ || name'.PRG') then return p_ || name'.PRG'
+  return ''
+
+letter: procedure
+  if exists('C:\TOUR\LETTER.RTF') then return 'C:\TOUR\LETTER.RTF'
+  return ''
+
+own_copy: procedure                     /* a copy in a folder of the tour has a book of its own beside it: */
+  parse arg from, as                    /* the user's diary, addresses and accounts are not for a show */
+  if from = '' then return ''
+  if ~exists(from) then return ''
+  if as = '' then as = substr(from, lastpos('\', from) + 1)
+  to = 'C:\TOUR\OFFICE\'as
+  if exists(to) then return to
+  if ~exists('C:\TOUR\OFFICE') then call makedir 'C:\TOUR\OFFICE'
+  if open('i', from, 'R') = 0 then return ''
+  if open('o', to, 'W') = 0 then do; call close 'i'; return ''; end
+  do until eof('i'); call writech 'o', readch('i', 30000); end
+  call close 'i'; call close 'o'
+  return to
 
 part: procedure
   parse arg s, n
@@ -373,30 +421,112 @@ GLASS_:
   'SETTING DIALOGS' old.4; 'SETTING MENUS' old.3
   return
 
-SHELLS_:
+SHELLS_:                                /* each does its jobs as its own system did */
   call say_ 'MShell', 'MShell speaks five languages,', 'and is polite in every one of them.'
   call mshell
-  call place id, SW * .12, SH * .14, SW * .6, SH * .6
+  call place id, SW * .1, SH * .12, max(700, SW * .56), SH * .62
+  handle = window(id); 'WINDOW' handle 'GLASS 85'
+  big = 'c:/apps/doze/c.img'
+  jobs = exists('C:\APPS\DOZE\C.IMG')
   call sh 'ls -l /c/apps/mshell'
   call delay 80
-  say.1 = 'ASH dir c:'; say.2 = 'VSH show system'; say.3 = 'CPM dir'; say.4 = 'DOS dir /w c:\apps'
-  title.1 = 'The Amiga''s shell'; title.2 = 'VMS'; title.3 = 'CP/M'; title.4 = 'DOS'
-  look.1 = 'WB20'; look.2 = 'VMS'; look.3 = 'PHOSPHOR'; look.4 = 'OCEAN'
-  quip.1 = 'Elegant, and multitasking since 1985.'
-  quip.2 = 'Rock solid. Some have been up for years.'
-  quip.3 = 'A whole office in 64 KB. Respect.'
-  quip.4 = 'A generation knows it by heart.'
-  do t = 1 to 4
-    parse var say.t kind line
-    call say_ 'MShell:' title.t, title.t'.', quip.t
-    address 'MSHELL.1' 'NEWTAB SHELL' kind
-    tab = result
-    address 'MSHELL.1' 'PRESET' tab look.t
-    call delay 60
-    call sh line
-    call delay 110
+
+  call say_ 'MShell: the Amiga''s shell', 'The Amiga''s shell. Elegant,', 'and multitasking since 1985.'
+  call shell_ 'ASH', 'WB13'
+  amiga = tab
+  call sh 'dir c:'
+  call delay 80
+  if jobs then do
+    call say_ 'MShell: the Amiga''s shell', 'Run starts it, Status finds it, Break ends it.', 'And the window was free all the time.'
+    call sh 'Run unix:gzip -9 -c' big '>u:dev/null'
+    call delay 50
+    call sh 'Status'
+    call delay 100
+    n_ = cli_()
+    if n_ > 0 then do
+      call sh 'ChangeTaskPri -5 process' n_
+      call delay 60
+      call sh 'Break' n_ 'all'
+      call delay 60
+    end
+    call sh 'Status COM gzip'
+    call delay 80
+  end
+
+  call say_ 'MShell: VMS', 'VMS. Rock solid. Some have been', 'up for years.'
+  call shell_ 'VSH', 'VMS'
+  if jobs then do
+    call sh 'spawn/nowait run unix:grep "-ci" "stapler" "'big'" "'big'" "'big'" "'big'"'
+    call delay 40
+  end
+  call sh 'show system'
+  call delay 100
+  if jobs then do
+    call say_ 'MShell: VMS', 'Spawn sends somebody to look for staplers', 'in 160 megabytes. Stop calls him back.'
+    call sh 'stop grep'
+    call delay 100
+  end
+
+  call say_ 'MShell: CP/M', 'CP/M. A whole office in 64 KB.', 'One thing at a time, and that well.'
+  call shell_ 'CPM', 'PHOSPHOR'
+  call sh 'stat'
+  call delay 60
+  call sh 'pip b:copy.sub=a:profile.sub'
+  call delay 50
+  call sh 'dir b:'
+  call delay 60
+  call sh 'era b:copy.sub'
+  call delay 80
+
+  call say_ 'MShell: DOS', 'DOS. A generation knows it by heart.'
+  call shell_ 'DOS', 'OCEAN'
+  call sh 'dir /w c:\apps'
+  call delay 90
+  if jobs then do
+    call say_ 'MShell: DOS', 'It waits for each program to finish...'
+    call sh 'c:\apps\mshell\bin\gzip -9 -c c:\apps\doze\c.img >nul'
+    call delay 100
+    call say_ 'MShell', '...but nobody else has to. Next door', 'the Amiga can see what DOS is doing.'
+    address 'MSHELL.1' 'SELECT' amiga
+    tab = amiga
+    'WINDOW' handle 'GLASS 93'
+    call delay 40
+    call sh 'Status COM gzip'
+    call delay 100
+    n_ = number_()
+    if n_ > 0 then call sh 'Break' n_ 'all'
+    call delay 120
+    call say_ 'MShell', 'And can lend a hand. Thirty years', 'too late, but it is the thought that counts.'
+    call delay 150
   end
   return
+
+shell_:                                 /* a tab with that shell, in its colours */
+  parse arg kind_, look_
+  address 'MSHELL.1' 'NEWTAB WINDOW 1 SHELL' kind_
+  tab = result
+  address 'MSHELL.1' 'PRESET' tab look_
+  see_ = 85; if kind_ = 'ASH' then see_ = 93     /* that one shall be blue */
+  'WINDOW' handle 'GLASS' see_
+  call delay 60
+  return
+
+cli_:                                   /* the last [CLI n] of the tab */
+  address 'MSHELL.1' 'GETTEXT' tab 'LINES 40'
+  tx_ = result; k_ = lastpos('[CLI ', tx_)
+  if k_ = 0 then return 0
+  n_ = word(translate(substr(tx_, k_ + 5, 6), ' ', ']'), 1)
+  if datatype(n_, 'W') then return n_
+  return 0
+
+number_:                                /* the last line that is only a number */
+  address 'MSHELL.1' 'GETTEXT' tab 'LINES 6'
+  tx_ = result; n_ = 0
+  do while tx_ <> ''
+    parse var tx_ l_ (nl) tx_
+    if datatype(strip(l_), 'W') then n_ = strip(l_)
+  end
+  return n_
 
 JOBS_:
   call say_ 'Jobs', 'Control-Z stops a program where it stands,', 'and bg lets it go on behind your back.'
@@ -631,6 +761,27 @@ WORD_:
   spaces = ''; started = ''
   'WORKSPACE' home; away = 0; 'CAPTION'
   call delay 60
+  /* 640 x 480 with 32 bits: a small screen, but its letters have all the pixels of the display */
+  call say_ 'A program for the ST', 'Now a small screen once more, but this time', 'with smooth letters. Nobody told EdWord.'
+  call delay 150
+  'WORKSPACE NEW 2069'; two = result
+  if rc = 0 then do
+    spaces = two; away = 1
+    call delay 120
+    page = 'C:\TOUR\WELCOME.RTF'; if ~exists(page) then page = letter
+    'START IN' two writer page; a = result; started = started a
+    call delay 250
+    handle = window(a)
+    if handle > 0 then 'WINDOW' handle 'SIZE 548 452'       /* beside the dock */
+    call say_ 'A program for the ST', 'The same file on the disk, not compiled again.', 'Only the letters are drawn by the Mac.'
+    call delay 400
+    address 'EDWORD.1' 'QUIT FORCE'
+    call delay 60
+    'WORKSPACE CLOSE' two
+    spaces = ''; started = ''
+    'WORKSPACE' home; away = 0; 'CAPTION'
+    call delay 60
+  end
   call say_ 'A program for the ST', 'And this is the very same program with its', 'glasses on: every pixel that the Mac has.'
   a = start(writer, letter, 12)
   call place a, SW * .08, SH * .1, SW * .7, SH * .7
@@ -676,8 +827,9 @@ HIRES_:                                 /* the same page: 640 x 400 in a window 
   address 'EDWORD.1' 'QUIT FORCE'
   return
 
-DOCK_:                                  /* the dock: all workspaces in a panel, and over an ST's screen */
-  call dock_icon 3
+DOCK_:                                  /* the dock: all workspaces in a panel, and over an ST's screen.
+                                         * From below: Dasher, GPU Pulse, Pulse, Workspaces */
+  call dock_icon 4
   if h_ = 0 then return
   a = start('C:\DEMOS\TEAPOT.APP'); call place a, SW * .05, SH * .1, SW * .34, SH * .4
   'WORKSPACE NEW'; two = result; spaces = spaces two
@@ -691,7 +843,7 @@ DOCK_:                                  /* the dock: all workspaces in a panel, 
   call walk .3, 1
   call delay 100
   call say_ 'The dock', 'All workspaces, in a box, and alive.', 'I like small boxes. Staples come in them.'
-  call dock_icon 3
+  call dock_icon 4
   if h_ > 0 then call click_ dx_, dy_
   call delay 450
   'MOUSE' SW%3 trunc(SH * .8) 700; 'TAP'        /* beside it: it goes back */
@@ -701,10 +853,10 @@ DOCK_:                                  /* the dock: all workspaces in a panel, 
   call delay 200
   'DOCK'
   call delay 120
-  call dock_icon 2
+  call dock_icon 3
   if h_ > 0 then call click_ dx_, dy_
   call delay 120
-  call dock_icon 1
+  call dock_icon 2
   if h_ > 0 then call click_ dx_, dy_
   call say_ 'The dock', '16 colours below, 16 million above.', 'Nobody told the ST.'
   call delay 400
@@ -750,17 +902,95 @@ EXPOSE_:
   call delay 60
   return
 
-APPS_:
-  call say_ 'Programs made with SpIDE', 'An office! Sheets, a calendar, addresses.', 'I feel at home.'
-  list = 'FSHEET\SPIDE\FSHEET.PRG FCAL\SPIDE\FCAL.PRG FDRAW\SPIDE\FDRAW.PRG FSOUND\SPIDE\FSOUND.PRG FCONTACT\SPIDE\FCONTACT.PRG'
-  n = 0
-  do t = 1 to words(list)
-    path = 'C:\APPS\'word(list, t)
-    if ~exists(path) then iterate
-    id = start(path)
-    call place id, SW * (.03 + .07 * n), SH * (.06 + .07 * n)
-    n = n + 1
+LOUPE_:                                 /* a magnifying glass, all that it can do, and a second one above it */
+  if ~exists('C:\DEMOS\LOUPE.APP') then return
+  call say_ 'The magnifier', 'My maker asked for this one. His eyes are', 'vintage, he says. I say: well preserved.'
+  a = 0
+  if exists('C:\TOUR\WELCOME.RTF') & app('EDWORD EDWRD030') <> '' then do
+    a = start(app('EDWORD EDWRD030'), 'C:\TOUR\WELCOME.RTF')
+    call delay 120
+    call place a, SW * .05, SH * .06, SW * .5, SH * .78
   end
+  b = start('C:\DEMOS\PLASMA.APP'); call place b, SW * .5, SH * .12, SW * .28, SH * .36
+  g = start('C:\DEMOS\LOUPE.APP', '0 2')
+  call delay 60
+  call lens_ g, SW * .2, SH * .25, 900
+  call lens_ g, SW * .42, SH * .25, 2200
+  call delay 40
+  call say_ 'The magnifier', 'It is not a picture: all below it goes on.', 'And it sees more than you ask for.'
+  do t = 1 to 9                         /* a click: the next way of seeing */
+    if t = 4 then call lens_ g, SW * .52, SH * .3, 900
+    if t = 7 then call lens_ g, SW * .16, SH * .42, 1100
+    call window g
+    'MOUSE' wx + 98 wy + 98 200
+    call delay 5
+    'BUTTON DOWN'; call delay 5; 'BUTTON UP'
+    call say_ 'The magnifier', part('Blocks, for those who miss them.|Soft. That is how my maker sees it.|Sharp. That is how his glasses see it.|Relief.|Only the edges. Very modern.|Negative. Nothing personal.|A television, as we had one.|A comic!|Water. I said that I do not swim.|', t)
+    call lens_ g, wx + 98 + 60 * (1 - 2 * (t // 2)), wy + 98 + 24, 1500
+    call delay 25
+  end
+  call window g
+  'MOUSE' wx + 98 wy + 98 200; 'BUTTON DOWN'; call delay 5; 'BUTTON UP'
+  call say_ 'The magnifier', 'Still too small? Then take two of them:', 'this one magnifies the magnifier.'
+  h = start('C:\DEMOS\LOUPE.APP', '0 2')
+  call delay 60
+  call lens_ g, SW * .24, SH * .52, 700
+  call lens_ h, SW * .24 + 120, SH * .52 + 70, 700
+  call lens_ h, SW * .24 + 18, SH * .52 + 8, 2600
+  call delay 200
+  call lens_ h, SW * .24 - 60, SH * .52 + 40, 1800
+  call delay 100
+  if a > 0 then address 'EDWORD.1' 'QUIT FORCE'
+  return
+
+lens_:                                  /* the middle of that magnifier goes to x, y in so many ms */
+  parse arg who_, x_, y_, ms_
+  if window(who_) = 0 then return
+  'MOUSE' wx + 98 wy + 98 300
+  call delay 5
+  'BUTTON DOWN'
+  'MOUSE' trunc(x_) trunc(y_) ms_
+  'BUTTON UP'
+  call delay 10
+  return
+
+APPS_:                                  /* all of them, each with something to do */
+  call say_ 'Programs made with SpIDE', 'And now an office! Letters, sheets, a diary,', 'accounts. I feel at home.'
+  t_ = 'C:\TOUR\'
+  list = 'EDWORD EDWRD030' letter()'/FSHEET FSHT030' t_'SHEET.CSV/*FCAL FCAL030/*FCONTACT FCON030/' ||,
+         '*EDCOUNTS EDCNT030 SAMPLE/FBENCH FBNCH030/FFRACT FFRAC030/FDRAW FDRAW030/FPAINT FPNT030/FVIEW FVIEW030' t_'WELCOME.RTF/' ||,
+         'TEXT TXT030' t_'LIST1.TXT/FDIFF FDIFF030' t_'LIST1.TXT' t_'LIST2.TXT/FSOUND FSND030' t_'CHIME.WAV/' ||,
+         'DEBASE DEBAS030/BACKER BACKR030/FARCHIVE FAR030/FMIDI FMID030 C:\APPS\FMIDI\DEMO.MID/TASKMAN TASKM030/'
+  'SETTING BACKDROP 15'                 /* EdCounts brings a desktop of its own: one sees through it */
+  n = 0; writer = 0
+  call own_copy t_'DIARY.ICS', 'FCAL.ICS'
+  call own_copy t_'PEOPLE.VCF', 'FCONTACT.VCF'
+  do while list <> ''
+    parse var list one '/' list
+    parse var one dir name args
+    own = left(dir, 1) = '*'; dir = strip(dir, 'L', '*')
+    path = app(dir name)
+    if path = '' then iterate
+    if dir = 'EDCOUNTS' then do         /* its sample, never the user's accounts */
+      args = own_copy(left(path, lastpos('\', path))'SAMPLE.EDC')
+      if args = '' then iterate
+    end
+    if own then path = own_copy(path)
+    if path = '' then iterate
+    id = start(path, args)
+    if id = 0 then iterate
+    if dir = 'EDWORD' then call delay 100
+    if dir = 'EDWORD' then writer = 1
+    call place id, SW * (.01 + .115 * (n // 5)), SH * (.04 + .1 * (n // 5) + .06 * (n % 5))
+    n = n + 1
+    if n = 6 then call say_ 'Programs made with SpIDE', 'More of them? There is room.', 'And each one is a program for the ST.'
+    if n = 12 then call say_ 'Programs made with SpIDE', 'I am running out of desk, not of memory.'
+    call delay 15
+  end
+  call say_ 'Programs made with SpIDE', 'That makes' n'. Would you like to see', 'all of them at once? So would I.'
+  call delay 80
+  'EXPOSE ALL' trunc(SW * .5) trunc(SH * .5)
+  call delay 80
   do t = 1 to 4
     v = word('1 7 4 9', t)
     'SETTING THEME' v
@@ -768,24 +998,144 @@ APPS_:
     call delay 150
   end
   'SETTING THEME' old.1
+  'SETTING BACKDROP' old.6
+  if writer then address 'EDWORD.1' 'QUIT FORCE'
   return
 
-PC_:
+PC_:                                    /* PC GEM under DOS in Doze, and in it Fbench and EdWord for the PC */
   if ~exists('C:\APPS\DOZE\C.IMG') then return
   call say_ 'A PC', 'This is a PC, inside an Atari, inside a Mac.', 'It looks rather cosy in there.'
   a = start('C:\APPS\DOZE\DOZE.PRG',, 15)
   call place a, SW * .1, SH * .08
   call delay 400
-  'TYPE gem'; 'KEY 1C0D'
+  call top a
+  call type_ 'gem'; 'KEY 1C0D'
   call say_ 'A PC', 'And that is GEM, on DOS, in GEM.', 'It is stationery all the way down.'
-  call delay 500
+  call delay 450
+  /* its disk, whose folders come in the upper window; an icon is 80 wide */
+  call pc_open 596, 106
+  call delay 100
+  call pc_open 222, 107                 /* FBENCH, the third */
+  call delay 100
+  call say_ 'A PC', 'Fbench is here, too, and measures how fast', 'a PC is that is not there.'
+  call pc_open 64, 107
+  call delay 400
+  call pc_menu 90, 49                   /* Tests: Run all tests */
+  call delay 700
+  'KEY 011B'
+  call delay 150
+  call pc_menu 38, 161                  /* File: Quit */
+  call delay 250
+  call pc_menu 38, 126                  /* File: Close goes back to the disk */
+  call delay 80
+  call pc_open 64, 107                  /* EDWORD, the first */
+  call delay 100
+  call say_ 'A PC', 'And EdWord. Same program, same dictionary,', 'another processor, and it has not noticed.'
+  call pc_open 64, 107
+  call delay 600
+  call type_ 'Hello from a PC. It has a word processor from an Atari.'
+  call delay 300
   return
 
-SOUND_:
+pc_open:                                /* an icon on the PC's desktop: click it, then File, Open */
+  parse arg px_, py_
+  call window a
+  'MOUSE' wx + px_ wy + py_ 500
+  call pc_press
+  call pc_menu 38, 49
+  return
+
+pc_menu:                                /* where the title is, and how far down the entry */
+  parse arg px_, py_
+  call window a
+  'MOUSE' wx + px_ wy + 30 400
+  call delay 50
+  'MOUSE' wx + px_ wy + py_ 250
+  call pc_press
+  return
+
+pc_press:                               /* Doze looks at the button only now and then */
+  call delay 35
+  'BUTTON DOWN'; call delay 25; 'BUTTON UP'
+  call delay 50
+  return
+
+SOUND_:                                 /* a module, then Bach, then both, and the mixer between them */
+  tunes = 'C:\TOUR\TUNE.MOD C:\APPS\FMUSE\TUNEZ\FAVOURITES\MODULES\ELEKTRIK_FUNK.MOD C:\APPS\FMUSE\MODULES\RISEUP.MOD'
+  player = 'C:\APPS\FMUSE\FMUS030.PRG'
+  if ~exists(player) then player = 'C:\APPS\FMUSE\FMUSE.PRG'
+  tune = ''
+  do t = words(tunes) to 1 by -1
+    if exists(word(tunes, t)) then tune = word(tunes, t)
+  end
+  mod = 0
+  if tune <> '' & exists(player) then do
+    call say_ 'Sound', 'FMUSE plays modules: the music of the', 'eighties, four voices and a lot of heart.'
+    mod = start(player, tune)
+    call place mod, SW * .04, SH * .08
+    call delay 100
+    if ~picture_() then do
+      'APP' mod; call delay 10
+      'MENU "Window" "Visualiser"'
+      call delay 40
+    end
+    'APP' mod; call delay 10
+    'MENU "Options" "Fourier"'
+    if picture_() then do
+      'WINDOW' h_ 'SIZE' trunc(SW * .56) trunc(SH * .56); call delay 10
+      'WINDOW' h_ 'MOVE' trunc(SW * .3) trunc(SH * .1)
+    end
+    call delay 200
+    call say_ 'Sound', 'And this is what it looks like, after', 'Monsieur Fourier has sorted it.'
+    call delay 450
+    address 'FMUSE.1' 'PAUSE'
+    call delay 40
+  end
   call say_ 'Sound', 'Bach, through the MIDI port.', 'He would have wanted a stapler.'
-  m = start('C:\APPS\MIXER\MIXER.APP'); call place m, SW * .55, SH * .15
-  a = start('C:\APPS\MIDI\MIDIPLAY.APP', 'C:\APPS\MIDI\PRELUDE.MID'); call place a, SW * .1, SH * .15
-  call delay 700
+  m = start('C:\APPS\MIXER\MIXER.APP'); call place m, SW * .03, SH * .34
+  a = start('C:\APPS\MIDI\MIDIPLAY.APP', 'C:\APPS\MIDI\PRELUDE.MID'); call place a, SW * .3, SH * .55
+  call delay 500
+  if mod = 0 then do; call delay 200; return; end
+  address 'FMUSE.1' 'PLAY'
+  call say_ 'Sound', 'Both at once. That takes a mixer,', 'and somebody without any hands.'
+  call delay 250
+  call top m
+  call slide_ 1, 256, 20
+  call delay 200
+  call slide_ 1, 20, 256
+  call delay 100
+  call slide_ 2, 256, 20
+  call delay 200
+  call slide_ 2, 20, 256
+  call delay 100
+  call say_ 'Sound', 'One goes, the other comes. I believe', 'that is called being a DJ.'
+  call slide_ 0, 256, 60
+  call delay 60
+  call slide_ 0, 60, 256
+  call delay 150
+  return
+
+picture_:                               /* FMUSE's visualiser is open: h_ */
+  'WINDOWS'; wl_ = result; h_ = 0
+  do while wl_ <> ''
+    parse var wl_ one_ (nl) wl_
+    if word(one_, 2) <> mod then iterate
+    do k_ = 1 to 5
+      if pos(word('Fourier Mountains Echoes Sparks Voices', k_), one_) > 0 then h_ = word(one_, 1)
+    end
+  end
+  return h_ > 0
+
+slide_:                                 /* a slider of the mixer, from there to there (0 to 256): see mixer.c */
+  parse arg n_, v1_, v2_
+  call window m
+  y_ = wy + wh - 234 + n_ * 24 + 12
+  if n_ > 0 then y_ = y_ + 8
+  x_ = wx + 1 + 17 * 8 + 4
+  'MOUSE' x_ + trunc(120 * v1_ / 256) y_ 400
+  'BUTTON DOWN'
+  'MOUSE' x_ + trunc(120 * v2_ / 256) y_ 1800
+  'BUTTON UP'
   return
 
 GAMES_:                                 /* disks of the user's own: C:\TOUR\GAME1.ST to GAME4.ST, and what SPECS has */

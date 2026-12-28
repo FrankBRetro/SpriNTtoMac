@@ -54,6 +54,17 @@ static void run_engine(void)
 		NSLog(@"MIDI: %@", e.localizedDescription);
 }
 
+static float loud = 1;                  /* as the mixer says */
+
+void mac_midi_volume(int v)
+{
+	dispatch_async(dispatch_get_main_queue(), ^{
+		loud = v / 256.0f;
+		if (engine)
+			engine.mainMixerNode.outputVolume = loud;
+	});
+}
+
 static void start_synth(void)
 {
 	AudioComponentDescription d = { kAudioUnitType_MusicDevice, kAudioUnitSubType_DLSSynth,
@@ -70,6 +81,7 @@ static void start_synth(void)
 	}
 	[engine attachNode:synth];
 	[engine connect:synth to:engine.mainMixerNode format:nil];
+	engine.mainMixerNode.outputVolume = loud;
 	run_engine();
 	/* headphones came or went */
 	[NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification

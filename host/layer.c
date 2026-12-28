@@ -40,6 +40,10 @@ enum
 	MV_FLY = 53,            /* base, id, 0 it will hide, 1 it will be there again: see fly(); */
 	                        /* 2, 3: the same, but over the nearest edge */
 	MV_BORN = 58,           /* process, x << 16 | y: the first window of this one grows from there */
+	MV_LENS = 108,          /* window, how (SEE_xxx), half its width, its middle x << 16 | y from the window's */
+	                        /* corner, how much it magnifies * 256, ms: it is a glass; no width: not any more */
+	MV_BEHIND = 107,        /* picture, bytes a line, x << 16 | y; base, x << 16 | y, w << 16 | h, how opaque, */
+	                        /* the screen's w << 16 | h: see behind() */
 	MV_STILL = 106,         /* window, 1: its program draws all of it again, 0: it is ready */
 	MV_GPU = 104,           /* address: how busy the GPU is, 48 bytes: see gpu_use() */
 	MV_LETTER = 102,        /* MACOP: a letter of the system font; returns 0: draw it as always */
@@ -777,6 +781,8 @@ static void fly(SCREEN *s, int id, bool back, bool slide)
 		slides(f, s, before);
 }
 
+static bool has_look(const LAYER *l);
+
 /* programs that have been started just now, and where: their first window comes from there */
 static struct { short x, y; bool waits; } born[PIDS];
 
@@ -788,6 +794,8 @@ static void grow(SCREEN *s, const LAYER *l)
 	if (l->pid <= 0 || l->pid >= PIDS || !born[l->pid].waits || l->id >= DIALOG || !l->p)
 		return;
 	born[l->pid].waits = false;
+	if (has_look(l))                /* what it shows is what is below it there: no picture to fly */
+		return;
 	for (i = 0; !f && i < FLIES; i++)
 		if (!flies[i].state)
 			f = &flies[i];
@@ -1022,6 +1030,7 @@ static uint32_t system_letter(uint32_t op);
 /* three longs: microseconds for windows, 3D and the live picture; the time now, in microseconds;
  * a long that is 0; the name, 28 letters */
 static uint32_t still(int id, bool on);
+static uint32_t new_look(const uint32_t *a);
 static uint32_t gpu_use(uint32_t at)
 {
 	uint8_t *p = memory(at, 48);
@@ -1047,6 +1056,45 @@ static uint32_t gpu_use(uint32_t at)
 	return 1;
 }
 
+/*
+ * The desktop's picture is seen through the background of a program.  A place where something
+ * live is shown (live.h) cannot be mixed: it is seen as it is.
+ */
+static uint32_t behind(const uint32_t *a)
+{
+	int sx = (int16_t)(a[2] >> 16), sy = (int16_t)a[2], x = (int16_t)(a[4] >> 16), y = (int16_t)a[4];
+	int w = (int)(a[5] >> 16), h = (int)(a[5] & 0xffff), of = (int)a[6] * 256 / 100, i, k, sw, sh;
+	uint8_t *d;
+	const uint8_t *s;
+
+	sw = (int)(a[7] >> 16);
+	sh = (int)(a[7] & 0xffff);
+	if (x < 0 || y < 0 || sx < 0 || sy < 0 || w <= 0 || h <= 0 || x + w > sw || y + h > sh || of < 0 || of > 256)
+		return 0;
+	d = memory(a[3], (int64_t)sw * sh * 4);
+	s = memory(a[0], (int64_t)a[1] * (sy + h));
+	if (!d || !s || (int64_t)(sx + w) * 4 > a[1])
+		return 0;
+	for (; h > 0; h--, y++, sy++)
+	{
+		uint8_t *to = d + ((size_t)y * sw + x) * 4;
+		const uint8_t *from = s + (size_t)sy * a[1] + sx * 4;
+
+		for (i = 0; i < w; i++, to += 4, from += 4)
+		{
+			if (LIVE_MARK(from[0]))
+			{
+				memcpy(to, from, 4);
+				continue;
+			}
+			to[0] = 0;
+			for (k = 1; k < 4; k++)
+				to[k] = (uint8_t)((to[k] * of + from[k] * (256 - of)) >> 8);
+		}
+	}
+	return 1;
+}
+
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 {
 	uint32_t a[6];
@@ -1056,6 +1104,22 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	if (what == MV_GPU)
 	{
 		*ret = gpu_use(STMemory_ReadLong(stack));
+		return true;
+	}
+	if (what == MV_LENS)
+	{
+		for (i = 0; i < 6; i++)
+			a[i] = STMemory_ReadLong(stack + 4 * (unsigned)i);
+		*ret = new_look(a);
+		return true;
+	}
+	if (what == MV_BEHIND)
+	{
+		uint32_t b[8];
+
+		for (i = 0; i < 8; i++)
+			b[i] = STMemory_ReadLong(stack + 4 * (unsigned)i);
+		*ret = behind(b);
 		return true;
 	}
 	if (what == MV_STILL)
@@ -2760,6 +2824,105 @@ static FRAMED *frame_of(const SCREEN *s, const LAYER *l)
 	return f;
 }
 
+/* ---- windows that are magnifying glasses: px_lens() ---- */
+
+#define GLASSES 32
+static struct { int id, pid, how, r, x, y; float zoom, t; } looks[GLASSES];
+
+static uint32_t new_look(const uint32_t *a)
+{
+	int i, me = who(), at = -1;
+
+	for (i = 0; i < GLASSES; i++)
+	{
+		if (looks[i].r && looks[i].id == (int)a[0] && looks[i].pid == me)
+		{
+			at = i;
+			break;
+		}
+		if (!looks[i].r)
+			at = i;
+	}
+	if ((int)a[2] <= 0 || (int)a[2] > 1000 || (int)a[1] < 0 || (int)a[1] >= SEE_WAYS)
+	{
+		if (i < GLASSES)
+			looks[i].r = 0;
+		return (int)a[2] <= 0;
+	}
+	if (at < 0)
+		return 0;
+	looks[at].id = (int)a[0];
+	looks[at].pid = me;
+	looks[at].how = (int)a[1];
+	looks[at].x = (int16_t)(a[3] >> 16);
+	looks[at].y = (int16_t)a[3];
+	looks[at].zoom = a[4] < 256 ? 1.0f : a[4] > 16 * 256 ? 16.0f : (float)a[4] / 256.0f;
+	looks[at].t = (float)(a[5] % 3600000) / 1000.0f;
+	looks[at].r = (int)a[2];
+	return 1;
+}
+
+/* false: this window is none.  room: for the picture of what is below, so many bytes */
+static bool has_look(const LAYER *l)
+{
+	int i;
+
+	for (i = 0; i < GLASSES; i++)
+		if (looks[i].r && looks[i].id == l->id && looks[i].pid == l->pid)
+			return true;
+	return false;
+}
+
+static bool look_of(const LAYER *l, int width, int height, int top, STEP *o)
+{
+	int i;
+
+	for (i = 0; i < GLASSES; i++)
+		if (looks[i].r && looks[i].id == l->id && looks[i].pid == l->pid)
+			break;
+	if (i == GLASSES)
+		return false;
+	memset(o, 0, sizeof(*o));
+	o->width = width;
+	o->height = height;
+	o->x1 = l->x < 0 ? 0 : l->x;
+	o->y1 = l->y < top ? top : l->y;
+	o->x2 = l->x + l->w > width ? width : l->x + l->w;
+	o->y2 = l->y + l->h > height ? height : l->y + l->h;
+	o->bx = o->x1;
+	o->by = o->y1;
+	o->bpitch = (o->x2 - o->x1) * 2;
+	o->bh = (o->y2 - o->y1) * 2;
+	o->along = looks[i].how;
+	o->g[0] = (float)(l->x + looks[i].x);
+	o->g[1] = (float)(l->y + looks[i].y);
+	o->g[2] = (float)looks[i].r;
+	o->g[3] = looks[i].zoom;
+	o->g[4] = looks[i].t;
+	return o->bpitch > 0 && o->bh > 0;
+}
+
+static void look(const LAYER *l, uint32_t *out, int width, int height, int top)
+{
+	STEP o;
+	uint32_t *p;
+	int x, y;
+
+	if (!look_of(l, width, height, top, &o))
+		return;
+	p = malloc((size_t)o.bpitch * o.bh * 4);
+	if (!p)
+		return;
+	o.base = 1;                     /* (what is finer is only for the GPU) */
+	for (y = 0; y < o.bh / 2; y++)
+		for (x = 0; x < o.bpitch / 2; x++)
+			px_finer(x, y, &o, out, NULL, p);
+	for (y = o.y1; y < o.y2; y++)
+		for (x = o.x1; x < o.x2; x++)
+			px_lens(x, y, &o, out, p, NULL);
+	free(p);
+}
+
 static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int height, bool all_of_it, bool above)
 {
 	int x1 = l->x, y1 = l->y, x2 = l->x + l->w, y2 = l->y + l->h, x, y;
@@ -2774,6 +2937,8 @@ static void one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int h
 
 	if (!l->p)
 		return;
+	if (l->id > 0 && l->id < DIALOG && !above)
+		look(l, out, width, height, all_of_it ? 0 : s->dy);
 	if (bar && l->tint)
 		base = base_light(l);
 	if (bar && l->theme & 0xff && (f = frame_of(s, l)))
@@ -3605,6 +3770,25 @@ static void gpu_glass(uint32_t base, const LAYER *l, const LIST *list, STEP o, u
 	go(GPU_GLASS, &o, out, l->p, l->f, notes, t, a);
 }
 
+static void gpu_look(const LAYER *l, uint32_t *out, int width, int height, int top)
+{
+	STEP o, f;
+	uint32_t *p;
+
+	if (!look_of(l, width, height, top, &o))
+		return;
+	o.dots = now_dots;
+	o.colour = now_colour;
+	o.stamp = stamp;
+	p = some((size_t)o.bpitch * o.bh * 4);
+	f = o;
+	f.x1 = f.y1 = 0;
+	f.x2 = o.bpitch / 2;
+	f.y2 = o.bh / 2;
+	go(GPU_FINER, &f, out, notes, p, NULL, NULL, NULL);
+	go(GPU_LENS, &o, out, p, notes, NULL, NULL, NULL);
+}
+
 static void gpu_one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, int height, bool all_of_it, bool above)
 {
 	int x1 = l->x, y1 = l->y, x2 = l->x + l->w, y2 = l->y + l->h, top = all_of_it ? 0 : s->dy;
@@ -3627,6 +3811,8 @@ static void gpu_one(const SCREEN *s, const LAYER *l, uint32_t *out, int width, i
 	o.dots = now_dots;
 	o.colour = now_colour;
 	o.stamp = stamp;
+	if (l->id > 0 && l->id < DIALOG && !above)
+		gpu_look(l, out, width, height, top);
 	end = l->tw < l->w ? l->x + l->tw : x2;
 	if (bar && l->tint)
 		base = base_light(l);
@@ -3947,5 +4133,6 @@ void layer_reset(void)
 	for (i = 0; i < SCREENS; i++)
 		if (screen[i])
 			all(screen[i]->base, 0, -1, 0);
+	memset(looks, 0, sizeof(looks));
 	running = 0;
 }

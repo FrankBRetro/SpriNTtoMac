@@ -166,6 +166,7 @@ static bool RETRO_CALLCONV cb_environment(unsigned cmd, void *data)
 
 static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
+	static bool panelled;           /* the last one had a panel on it */
 	const uint8_t *src = data;
 	size_t i, n = (size_t)w * h;
 	unsigned y;
@@ -188,10 +189,31 @@ static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, si
 			h = (unsigned)bh;
 			pitch = (size_t)w * 4;
 			n = (size_t)w * h;
-			if (small_same && picture && pic_w == bw && pic_h == bh)
+			if (small_same && !spread_panel() && !panelled && picture && pic_w == bw && pic_h == bh)
 			{
 				next_s = 1;
 				return;
+			}
+		}
+		/* Alternate-Tab on a screen of the ST */
+		panelled = spread_panel();
+		if (panelled)
+		{
+			static uint32_t *whole;
+			static size_t room;
+
+			if (n > room)
+			{
+				free(whole);
+				whole = malloc(n * 4);
+				room = whole ? n : 0;
+			}
+			if (room)
+			{
+				for (y = 0; y < h; y++)
+					memcpy(whole + (size_t)y * w, src + y * pitch, (size_t)w * 4);
+				src = (const uint8_t *)spread_over(whole, (int)w, (int)h, next_s > 0 ? next_s : 1);
+				pitch = (size_t)w * 4;
 			}
 		}
 	}
@@ -479,6 +501,8 @@ static void take_events(void)
 				atari_key(e.a, e.b);
 			break;
 		case EV_KEYS_UP:
+			spread_key(0x38, false);
+			spread_key(0x2a, false);
 			for (i = 1; i < 128; i++)
 				atari_key(i, false);
 			button[0] = button[1] = false;

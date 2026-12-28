@@ -20,7 +20,7 @@ static id<MTLCommandQueue> queue, screen_queue;
 static id<MTLComputePipelineState> program[GPU_STEPS];
 static id<MTLRenderPipelineState> show;
 static NSString *const name[GPU_STEPS] =
-	{ @"plain", @"smaller", @"across", @"downwards", @"glass", @"bar", @"twice", @"once", @"fly", @"keep", @"water", @"live" };
+	{ @"plain", @"smaller", @"across", @"downwards", @"glass", @"bar", @"twice", @"once", @"fly", @"keep", @"water", @"live", @"finer", @"lens" };
 
 /* ---- memory ---- */
 

@@ -1,0 +1,8 @@
+Month,Staples,Paper,Coffee,Sum
+January,410,2200,96,=B2+C2+D2
+February,385,1950,88,=B3+C3+D3
+March,512,2610,120,=B4+C4+D4
+April,467,2075,101,=B5+C5+D5
+May,498,2330,117,=B6+C6+D6
+June,530,2480,125,=B7+C7+D7
+Total,=SUM(B2:B7),=SUM(C2:C7),=SUM(D2:D7),=SUM(E2:E7)

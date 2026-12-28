@@ -87,6 +87,7 @@ static void front_midi(int port, const uint8_t *m, int n, int64_t after)
 	memcpy(note[notes_in++ % 64].m, m, (size_t)n);
 }
 
+static void front_instruments(int v) { fprintf(stderr, "instruments: %d\n", v); }
 static void front_listen(int port, bool on) { (void)port; (void)on; }
 
 static void through(const int16_t *s, int n)
@@ -255,7 +256,7 @@ int main(int argc, char **argv)
 	clock_t t = clock();
 	long frames = 0;
 
-	static const SOUND_FRONT front = { front_record, front_device, front_choose, front_midi, front_listen };
+	static const SOUND_FRONT front = { front_record, front_device, front_choose, front_midi, front_listen, front_instruments };
 
 	host_sound_front(&front);
 	host_sound_in_state(1);

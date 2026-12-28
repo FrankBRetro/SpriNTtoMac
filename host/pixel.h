@@ -670,6 +670,292 @@ FN void px_water(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *from,
 	out[y * o->width + x] = a;
 }
 
+/*
+ * ---- a magnifying glass: a window that shows what is below it in another way ----
+ *
+ * px_finer() first takes what is there out of the picture, with the finer parts of each pixel:
+ * from bx,by, bpitch x bh quarters.  So the glass sees all that the display could show, and
+ * what it shows is as fine again: another glass above it finds that, and magnifies it further.
+ * base: there are no finer parts
+ */
+FN void px_finer(int x, int y, FIX STEP *o, DEV const uint *out, DEV const uint *note, DEV uint *to)
+{
+	int i = (y + o->by) * o->width + x + o->bx, k;
+	uint v = out[i];
+
+	for (k = 0; k < 4; k++)
+		to[(y * 2 + (k >> 1)) * o->bpitch + x * 2 + (k & 1)] =
+			!o->base && o->dots > 1 && note[i * NOTE] == o->stamp && note[i * NOTE + 1] == v ? note[i * NOTE + 2 + k] : v;
+}
+
+typedef struct
+{
+	float r, g, b;
+} TONE;
+
+/* g[]: the middle of the glass, half its width, how much it magnifies, the time in seconds */
+enum { SEE_AS_IT_IS, SEE_BLOCKS, SEE_SOFT, SEE_SHARP, SEE_RELIEF, SEE_EDGES, SEE_INVERTED, SEE_TUBE, SEE_DOTS, SEE_WATER, SEE_WAYS };
+
+FN float f_least(float a, float b) { return a < b ? a : b; }
+FN float f_most(float a, float b)  { return a > b ? a : b; }
+FN float f_part(float v)           { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
+FN float f_down(float v)           { int i = (int)v; return (float)(v < (float)i ? i - 1 : i); }
+
+FN TONE px_tone(float r, float g, float b)
+{
+	TONE t;
+
+	t.r = r;
+	t.g = g;
+	t.b = b;
+	return t;
+}
+
+FN TONE px_to(TONE a, TONE b, float part)
+{
+	return px_tone(a.r + (b.r - a.r) * part, a.g + (b.g - a.g) * part, a.b + (b.b - a.b) * part);
+}
+
+FN float px_grey(TONE t) { return t.r * 0.3f + t.g * 0.59f + t.b * 0.11f; }
+
+FN uint px_dot(FIX STEP *o, DEV const uint *p, int x, int y)
+{
+	x = x < 0 ? 0 : x >= o->bpitch ? o->bpitch - 1 : x;
+	y = y < 0 ? 0 : y >= o->bh ? o->bh - 1 : y;
+	return p[y * o->bpitch + x];
+}
+
+/* at a place of the screen, also between its pixels */
+FN TONE px_at(FIX STEP *o, DEV const uint *p, float x, float y)
+{
+	float u = (x - (float)o->bx) * 2.0f - 0.5f, v = (y - (float)o->by) * 2.0f - 0.5f;
+	float iu = f_down(u), iv = f_down(v), s[4];
+	int a = (int)iu, b = (int)iv, k;
+	uint c[4];
+	TONE t = px_tone(0.0f, 0.0f, 0.0f);
+
+	u -= iu;
+	v -= iv;
+	c[0] = px_dot(o, p, a, b);
+	c[1] = px_dot(o, p, a + 1, b);
+	c[2] = px_dot(o, p, a, b + 1);
+	c[3] = px_dot(o, p, a + 1, b + 1);
+	s[0] = (1.0f - u) * (1.0f - v);
+	s[1] = u * (1.0f - v);
+	s[2] = (1.0f - u) * v;
+	s[3] = u * v;
+	for (k = 0; k < 4; k++)
+	{
+		t.r += (float)(c[k] >> 16 & 255u) * s[k];
+		t.g += (float)(c[k] >> 8 & 255u) * s[k];
+		t.b += (float)(c[k] & 255u) * s[k];
+	}
+	return t;
+}
+
+/* what the glass makes of x,y; d is from one pixel that one sees to the next, below the glass */
+FN TONE px_seen(FIX STEP *o, DEV const uint *p, float x, float y, float d, float sx, float sy)
+{
+	TONE t, a, b, c, e;
+	float u, v, w, q;
+	int i, k;
+
+	switch (o->along)
+	{
+	case SEE_SOFT:
+		t = px_tone(0.0f, 0.0f, 0.0f);
+		u = 0.0f;
+		for (k = -3; k <= 3; k++)
+			for (i = -3; i <= 3; i++)
+			{
+				w = F_EXP(-0.16f * (float)(i * i + k * k));
+				a = px_at(o, p, x + (float)i * 1.6f, y + (float)k * 1.6f);
+				t = px_tone(t.r + a.r * w, t.g + a.g * w, t.b + a.b * w);
+				u += w;
+			}
+		return px_tone(t.r / u, t.g / u, t.b / u);
+	case SEE_SHARP:
+	case SEE_RELIEF:
+	case SEE_EDGES:
+		d = f_most(d, 0.5f);
+		t = px_at(o, p, x, y);
+		a = px_at(o, p, x - d, y);
+		b = px_at(o, p, x + d, y);
+		c = px_at(o, p, x, y - d);
+		e = px_at(o, p, x, y + d);
+		if (o->along == SEE_SHARP)
+		{
+			u = 1.1f;
+			return px_tone(t.r + (4.0f * t.r - a.r - b.r - c.r - e.r) * u, t.g + (4.0f * t.g - a.g - b.g - c.g - e.g) * u,
+			               t.b + (4.0f * t.b - a.b - b.b - c.b - e.b) * u);
+		}
+		u = px_grey(b) - px_grey(a);
+		v = px_grey(e) - px_grey(c);
+		if (o->along == SEE_RELIEF)
+		{
+			w = 138.0f - (u + v) * 0.9f;
+			return px_tone(w * 1.02f, w, w * 0.92f);
+		}
+		w = F_SQRT(u * u + v * v);
+		q = w > 0.5f ? 1.0f / w : 0.0f;
+		w = f_least(f_most(w - 9.0f, 0.0f) * 2.4f, 255.0f);
+		u = u * q * 0.5f + 0.5f;
+		v = v * q * 0.5f + 0.5f;
+		return px_tone(w * (0.25f + 0.75f * u), w * (0.35f + 0.65f * v), w * (1.0f - 0.6f * u * v));
+	case SEE_INVERTED:
+		t = px_at(o, p, x, y);
+		return px_tone(255.0f - t.r, 255.0f - t.g, 255.0f - t.b);
+	case SEE_TUBE:
+		/* three colours beside each other, and dark lines in between */
+		t = px_at(o, p, x, y);
+		u = sx * 0.5f;
+		u = (u - f_down(u)) * 3.0f;
+		v = sy * 0.3333333f;
+		v = v - f_down(v);
+		w = 1.55f - 1.5f * (v - 0.5f) * (v - 0.5f) * 4.0f * 0.75f;
+		return px_tone(t.r * w * (u < 1.0f ? 1.25f : 0.62f), t.g * w * (u >= 1.0f && u < 2.0f ? 1.25f : 0.62f),
+		               t.b * w * (u >= 2.0f ? 1.25f : 0.62f));
+	case SEE_DOTS:
+		/* as in a comic: the darker, the larger */
+		u = (sx + sy) * 0.17677670f;
+		v = (sx - sy) * 0.17677670f;
+		w = f_down(u) + 0.5f;
+		q = f_down(v) + 0.5f;
+		u -= w;
+		v -= q;
+		/* the middle of this dot, below the glass */
+		a = px_at(o, p, x + ((w + q) * 2.8284271f - sx) * d, y + ((w - q) * 2.8284271f - sy) * d);
+		w = 1.0f - px_grey(a) / 255.0f;
+		w = F_SQRT(w) * 0.72f - F_SQRT(u * u + v * v);
+		q = f_most(a.r, f_most(a.g, a.b)) + 1.0f;
+		t = px_tone(a.r * 200.0f / q, a.g * 200.0f / q, a.b * 200.0f / q);
+		return px_to(px_tone(255.0f, 250.0f, 232.0f), t, f_part(w * 6.0f + 0.5f));
+	}
+	return px_at(o, p, x, y);
+}
+
+FN TONE px_lens_one(FIX STEP *o, DEV const uint *p, float x, float y, uint was)
+{
+	float r = o->g[2], dx = (x - o->g[0]) / r, dy = (y - o->g[1]) / r, far, d, u, v, w, k, tx, ty;
+	float soft = r * 2.0f;          /* an edge is one quarter wide */
+	TONE t = px_tone((float)(was >> 16 & 255u), (float)(was >> 8 & 255u), (float)(was & 255u)), a;
+
+	far = F_SQRT(dx * dx + dy * dy);
+	/* the handle goes to the lower right: u along it, v across */
+	u = (dx + dy) * 0.70710678f;
+	v = (dy - dx) * 0.70710678f;
+	/* the shadow of both */
+	tx = u - 0.09f < 1.05f ? 1.05f : u - 0.09f > 2.36f ? 2.36f : u - 0.09f;
+	w = F_SQRT((u - 0.09f - tx) * (u - 0.09f - tx) + v * v) - 0.09f;
+	d = F_SQRT((dx - 0.05f) * (dx - 0.05f) + (dy - 0.08f) * (dy - 0.08f)) - 1.04f;
+	w = f_most(f_least(w, d), 0.0f);
+	w = 1.0f - f_part(w * 7.0f);
+	t = px_to(t, px_tone(0.0f, 0.0f, 0.0f), w * w * 0.36f);
+	/* the handle */
+	tx = u < 1.05f ? 1.05f : u > 2.36f ? 2.36f : u;
+	k = u < 1.3f ? 0.062f : 0.108f - (u - 2.0f) * (u - 2.0f) * 0.05f;
+	d = F_SQRT((u - tx) * (u - tx) + v * v);
+	w = f_part((k - d) * soft + 0.5f);
+	if (w > 0.0f)
+	{
+		ty = v / k;
+		d = f_part(1.0f - ty * ty);
+		d = 0.35f + 0.65f * F_SQRT(d);
+		a = u < 1.3f ? px_tone(226.0f, 190.0f, 104.0f)
+		             : px_tone(118.0f + 9.0f * F_SIN(u * 46.0f + v * 30.0f), 58.0f + 6.0f * F_SIN(u * 46.0f + v * 30.0f), 30.0f);
+		k = f_part(1.0f - (ty + 0.42f) * (ty + 0.42f) * 14.0f) * 95.0f;
+		t = px_to(t, px_tone(a.r * d + k, a.g * d + k, a.b * d + k * 0.9f), w);
+	}
+	/* the glass */
+	w = f_part((1.0f - far) * soft + 0.5f);
+	if (w > 0.0f)
+	{
+		k = far * far;
+		k = 1.0f / o->g[3] + (1.0f - 1.0f / o->g[3]) * k * k * k * 0.45f;       /* its edge bends more */
+		tx = dx * r;
+		ty = dy * r;
+		if (o->along == SEE_BLOCKS)
+		{
+			tx = (f_down(tx / 9.0f) + 0.5f) * 9.0f;
+			ty = (f_down(ty / 9.0f) + 0.5f) * 9.0f;
+		}
+		if (o->along == SEE_WATER)
+		{
+			d = F_SIN(far * 21.0f - o->g[4] * 6.0f) * (1.0f - far * far) * 7.0f / (far + 0.12f);
+			tx += dx * d;
+			ty += dy * d;
+		}
+		a = px_seen(o, p, o->g[0] + tx * k, o->g[1] + ty * k, k, dx * r, dy * r);
+		if (o->along == SEE_BLOCKS)
+		{
+			/* each is a small tile */
+			u = dx * r - tx;
+			v = dy * r - ty;
+			d = u < -3.6f || v < -3.6f ? 34.0f : u > 3.6f || v > 3.6f ? -34.0f : 0.0f;
+			a = px_tone(a.r + d, a.g + d, a.b + d);
+		}
+		d = far * far;
+		d = 1.0f - 0.42f * d * d * d * d;
+		a = px_tone(a.r * d, a.g * d, a.b * d);
+		/* the window that is mirrored in it, and a little light from below */
+		d = F_SQRT((dx + 0.16f) * (dx + 0.16f) + (dy + 0.2f) * (dy + 0.2f));
+		d = f_part((d - 0.60f) * 5.0f) * f_part((0.93f - far) * 12.0f) * f_part((-0.35f - dx - dy) * 2.2f);
+		d = d * 0.42f + f_part(far - 0.55f) * f_part(dx + dy) * 0.16f;
+		a = px_to(a, px_tone(255.0f, 255.0f, 255.0f), d);
+		t = px_to(t, a, w);
+	}
+	/* the ring of brass around it */
+	d = far - 1.03f;
+	w = f_part((0.055f - (d < 0.0f ? -d : d)) * soft + 0.5f);
+	if (w > 0.0f)
+	{
+		k = d / 0.055f;
+		k = k < -1.0f ? -1.0f : k > 1.0f ? 1.0f : k;
+		/* how far it looks towards the light, at the upper left */
+		d = 0.62f - (dx + dy * 1.3f) / f_most(far, 0.1f) * k * 0.36f;
+		u = f_part(1.0f - (k + 0.3f) * (k + 0.3f) * 6.0f) * f_part(0.3f - (dx + dy) * 0.5f) * 110.0f;
+		t = px_to(t, px_tone(236.0f * d + u, 196.0f * d + u, 108.0f * d + u), w);
+	}
+	return t;
+}
+
+FN uint px_byte(float v) { return v <= 0.0f ? 0u : v >= 255.0f ? 255u : (uint)(v + 0.5f); }
+
+FN void px_lens(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DEV uint *note)
+{
+	DEV uint *d = out + y * o->width + x, *n = note + (y * o->width + x) * NOTE;
+	uint rb = 0x20002u, g = 2u, v, was;
+	int k;
+	TONE t;
+
+	/* far away from it nothing changes, and there may be finer letters */
+	{
+		float dx = (float)x + 0.5f - o->g[0], dy = (float)y + 0.5f - o->g[1], r = o->g[2];
+		float u = (dx + dy) * 0.70710678f, w = (dy - dx) * 0.70710678f;
+
+		if (dx * dx + dy * dy > r * r * 1.9f && !(u > 0.0f && u < r * 2.72f && w > r * -0.3f && w < r * 0.3f))
+			return;
+	}
+	for (k = 0; k < 4; k++)
+	{
+		was = px_dot(o, p, (x - o->bx) * 2 + (k & 1), (y - o->by) * 2 + (k >> 1));
+		t = px_lens_one(o, p, (float)x + 0.25f + 0.5f * (float)(k & 1), (float)y + 0.25f + 0.5f * (float)(k >> 1), was);
+		v = px_byte(t.r) << 16 | px_byte(t.g) << 8 | px_byte(t.b);
+		rb += v & 0xff00ffu;
+		g += v >> 8 & 0xffu;
+		if (!o->base)
+			n[2 + k] = 0xff000000u | v;
+	}
+	v = 0xff000000u | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
+	*d = v;
+	if (o->base)
+		return;
+	n[0] = o->stamp;
+	n[1] = v;
+	if (o->dots < 2)
+		n[2] = v;
+}
+
 /* ---- the finished picture with the finer letters ---- */
 
 /* twice as wide and high */

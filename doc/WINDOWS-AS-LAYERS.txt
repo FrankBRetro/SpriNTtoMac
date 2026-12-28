@@ -129,3 +129,31 @@ if one is the last in the queue, there is no second one.
 
 Example: PULSE.APP (sprint/acc/pulse.c): 3, 0x01ff, 0xcb00.  (+ 2 is the same as
 Haiku's number.)
+
+
+PROGRAMS WITH A DESKTOP OF THEIR OWN
+
+A program that sets its own background (WF_NEWDESK), as EdCounts does, hides the picture
+of the desktop.  "Backgrounds" in the panel "Screens" (setting 18; "SETTING BACKDROP n" for
+STREX) says how solid it is, 10 to 100.  Below 100 the picture is seen through the root of
+the program's tree; its icons are drawn on top as always.  The program need not know.  The
+desktop's own icons are not shown there, as the clicks belong to the program.  This is for
+workspaces with 32 bits and layers.
+
+A MAGNIFYING GLASS
+==================
+
+MV_LENS (108) of the native feature makes a round part of a window a glass: it shows what is
+below that window, larger.  Parameters:
+
+  window
+  way             0 as it is, 1 blocks, 2 soft, 3 sharp, 4 relief, 5 edges, 6 inverted,
+                  7 a television, 8 dots, 9 water
+  half of its width; 0: no glass any more
+  its middle, from the corner of the window: x << 16 | y
+  how much larger, times 256 (up to 16)
+  the time in milliseconds, for the water
+
+Letters that are finer than the pixels stay so in the glass, on the GPU.  Two glasses above
+each other work: the upper one enlarges what the lower one shows.  The sums are px_lens() in
+host/pixel.h; the program is apps/demos/loupe.c, LOUPE.APP [way [how much larger]].

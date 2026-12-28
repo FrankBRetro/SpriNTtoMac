@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <string.h>
 #include "midi.h"
+#include "audio.h"
 
 #define EXCLUSIVE 65536         /* the longest system exclusive message */
 /* the instruments of an MT-32, as numbers of General MIDI that sound like them */
@@ -92,6 +93,7 @@ static int length(uint8_t first)
 static void whole(void)
 {
 	midi_instrument(message, have);
+	audio_note(message, have);
 	if (send && have)
 		send(message, have);
 	have = 0;

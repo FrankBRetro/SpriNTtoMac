@@ -6,7 +6,7 @@ CFLAGS  = -m68030 -m68881 -O2 -fomit-frame-pointer -ffast-math -fno-builtin -Wal
 LIBM    = -lm
 DRIVE   = ../../drive
 GL      = teapots.app flight.app planet.app galaxy.app scenes.app procs.app
-ALL     = teapot.app shapes.app plasma.app fire.app water.app lines.app $(GL)
+ALL     = teapot.app shapes.app plasma.app fire.app water.app lines.app loupe.app $(GL)
 THREADS = crew.c ../threads/sprthrd.c ../threads/sprthrd.S
 SPRGL   = ../sprgl/sprgl.c gltools.c soft3d.c $(THREADS)
 HEADS   = demo.h fpu.h soft3d.h crew.h pot.h gltools.h ../sprgl/sprgl.h ../sprgl/sprglop.h
@@ -21,6 +21,9 @@ shapes.app flight.app planet.app galaxy.app scenes.app procs.app: %.app: %.c dem
 
 plasma.app fire.app water.app lines.app: %.app: %.c demo.c $(HEADS)
 	$(CC) $(CFLAGS) -s -o $@ $*.c demo.c -lgem
+
+loupe.app: loupe.c
+	$(CC) -m68030 -O2 -fomit-frame-pointer -Wall -s -o $@ loupe.c -lgem
 
 install: all
 	mkdir -p $(DRIVE)/DEMOS

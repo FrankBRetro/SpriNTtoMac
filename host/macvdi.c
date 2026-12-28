@@ -12,6 +12,7 @@
  * writes to the screen itself so finds what it expects.
  */
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include "main.h"
 #include "configuration.h"
@@ -1362,10 +1363,41 @@ static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale);
 
 bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
 {
+	/*
+	 * Where the windows are put together without graphics hardware, this is the thread of a
+	 * processor.  One picture that takes long is shown for as long again, so that at least
+	 * half of the time is left for the programs.
+	 */
+	static struct { uint32_t *pixels, base; int w, h, scale, planes, sw, sh; int64_t took, end; } last;
+	struct timespec ts;
+	int64_t t;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	t = ts.tv_sec * 1000000000LL + ts.tv_nsec;
+	if ((!gpu || gpu_stop) && last.pixels && last.took > 10000000 && last.sw == show.width && last.sh == show.height && t - last.end < last.took && last.base == show.base && last.planes == show.planes)
+	{
+		*pixels = last.pixels;
+		*width = last.w;
+		*height = last.h;
+		*scale = last.scale;
+		return true;
+	}
+	last.pixels = NULL;
 	if (!all_of_it(pixels, width, height, scale))
 		return false;
 	usage_add(USE_PICTURES, 1);
 	*pixels = spread_over(*pixels, *width, *height, *scale);
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	last.end = ts.tv_sec * 1000000000LL + ts.tv_nsec;
+	last.took = last.end - t;
+	last.pixels = *pixels;
+	last.base = show.base;
+	last.planes = show.planes;
+	last.sw = show.width;
+	last.sh = show.height;
+	last.w = *width;
+	last.h = *height;
+	last.scale = *scale;
 	return true;
 }
 

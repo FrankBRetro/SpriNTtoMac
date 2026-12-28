@@ -38,6 +38,24 @@ The workspace menu at the top right shows them side by side: all windows of all
 workspaces, those of the program that has the menu bar, or the workspaces.  A click
 goes there; a click beside them or Escape goes back.
 
+ANOTHER PROGRAM: ALTERNATE-TAB
+==============================
+
+Hold Alternate (Option) and press Tab: the programs of this workspace, in a panel over the
+screen, which goes on, in the panel too.  Tab or the right arrow marks the next one, Shift-Tab
+or the left arrow the one before; the mouse may point at it as well.  When Alternate is let
+go that program comes to the front, and its picture grows into its window.  Escape: stay here.
+On a screen of the ST the programs have a letter instead of a picture.
+
+It is switched off with the other keys of the AES (WSO_SETTING, AIS_HOTKEYS; for scripts
+SETTING HOTKEYS 0).  host/spread.c, lay_tasks() in the AES.
+
+A WINDOW, OR ALL OF THE DISPLAY
+===============================
+
+A small screen that is made larger or smaller grows into its new place, a little too far and
+back, and leaves two fainter pictures behind: turning() in host/small.c.
+
 Where windows are layers they are dragged as they are, not as an outline (shel_write
 0x57, 9, 0x0600 | 0 or 1: AIS_OPAQUE).
 

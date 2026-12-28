@@ -15,7 +15,7 @@
 #include "pixel.h"
 #include "live.h"
 
-enum { GPU_PLAIN, GPU_SMALL, GPU_ACROSS, GPU_DOWN, GPU_GLASS, GPU_BAR, GPU_TWICE, GPU_ONCE, GPU_FLY, GPU_KEEP, GPU_WATER, GPU_LIVE, GPU_STEPS };
+enum { GPU_PLAIN, GPU_SMALL, GPU_ACROSS, GPU_DOWN, GPU_GLASS, GPU_BAR, GPU_TWICE, GPU_ONCE, GPU_FLY, GPU_KEEP, GPU_WATER, GPU_LIVE, GPU_FINER, GPU_LENS, GPU_STEPS };
 #define GPU_ROOMS 7             /* at most so many pieces of memory for a step, in the order of pixel.h */
 
 /* how busy it is: for the program GPUPULSE */

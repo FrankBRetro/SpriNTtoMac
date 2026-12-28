@@ -17,6 +17,8 @@
  *
  * The AES says which workspaces are small: native feature 46, see small_native().
  */
+#include <math.h>
+#include <time.h>
 #include "main.h"
 #include "configuration.h"
 #include "stMemory.h"
@@ -52,6 +54,7 @@ typedef struct
 	int st_w, st_h, st_planes, learned;
 	uint32_t colour[256];
 	bool known[256];
+	int64_t turned;                 /* when it began to go into its window or to fill the picture: see turning() */
 } SMALL;
 
 static SMALL list[MOST];
@@ -100,9 +103,19 @@ static SMALL *find(int number)
 	return NULL;
 }
 
+static int64_t now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
 static void size(SMALL *s);
 static void set_full(SMALL *s, bool on)
 {
+	if (on != s->full && !s->pulled && s->front && s->p && s->cw)
+		s->turned = now();
 	if (on && !s->pulled)
 	{
 		s->wx = s->x;
@@ -677,6 +690,146 @@ static uint32_t *every(SMALL *s, uint32_t *d, int *width, int *height, int *scal
 	return twin;
 }
 
+/*
+ * ---- from its window to the whole picture, and back ----
+ *
+ * It grows a little too far and swings back.  Two fainter ones follow it, the workspace behind
+ * it goes into the dark, and the frame of the window fades.  What the program draws goes on.
+ */
+#define TURN 560                        /* ms */
+
+static double swing(double t)
+{
+	return t <= 0 ? 0 : t >= 1 ? 1 : 1 - exp(-6.5 * t) * cos(8.5 * t) * (1 - t * t);
+}
+
+typedef struct { double x, y, w, h; } PLACE;
+
+/* s's picture there, 'part' of 256 of it */
+static void put_there(const SMALL *s, uint32_t *d, int width, int height, const PLACE *r, int part)
+{
+	static int xs[8192], xf[8192], ys[8192], yf[8192];
+	int x0 = (int)floor(r->x + 0.5), y0 = (int)floor(r->y + 0.5), w = (int)(r->w + 0.5), h = (int)(r->h + 0.5), x, y;
+
+	if (w < 2 || h < 2 || w > 8192 || h > 8192 || part <= 0)
+		return;
+	between(xs, xf, w, s->w);
+	between(ys, yf, h, s->h);
+	for (y = y0 < 0 ? -y0 : 0; y < h && y0 + y < height; y++)
+	{
+		const uint32_t *a = s->p + (size_t)ys[y] * s->w, *b = yf[y] ? a + s->w : a;
+		uint32_t *t = d + (size_t)(y0 + y) * width + x0;
+
+		for (x = x0 < 0 ? -x0 : 0; x < w && x0 + x < width; x++)
+		{
+			uint32_t v = a[xs[x]], u;
+
+			if (xf[x])
+				v = mixed(v, a[xs[x] + 1], xf[x]);
+			if (yf[y])
+			{
+				u = b[xs[x]];
+				if (xf[x])
+					u = mixed(u, b[xs[x] + 1], xf[x]);
+				v = mixed(v, u, yf[y]);
+			}
+			t[x] = part >= 256 ? 0xff000000u | v : mixed(t[x], v, part);
+		}
+	}
+}
+
+/* its shadow: soft, and below it to the right */
+static void put_shadow(uint32_t *d, int width, int height, const PLACE *r, int dots, double part)
+{
+	double reach = 26.0 * dots, x1 = r->x + 5 * dots, y1 = r->y + 9 * dots, x2 = x1 + r->w, y2 = y1 + r->h;
+	int x, y, in1 = (int)r->x + 3, in2 = (int)(r->x + r->w) - 3, up = (int)r->y + 1, down = (int)(r->y + r->h) - 1;
+
+	if (part <= 0.01)
+		return;
+	for (y = (int)(y1 - reach); y < y2 + reach; y++)
+		for (x = (int)(x1 - reach); x < x2 + reach; x++)
+		{
+			double dx, dy, q;
+
+			if (x == in1 && in2 > in1 && y >= up && y < down)
+				x = in2;                /* (what is between will be covered) */
+			if (x < 0 || y < 0 || x >= width || y >= height)
+				continue;
+			dx = x < x1 ? x1 - x : x > x2 ? x - x2 : 0;
+			dy = y < y1 ? y1 - y : y > y2 ? y - y2 : 0;
+			q = 1 - sqrt(dx * dx + dy * dy) / reach;
+			if (q > 0)
+				d[(size_t)y * width + x] = mixed(d[(size_t)y * width + x], 0, (int)(q * q * part * 150));
+		}
+}
+
+/* d: the workspace behind it */
+static void turning(SMALL *s, uint32_t *d, int width, int height, int dots)
+{
+	static uint32_t *twin;
+	static size_t room;
+	size_t i, n = (size_t)width * height;
+	SMALL small = *s, all = *s;
+	double t = (double)(now() - s->turned) / TURN, dark, seen;
+	int k;
+
+	small.full = small.pulled = all.pulled = false;
+	all.full = true;
+	if (s->full)
+	{
+		small.x = s->wx;
+		small.y = s->wy;
+	}
+	size(&small);
+	size(&all);
+	dark = swing(t);
+	dark = s->full ? dark : 1 - dark;
+	dark = dark < 0 ? 0 : dark > 1 ? 1 : dark;
+	/* how much of the window's frame is there */
+	seen = s->full ? 1 - t * 4 : (t - 0.55) / 0.45;
+	seen = seen < 0 ? 0 : seen;
+	if (seen > 0 && n > room)
+	{
+		free(twin);
+		twin = malloc(n * 4);
+		room = twin ? n : 0;
+	}
+	if (seen > 0 && room >= n)
+	{
+		memcpy(twin, d, n * 4);
+		small_canvas(twin, width, height, dots);
+		frame(&small, true);
+	}
+	if (dark > 0)
+		for (i = 0; i < n; i++)
+			d[i] = mixed(d[i], 0, (int)(dark * 256));
+	for (k = 2; k >= 0; k--)
+	{
+		double u = swing(t - k * 0.055);
+		PLACE r;
+
+		if (!s->full)
+			u = 1 - u;
+		r.w = (small.cw + (all.cw - small.cw) * u) * dots;
+		r.h = (small.ch + (all.ch - small.ch) * u) * dots;
+		/* the middle goes straight to the middle */
+		r.x = (small.x + small.cw / 2.0 + (all.x + all.cw / 2.0 - small.x - small.cw / 2.0) * u + EDGE) * dots - r.w / 2;
+		r.y = (small.y + small.ch / 2.0 + (all.y + all.ch / 2.0 - small.y - small.ch / 2.0) * u + BAR) * dots - r.h / 2;
+		if (!k)
+			put_shadow(d, width, height, &r, dots, 1 - dark * 0.6);
+		put_there(s, d, width, height, &r, k ? (int)((1 - t) * 90 / k) : 256);
+	}
+	if (seen > 0 && room >= n)
+	{
+		int x, y, x1 = (small.x - 2) * dots, y1 = (small.y - 2) * dots;
+		int x2 = x1 + (small.cw + 2 * EDGE + 6) * dots, y2 = y1 + (small.ch + BAR + EDGE + 6) * dots;
+
+		for (y = y1 < 0 ? 0 : y1; y < y2 && y < height; y++)
+			for (x = x1 < 0 ? 0 : x1; x < x2 && x < width; x++)
+				d[(size_t)y * width + x] = mixed(d[(size_t)y * width + x], twin[(size_t)y * width + x], (int)(seen * 256));
+	}
+}
+
 /* the pointer is that of the other workspace, whatever is shown */
 static bool foreign(const SMALL *f)
 {
@@ -740,6 +893,18 @@ uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t bas
 	s->h = h;
 	was = NULL;
 	learn(s);
+	if (s->turned && now() - s->turned < TURN && !s->pulled)
+	{
+		if (macvdi_behind(s->base, s->width, s->height, s->planes, &d, width, height, scale))
+		{
+			big_w = *width / *scale;
+			big_h = *height / *scale;
+			turning(s, d, *width, *height, *scale);
+			size(s);
+			return d;
+		}
+	}
+	s->turned = 0;
 	if (s->full)
 	{
 		if (s->own)

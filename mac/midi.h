@@ -10,3 +10,4 @@ void mac_midi_stop(void);
 #include <stdbool.h>
 void mac_midi_send(int port, const uint8_t *m, int n, int64_t after);   /* in so many ns */
 void mac_midi_listen(int port, bool on);
+void mac_midi_volume(int v);            /* of the synthesizer, 0 to 256 */

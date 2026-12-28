@@ -13,6 +13,7 @@
 bool audio_native(uint32_t what, uint32_t arg, uint32_t *ret);
 void audio_mix(int16_t *out, int n, int rate);  /* adds what the programs play, from any thread */
 void audio_stop(void);                          /* the machine starts again */
+void audio_note(const uint8_t *m, int n);       /* a MIDI message goes out: for the mixer */
 
 
 /*
@@ -30,6 +31,7 @@ typedef struct
 	void (*choose)(bool input, int k);
 	void (*midi)(int port, const uint8_t *m, int n, int64_t after);  /* to be sent in so many ns */
 	void (*midi_listen)(int port, bool on);
+	void (*instruments)(int volume);        /* how loud the notes of port 1 are, 0 to 256 */
 } SOUND_FRONT;
 void host_sound_front(const SOUND_FRONT *f);
 void host_midi_port(int port, bool input, bool there, const char *name);        /* port 1 to 64 */

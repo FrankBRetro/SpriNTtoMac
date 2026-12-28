@@ -98,6 +98,8 @@ static bool soft_finish(void)
 				case GPU_FLY:    px_fly(x, y, o, r[0], r[1]); break;
 				case GPU_KEEP:   px_keep(x, y, o, r[0], r[1]); break;
 				case GPU_LIVE:   px_live(x, y, o, r[0], r[1], r[2]); break;
+				case GPU_FINER:  px_finer(x, y, o, r[0], r[1], r[2]); break;
+				case GPU_LENS:   px_lens(x, y, o, r[0], r[1], r[2]); break;
 				case GPU_WATER:  px_water(x, y, o, r[0], r[1], r[2]); break;
 				}
 	}

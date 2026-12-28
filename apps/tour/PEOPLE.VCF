@@ -1,0 +1,63 @@
+BEGIN:VCARD
+VERSION:3.0
+N:Punch;Holly;;;
+FN:Holly Punch
+ORG:Filing
+ADR;TYPE=HOME:;;Two Hole Lane 2;Stationery;;ST1 040;
+TEL;TYPE=HOME:01632 960100
+EMAIL:holly@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Band;Robert;;;
+FN:Robert Band
+ORG:Stretching
+ADR;TYPE=HOME:;;Elastic Road 7;Stationery;;ST1 040;
+TEL;TYPE=HOME:01632 960109
+EMAIL:robert@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Pin;Drew;;;
+FN:Drew Pin
+ORG:Notices
+ADR;TYPE=HOME:;;Board Street 1;Stationery;;ST1 040;
+TEL;TYPE=HOME:01632 960118
+EMAIL:drew@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Ruler;Miles;;;
+FN:Miles Ruler
+ORG:Measures
+ADR;TYPE=HOME:;;Straight Row 30;Stationery;;ST1 040;
+TEL;TYPE=HOME:01632 960127
+EMAIL:miles@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Clipboard;Clive;;;
+FN:Clive Clipboard
+ORG:Lists
+ADR;TYPE=HOME:;;Hanger Way 4;Stationery;;ST1 040;
+TEL;TYPE=HOME:01632 960136
+EMAIL:clive@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Blotter;Inka;;;
+FN:Inka Blotter
+ORG:Accidents
+ADR;TYPE=HOME:;;Spill Square 9;Stationery;;ST1 040;
+TEL;TYPE=HOME:01632 960145
+EMAIL:inka@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Tray;Otto;;;
+FN:Otto Tray
+ORG:Post
+ADR;TYPE=HOME:;;Out Avenue 12;Stationery;;ST1 040;
+TEL;TYPE=HOME:01632 960154
+EMAIL:otto@example.com
+END:VCARD
