@@ -13,3 +13,5 @@ kernel/*.o
 kernel/sprint.prg
 kernel/tests/*.tos
 apps/tour/*.prg
+apps/marshal/*.prg
+apps/marshal/build/

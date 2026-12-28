@@ -55,6 +55,8 @@ static int tied;                        /* what he says is about the program on 
 static RxsPort *port;
 static long said, next_tip, talks;      /* when it began; when there is something new; jaw until */
 static int fuse;                        /* a script has lit it */
+static int guide;                       /* he leads a tour: only says what he is told to */
+static int walking, walk_x, walk_y;     /* on his way there */
 static int refused, leaving, asleep, eager;  /* eager: somebody wants help */
 
 /* what goes on */
@@ -285,7 +287,9 @@ static void say(const char *what, const char *yes)
             *p++ = '\0';
     }
     buttons = 0;
-    if (yes)
+    if (guide)
+        ;                               /* nobody has to press anything */
+    else if (yes)
     {
         add_button(yes, DO_IT);
         add_button("Something else", OTHER);
@@ -298,7 +302,7 @@ static void say(const char *what, const char *yes)
     for (i = 0, all = -8; i < buttons; i++)
         all += button[i].r.g_w + 8;
     bub.g_w = max(w, all) + 2 * MARGIN;
-    bub.g_h = lines * fh + 4 + fh + 7 + 2 * MARGIN + TAIL;
+    bub.g_h = lines * fh + (buttons ? 4 + fh + 7 : 0) + 2 * MARGIN + TAIL;
     place_bubble();
     bubble = wind_create(0, bub.g_x, bub.g_y, bub.g_w, bub.g_h);
     if (bubble <= 0)
@@ -761,7 +765,7 @@ static void live(float dt)
     b.look_y = toward(b.look_y, look_y, dt * 9);
 
     /* he is bored after a while, and asleep if nobody is there */
-    asleep = (now - still > 200L * 90) && (bubble <= 0);
+    asleep = (now - still > 200L * 90) && (bubble <= 0) && !guide;
     if (now > blink)
     {
         lid = 1;
@@ -1134,6 +1138,51 @@ static void choose(short x, short y)
 
 
 /* somebody wants help */
+/* a guide goes ahead: in hops, and what he said stays with him */
+static void walk(float dt)
+{
+    static float x, y, hop;
+    float dx, dy, far, step;
+
+    if (walking == 1)                   /* he sets off */
+    {
+        x = at.g_x;
+        y = at.g_y;
+        hop = 0;
+        walking = 2;
+    }
+    dx = walk_x - x;
+    dy = walk_y - y;
+    far = sqrtf(dx * dx + dy * dy);
+    step = fminf(far, dt * (260 + far * 1.6f));
+    if (far < 2)
+    {
+        x = walk_x;
+        y = walk_y;
+        walking = 0;
+        b.up = 0;
+        b.squash = 0.2f;
+        b.lean = 0;
+    }
+    else
+    {
+        x += dx / far * step;
+        y += dy / far * step;
+        hop += dt * 9;
+        b.up = 0.55f * fabsf((float)sin(hop));
+        b.lean = dx > 0 ? -9 : 9;
+    }
+    at.g_x = (short)x;
+    at.g_y = (short)y;
+    wind_set(him, WF_CURRXYWH, at.g_x, at.g_y, at.g_w, at.g_h);
+    if (bubble > 0)
+    {
+        place_bubble();
+        wind_set(bubble, WF_CURRXYWH, bub.g_x, bub.g_y, bub.g_w, bub.g_h);
+    }
+}
+
+
 static void called(void)
 {
     static const char *const hello[] =
@@ -1184,6 +1233,28 @@ static long command(void *user, char *line, RxsResult *res)
             return RXS_RC_WARN;
         if ((bubble <= 0) && (now - said > 200L * 20))
             next_tip = now + 100;
+    }
+    else if (!strcasecmp(cmd, "GUIDE") && *p)   /* ON: he leads a tour, and has no ideas of his own */
+    {
+        guide = !strcasecmp(p, "ON");
+        if (bubble > 0)
+            hush();
+        asleep = 0;
+        next_tip = now + 200L * 20;
+    }
+    else if (!strcasecmp(cmd, "HUSH"))
+    {
+        if (bubble > 0)
+            hush();
+    }
+    else if (!strcasecmp(cmd, "WALK") && *p)    /* x y: he goes there, the middle of his feet */
+    {
+        walk_x = atoi(p) - WIDE / 2;
+        p = strchr(p, ' ');
+        walk_y = (p ? atoi(p) : desk.g_y + desk.g_h) - HIGH;
+        walk_x = max(desk.g_x, min(walk_x, desk.g_x + desk.g_w - WIDE));
+        walk_y = max(desk.g_y, min(walk_y, desk.g_y + desk.g_h - HIGH));
+        walking = 1;
     }
     else if (!strcasecmp(cmd, "HELP"))
         called();
@@ -1275,9 +1346,11 @@ int main(void)
             commands();
         }
         live(fminf((now - last) / 200.0f, 0.05f));
+        if (walking)
+            walk(fminf((now - last) / 200.0f, 0.05f));
         last = now;
         body_draw(&b, him, WIDE, HIGH);
-        if ((now > next_tip) && (bubble <= 0) && !asking && !leaving && !asleep)
+        if ((now > next_tip) && (bubble <= 0) && !asking && !leaving && !asleep && !guide)
             suggest();
         look();
         graf_mkstate(&x, &y, &key, &d);
@@ -1285,7 +1358,7 @@ int main(void)
             choose(x, y);
         if (fuse)
             detonate();
-        if ((bubble > 0) && ((now - said > 200L * 40) || (tied && (now - said > 200L * 3) && !is_for(tip))))
+        if ((bubble > 0) && !guide && ((now - said > 200L * 40) || (tied && (now - said > 200L * 3) && !is_for(tip))))
             hush();
         ev = evnt_multi(MU_MESAG | MU_TIMER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                         msg, 12, &d, &d, &d, &d, &key, &d);

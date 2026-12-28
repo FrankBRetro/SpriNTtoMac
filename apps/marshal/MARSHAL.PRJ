@@ -1,0 +1,27 @@
+; SpIDE project
+project "Marshal"
+version "1.0"
+type c
+forms 1
+multitask 1
+file "MARSHAL.C"
+file "MAIN.FRM"
+menu "File"
+ item "New workspace" click=space_new
+ item "Close the workspace" click=space_close
+ line
+ item "Quit" click=app_quit
+menu "Workspace"
+ item "Go there" click=space_show
+ line
+ item "Windows side by side" click=space_tile
+ item "Windows one behind the other" click=space_cascade
+ line
+ item "Pause all programs" click=space_pause
+ item "Let them go on" click=space_go
+ item "Ask all to end" click=space_quit
+menu "Program"
+ item "Go to it" click=app_show
+ line
+ item "Pause or go on" click=app_pause
+ item "Ask it to end" click=app_end
