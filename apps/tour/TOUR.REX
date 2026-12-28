@@ -314,8 +314,8 @@ THEMES_:                                /* the control panel, and a real program
   if h_ > 0 then 'WINDOW' h_ 'MOVE' trunc(SW * .64) trunc(SH * .06)
   names = 'GEM|Haiku|Windows 95|Amiga 1.3|Amiga 3|Classic Mac|Platinum|Aqua|NeXTSTEP|RISC OS|'
   do t = 1 to 9
-    'SETTING THEME' t
     call say_ 'Themes', part(names, t + 1)'.', part('Quick, friendly, and still a joy to use.|The Start button. Everybody found it.|Real multitasking, in 1985. Hats off!|As elegant as a desktop has ever been.|It taught all of us to point and click.|Every pixel just where it should be.|It made everybody want to touch the screen.|So far ahead that it is still with us.|Beautiful letters, years before the rest.|', t)
+    'SETTING THEME' t
     who = a; m_ = '"Options" "Machine description..."'
     if t // 2 = 0 then do; who = b; m_ = '"Tools" "Preferences..."'; end
     if who = 0 | (who = a & bench = '') then do; call delay 170; iterate; end
@@ -955,7 +955,7 @@ lens_:                                  /* the middle of that magnifier goes to 
 APPS_:                                  /* all of them, each with something to do */
   call say_ 'Programs made with SpIDE', 'And now an office! Letters, sheets, a diary,', 'accounts. I feel at home.'
   t_ = 'C:\TOUR\'
-  list = 'EDWORD EDWRD030' letter()'/FSHEET FSHT030' t_'SHEET.CSV/*FCAL FCAL030/*FCONTACT FCON030/' ||,
+  list = '*EDWORD EDWRD030' letter()'/FSHEET FSHT030' t_'SHEET.CSV/*FCAL FCAL030/*FCONTACT FCON030/' ||,
          '*EDCOUNTS EDCNT030 SAMPLE/FBENCH FBNCH030/FFRACT FFRAC030/FDRAW FDRAW030/FPAINT FPNT030/FVIEW FVIEW030' t_'WELCOME.RTF/' ||,
          'TEXT TXT030' t_'LIST1.TXT/FDIFF FDIFF030' t_'LIST1.TXT' t_'LIST2.TXT/FSOUND FSND030' t_'CHIME.WAV/' ||,
          'DEBASE DEBAS030/BACKER BACKR030/FARCHIVE FAR030/FMIDI FMID030 C:\APPS\FMIDI\DEMO.MID/TASKMAN TASKM030/'
@@ -989,11 +989,10 @@ APPS_:                                  /* all of them, each with something to d
   call delay 80
   'EXPOSE ALL' trunc(SW * .5) trunc(SH * .5)
   call delay 80
-  do t = 1 to 4
-    v = word('1 7 4 9', t)
-    'SETTING THEME' v
-    call say_ 'Programs made with SpIDE', 'All of them change their clothes at once:', part('Haiku|Aqua|Amiga 3|RISC OS|', t)'.'
-    call delay 150
+  do t = 1 to 9
+    call say_ 'Programs made with SpIDE', 'All of them change their clothes at once:', part('Haiku|Windows 95|Amiga 1.3|Amiga 3|Classic Mac|Platinum|Aqua|NeXTSTEP|RISC OS|', t)'.'
+    'SETTING THEME' t
+    call delay 120
   end
   'SETTING THEME' old.1
   'SETTING BACKDROP' old.6
@@ -1217,11 +1216,11 @@ play: procedure expose guide away       /* lines: HOLD as for the AES, WAIT in 1
   call close 'k'
   return
 
-AMIGA_:                                 /* a demo of the user's own in A-UAE: SOTA.UAE, ENIGMA.UAE or DEMO.UAE */
+AMIGA_:                                 /* A-UAE: disks of the user's own, the first of these that is there */
   uae = 'C:\APPS\A-UAE\'
   if ~exists(uae'AMIGA.PRG') then return
   do t = 1 to 3
-    demo = uae || word('SOTA ENIGMA DEMO', t)'.UAE'
+    demo = uae || word('ENIGMA DEMO AGONY', t)'.UAE'
     if exists(demo) then leave
   end
   if t > 3 then return
@@ -1233,16 +1232,16 @@ AMIGA_:                                 /* a demo of the user's own in A-UAE: SO
   if h_ = 0 then return
   if o_ <> a then started = started o_
   'WINDOW' h_ 'MOVE' max(4, trunc(SW * .78 - ww) % 2) trunc(SH * .05)
-  call say_ 'Amiga', 'An Amiga 500, 7 MHz. The demo scene took it', 'where nobody had thought it could go.'
-  call delay 350
-  call say_ 'Amiga', 'Every trick needs the real chips. So here they are,', 'all of them, in a window of an ST.'
-  call delay 350
+  call say_ 'Amiga', 'An Amiga 500, 7 MHz. It reads its disk', 'as it always did. There is time for tea.'
+  call delay 450
+  call say_ 'Amiga', 'Copper, blitter, four voices, all of its chips,', 'in a window of an ST, in a window of a Mac.'
+  call delay 450
   call hush_
   call delay 2800                       /* it speaks for itself */
-  call say_ 'Amiga', 'Hats off. If we had known this in 1992,', 'the schoolyard would have been quieter.'
+  call say_ 'Amiga', 'Hats off. If we had been this friendly then,', 'the schoolyard would have been quieter.'
   call delay 500
   call hush_
-  call delay 700
+  call delay 600
   return
 
 BUILD_:                                 /* SpIDE opens, builds and starts Marshal, which is a real program */

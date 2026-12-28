@@ -98,6 +98,32 @@ static void through(const int16_t *s, int n)
 		host_midi_from(2, note[notes_out % 64].m, note[notes_out % 64].n, ns() - note[notes_out % 64].at);
 }
 
+/*
+ * SPRINT_PROFILE=file: where the first processor is, a thousand times a second from its 60th on,
+ * with the 16 bytes there: to find out where a program spends its time.  With cpus=1
+ */
+extern uint32_t smp_where(uint8_t code[16]);
+static void *profiler(void *name)
+{
+	FILE *f = fopen(name, "w");
+	struct timespec ts = { 0, 1000000 };
+	uint8_t c[16];
+	uint32_t pc;
+	int i;
+
+	sleep(getenv("SPRINT_PROFILE_FROM") ? (unsigned)atoi(getenv("SPRINT_PROFILE_FROM")) : 60);
+	for (;f;)
+	{
+		nanosleep(&ts, NULL);
+		pc = smp_where(c);
+		fprintf(f, "%08x ", pc);
+		for (i = 0; i < 16; i++)
+			fprintf(f, "%02x", c[i]);
+		fputc('\n', f);
+	}
+	return NULL;
+}
+
 /* a loudspeaker that nobody hears, at the right speed */
 static void *speaker(void *none)
 {
@@ -261,6 +287,12 @@ int main(int argc, char **argv)
 
 	static const SOUND_FRONT front = { front_record, front_device, front_choose, front_midi, front_listen, front_instruments };
 
+	if (getenv("SPRINT_PROFILE"))
+	{
+		pthread_t t;
+
+		pthread_create(&t, NULL, profiler, getenv("SPRINT_PROFILE"));
+	}
 	host_sound_front(&front);
 	host_sound_in_state(1);
 	host_midi_port(1, false, true, "Cable");

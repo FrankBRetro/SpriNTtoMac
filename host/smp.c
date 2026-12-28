@@ -1741,3 +1741,15 @@ void smp_main(int argc, const char *const *argv)
 	SprintHost_WorkerInit();
 	work(&shared->cpu[n]);
 }
+
+/* for the test bench: where the first processor is now, more or less, and the code there */
+uint32_t smp_where(uint8_t code[16])
+{
+	uint32_t pc = M68000_GetPC();
+	const uint8_t *p = pc >= 0x01000000 && pc < 0x01000000 + ConfigureParams.Memory.TTRamSize_KB * 1024u - 16 ? STMemory_STAddrToPointer(pc) : NULL;
+
+	memset(code, 0, 16);
+	if (p)
+		memcpy(code, p, 16);
+	return pc;
+}

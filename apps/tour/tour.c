@@ -35,7 +35,7 @@ static const struct { const char *word, *text; } chapters[] =
     { "PC",      "   A PC with its own GEM, EdWord and Fbench" },
     { "SOUND",   "   Modules, MIDI and the mixer" },
     { "GAMES",   "   Spectrum and ST games, if there are any" },
-    { "AMIGA",   "   An Amiga demo in UAE, if there is one" },
+    { "AMIGA",   "   An Amiga in a window, with UAE" },
     { "WATER",   "   Windows that sink and rise" },
     { "BUILD",   "   A program designed and built with SpIDE" },
     { "STAPLEY", "   Stapley, and what can be done about him" },
