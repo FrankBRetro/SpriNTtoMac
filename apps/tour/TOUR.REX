@@ -2,7 +2,7 @@
  *
  *   TOUR [chapter ...]      only these: WINDOWS THEMES LOOKS GLASS SHELLS JOBS DEMOS CPUS
  *                           LOAD SPACES SMALL WORD HIRES DOCK EXPOSE LOUPE APPS PC SOUND GAMES
- *                           WATER BUILD STAPLEY
+ *                           AMIGA WATER BUILD STAPLEY
  *   TOUR -chapter ...       all but these
  *
  * It uses the AES's port, AES.1, and MShell's, MSHELL.1.  The mouse is moved by the
@@ -23,7 +23,7 @@ signal on halt
 signal on break_c
 address 'AES.1'
 nl = '0A'x
-all = 'WINDOWS THEMES LOOKS GLASS SHELLS JOBS DEMOS CPUS LOAD SPACES SMALL WORD HIRES DOCK EXPOSE LOUPE APPS PC SOUND GAMES WATER BUILD STAPLEY'
+all = 'WINDOWS THEMES LOOKS GLASS SHELLS JOBS DEMOS CPUS LOAD SPACES SMALL WORD HIRES DOCK EXPOSE LOUPE APPS PC SOUND GAMES AMIGA WATER BUILD STAPLEY'
 started = ''; spaces = ''; shell = 0; guide = 0; away = 0; gone = 0; spide = 0; travelled = 0; staple = 0
 if left(strip(what), 1) = '-' then do   /* all but these */
   no = translate(what, ' ', '-'); what = ''
@@ -136,6 +136,11 @@ say_:                                   /* a title, which is only for the captio
   end
   if guide & ~away then address 'STAPLEY.1' 'SAY' substr(text, 2)
   else 'CAPTION 4' title || text
+  return
+
+hush_:                                  /* nothing to read any more */
+  if guide & ~away then address 'STAPLEY.1' 'HUSH'
+  else 'CAPTION'
   return
 
 start:                                  /* a program: returns its number, its window is there */
@@ -287,15 +292,16 @@ WINDOWS_:
   b = start('C:\DEMOS\TEAPOT.APP'); call place b, SW * .45, SH * .20
   c = start('C:\DEMOS\WATER.APP'); call place c, SW * .28, SH * .42
   call delay 60
-  call drag c, SW%5 (-SH%6) 900 (-SW%4) (-SH%12) 900 SW%6 SH%8 900
   call say_ 'Windows', 'I can wave one about, and nobody minds.', 'In 1985 this would have been a white smear.'
+  call drag c, SW%5 (-SH%6) 900 (-SW%4) (-SH%12) 900 SW%6 SH%8 900
   call drag b, (-SW%5) SH%7 800 SW%4 (-SH%7) 800
   call delay 100
   return
 
 THEMES_:                                /* the control panel, and a real program beside it, with its dialogs */
   call say_ 'Themes', 'It can dress up as nine other systems,', 'with love, to the ones that we grew up with.'
-  bench = app('FBENCH FBNCH030'); writer = app('EDWORD EDWRD030')
+  /* copies: the user may have chosen a look for these programs that stays the same, one folder up */
+  bench = own_copy(app('FBENCH FBNCH030')); writer = own_copy(app('EDWORD EDWRD030'))
   a = 0; b = 0
   if bench = '' then do; a = start('C:\DEMOS\SHAPES.APP'); call place a, SW * .08, SH * .18; end
   else do
@@ -357,7 +363,7 @@ own_copy: procedure                     /* a copy in a folder of the tour has a 
   if ~exists(from) then return ''
   if as = '' then as = substr(from, lastpos('\', from) + 1)
   to = 'C:\TOUR\OFFICE\'as
-  if exists(to) then return to
+  if exists(to) & right(to, 4) <> '.PRG' then return to       /* programs: always the newest */
   if ~exists('C:\TOUR\OFFICE') then call makedir 'C:\TOUR\OFFICE'
   if open('i', from, 'R') = 0 then return ''
   if open('o', to, 'W') = 0 then do; call close 'i'; return ''; end
@@ -421,13 +427,11 @@ GLASS_:
   'SETTING DIALOGS' old.4; 'SETTING MENUS' old.3
   return
 
-SHELLS_:                                /* each does its jobs as its own system did */
+SHELLS_:                                /* each does its jobs as its own system did, and only with its own commands */
   call say_ 'MShell', 'MShell speaks five languages,', 'and is polite in every one of them.'
   call mshell
   call place id, SW * .1, SH * .12, max(700, SW * .56), SH * .62
   handle = window(id); 'WINDOW' handle 'GLASS 85'
-  big = 'c:/apps/doze/c.img'
-  jobs = exists('C:\APPS\DOZE\C.IMG')
   call sh 'ls -l /c/apps/mshell'
   call delay 80
 
@@ -436,36 +440,29 @@ SHELLS_:                                /* each does its jobs as its own system 
   amiga = tab
   call sh 'dir c:'
   call delay 80
-  if jobs then do
-    call say_ 'MShell: the Amiga''s shell', 'Run starts it, Status finds it, Break ends it.', 'And the window was free all the time.'
-    call sh 'Run unix:gzip -9 -c' big '>u:dev/null'
-    call delay 50
-    call sh 'Status'
-    call delay 100
-    n_ = cli_()
-    if n_ > 0 then do
-      call sh 'ChangeTaskPri -5 process' n_
-      call delay 60
-      call sh 'Break' n_ 'all'
-      call delay 60
-    end
-    call sh 'Status COM gzip'
-    call delay 80
+  call say_ 'MShell: the Amiga''s shell', 'Run starts it, Status finds it, Break ends it.', 'And the window was free all the time.'
+  call sh 'Run Wait 120'                /* long enough for any Mac */
+  call delay 60
+  n_ = spawned_('[CLI ', ']')
+  call sh 'Status'
+  call delay 120
+  if n_ <> '' then do
+    call sh 'ChangeTaskPri 5 process' n_
+    call delay 60
+    call sh 'Break' n_ 'all'
+    call delay 120
   end
 
   call say_ 'MShell: VMS', 'VMS. Rock solid. Some have been', 'up for years.'
   call shell_ 'VSH', 'VMS'
-  if jobs then do
-    call sh 'spawn/nowait run unix:grep "-ci" "stapler" "'big'" "'big'" "'big'" "'big'"'
-    call delay 40
-  end
+  call sh 'spawn/nowait wait 00:02:00'
+  call delay 60
+  n_ = spawned_('process 0', ' ')
   call sh 'show system'
-  call delay 100
-  if jobs then do
-    call say_ 'MShell: VMS', 'Spawn sends somebody to look for staplers', 'in 160 megabytes. Stop calls him back.'
-    call sh 'stop grep'
-    call delay 100
-  end
+  call delay 120
+  call say_ 'MShell: VMS', 'Spawn sends somebody out to wait.', 'Stop calls him back. He was good at it.'
+  if n_ <> '' then call sh 'stop/identification='n_
+  call delay 120
 
   call say_ 'MShell: CP/M', 'CP/M. A whole office in 64 KB.', 'One thing at a time, and that well.'
   call shell_ 'CPM', 'PHOSPHOR'
@@ -482,16 +479,17 @@ SHELLS_:                                /* each does its jobs as its own system 
   call shell_ 'DOS', 'OCEAN'
   call sh 'dir /w c:\apps'
   call delay 90
-  if jobs then do
-    call say_ 'MShell: DOS', 'It waits for each program to finish...'
-    call sh 'c:\apps\mshell\bin\gzip -9 -c c:\apps\doze\c.img >nul'
+  if exists('C:\APPS\DOZE\C.IMG') then do
+    call say_ 'MShell: DOS', 'Somewhere on this disk there is a stapler.', 'DOS looks for it, and we wait...'
+    call sh 'cd \apps\doze'
+    call sh 'find /c "stapler" c.img c.img c.img c.img c.img c.img c.img c.img c.img c.img c.img c.img'
     call delay 100
     call say_ 'MShell', '...but nobody else has to. Next door', 'the Amiga can see what DOS is doing.'
     address 'MSHELL.1' 'SELECT' amiga
     tab = amiga
     'WINDOW' handle 'GLASS 93'
     call delay 40
-    call sh 'Status COM gzip'
+    call sh 'Status COM find'
     call delay 100
     n_ = number_()
     if n_ > 0 then call sh 'Break' n_ 'all'
@@ -511,13 +509,13 @@ shell_:                                 /* a tab with that shell, in its colours
   call delay 60
   return
 
-cli_:                                   /* the last [CLI n] of the tab */
+spawned_:                               /* the number that the shell gave the last one: after this, before that */
+  parse arg after_, to_
   address 'MSHELL.1' 'GETTEXT' tab 'LINES 40'
-  tx_ = result; k_ = lastpos('[CLI ', tx_)
-  if k_ = 0 then return 0
-  n_ = word(translate(substr(tx_, k_ + 5, 6), ' ', ']'), 1)
-  if datatype(n_, 'W') then return n_
-  return 0
+  tx_ = result; k_ = lastpos(after_, tx_)
+  if k_ = 0 then return ''
+  parse value substr(tx_, k_ + length(after_), 12) with n_ (to_) .
+  return strip(n_)
 
 number_:                                /* the last line that is only a number */
   address 'MSHELL.1' 'GETTEXT' tab 'LINES 6'
@@ -1149,7 +1147,7 @@ GAMES_:                                 /* disks of the user's own: C:\TOUR\GAME
   call say_ 'Games', 'Games. Purely for compatibility testing,', 'you understand.'
   do t = 1 to disks                     /* they need their time: disks are slow, also when they are not there */
     a.t = start('C:\APPS\ATARI\ATARI.PRG', 'C:\TOUR\GAME't'.ST')
-    call place a.t, SW * (.02 + .4 * ((t - 1) // 2)), SH * (.06 + .4 * ((t - 1) % 2))
+    call place a.t, SW * (.02 + .24 * (t - 1)), SH * (.05 + .16 * (t - 1))
   end
   waited = time('E')
   if specs <> '' & exists(specs'MANIC.TAP') then do
@@ -1173,9 +1171,16 @@ GAMES_:                                 /* disks of the user's own: C:\TOUR\GAME
   end
   if disks > 0 then do
     call top a.1
-    if disks = 1 then call say_ 'Games', 'And an ST of its own, with everything that', 'games did to the poor hardware. It plays alone.'
-    else call say_ 'Games', 'And' word('one two three four', disks) 'STs, with everything that games did', 'to the poor hardware. They play alone.'
-    do while time('E') - waited < 75; call delay 50; end
+    if disks = 1 then call say_ 'Games', 'And an ST of its own, with everything that', 'games did to the poor hardware.'
+    else call say_ 'Games', 'And' word('one two three four', disks) 'STs, with everything that games did', 'to the poor hardware.'
+    do while time('E') - waited < 28; call delay 50; end
+    do t = 1 to disks                   /* GAMEn.KEY: how it is played */
+      if ~exists('C:\TOUR\GAME't'.KEY') then iterate
+      call top a.t
+      call delay 30
+      call play 'C:\TOUR\GAME't'.KEY'
+    end
+    call delay 100
   end
   return
 
@@ -1190,6 +1195,54 @@ WATER_:
   call delay 130
   'HIDE NONE'
   call delay 130
+  return
+
+play: procedure expose guide away       /* lines: HOLD as for the AES, WAIT in 1/50 s, SAY line|line, HUSH */
+  parse arg file
+  if open('k', file, 'R') = 0 then return
+  do until eof('k')
+    parse value readln('k') with what_ rest_
+    upper what_
+    select
+      when what_ = 'HOLD' then 'HOLD' rest_
+      when what_ = 'WAIT' then call delay rest_
+      when what_ = 'HUSH' then call hush_
+      when what_ = 'SAY' then do
+        parse var rest_ l1_ '|' l2_
+        call say_ 'Games', l1_, l2_
+      end
+      otherwise nop
+    end
+  end
+  call close 'k'
+  return
+
+AMIGA_:                                 /* a demo of the user's own in A-UAE: SOTA.UAE, ENIGMA.UAE or DEMO.UAE */
+  uae = 'C:\APPS\A-UAE\'
+  if ~exists(uae'AMIGA.PRG') then return
+  do t = 1 to 3
+    demo = uae || word('SOTA ENIGMA DEMO', t)'.UAE'
+    if exists(demo) then leave
+  end
+  if t > 3 then return
+  call say_ 'Amiga', 'Now something from our old friends', 'across the playground.'
+  call delay 150
+  a = start(uae'AMIGA.PRG', demo, 20)
+  call find_ 'Amiga'                    /* the emulator is a program of its own */
+  do 40 until h_ > 0; call delay 25; call find_ 'Amiga'; end
+  if h_ = 0 then return
+  if o_ <> a then started = started o_
+  'WINDOW' h_ 'MOVE' max(4, trunc(SW * .78 - ww) % 2) trunc(SH * .05)
+  call say_ 'Amiga', 'An Amiga 500, 7 MHz. The demo scene took it', 'where nobody had thought it could go.'
+  call delay 350
+  call say_ 'Amiga', 'Every trick needs the real chips. So here they are,', 'all of them, in a window of an ST.'
+  call delay 350
+  call hush_
+  call delay 2800                       /* it speaks for itself */
+  call say_ 'Amiga', 'Hats off. If we had known this in 1992,', 'the schoolyard would have been quieter.'
+  call delay 500
+  call hush_
+  call delay 700
   return
 
 BUILD_:                                 /* SpIDE opens, builds and starts Marshal, which is a real program */

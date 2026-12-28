@@ -267,6 +267,7 @@ static bool key_is_down(int st)
 	char *t = robot_caption(&told);
 	NSAttributedString *a;
 	NSString *s;
+	NSRange n;
 	NSRect r, b = [self pictureRect];
 	double z = MAX(13, MIN(20, b.size.height / 52)), edge = z * 1.1;
 
@@ -294,8 +295,10 @@ static bool key_is_down(int st)
 		[box addSublayer:words];
 		[self.layer addSublayer:box];
 	}
-	corner = [s substringToIndex:2];
-	a = [self styled:[s substringFromIndex:3] size:z];
+	/* TL, TR, BL, BR, or a number: then it is the right one at the top */
+	n = [s rangeOfString:@" "];
+	corner = n.location == NSNotFound ? @"" : [s substringToIndex:n.location];
+	a = [self styled:n.location == NSNotFound ? s : [s substringFromIndex:NSMaxRange(n)] size:z];
 	r = [a boundingRectWithSize:NSMakeSize(b.size.width * 0.34, b.size.height)
 	     options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
 	r.size.width = ceil(r.size.width) + 4;

@@ -104,12 +104,15 @@ static void *speaker(void *none)
 	static int16_t s[256 * 2];
 	int64_t t = ns(), left;
 	int i;
+	FILE *kept = getenv("SPRINT_SOUND") ? fopen(getenv("SPRINT_SOUND"), "wb") : NULL;  /* raw, 16 bits, stereo */
 
 	(void)none;
 	for (;;)
 	{
 		host_sound(s, 256);
 		through(s, 256);
+		if (kept)
+			fwrite(s, 4, 256, kept);
 		for (i = 0; i < 512; i++)
 			loudest = abs(s[i]) > loudest ? abs(s[i]) : loudest;
 		t += 256 * 1000000000LL / host_sound_rate();

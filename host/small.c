@@ -25,6 +25,7 @@
 #include "macvdi.h"
 #include "layer.h"
 #include "small.h"
+#include "sysfont.h"
 #include "spread.h"
 #include "gpu.h"
 
@@ -307,15 +308,36 @@ void small_box(int x, int y, int w, int h, uint32_t c)
 			to[(size_t)i * to_w + k] = c;
 }
 
+static uint32_t mixed(uint32_t a, uint32_t b, int f);
+
+/* the machine's letters, 8 x 16, as fine as the canvas is; what has no outline as it is in the machine */
 void small_text(int x, int y, const char *t, uint32_t c)
 {
 	int i, k;
 
-	for ( ; font && *t; t++, x += 8)
+	for ( ; *t; t++, x += 8)
+	{
+		const LETTERPIXEL *l = sysfont_letter((uint8_t)*t, 8 * to_s, 16 * to_s, LETTER_BOLD);
+
+		for (i = 0; l && i < 16 * to_s; i++)
+			for (k = 0; k < 8 * to_s; k++, l++)
+			{
+				int px = x * to_s + k, py = y * to_s + i;
+				uint32_t *d = to + (size_t)py * to_w + px, a, m = l->mean * 4;
+
+				if (!m || px < 0 || py < 0 || px >= to_w || py >= to_h)
+					continue;
+				/* (what is below may be see-through itself) */
+				a = (*d >> 24) + ((255 - (*d >> 24)) * m >> 8);
+				*d = a << 24 | (mixed(*d, c, (int)m) & 0xffffff);
+			}
+		if (l || !font)
+			continue;
 		for (i = 0; i < 16; i++)
 			for (k = 0; k < 8; k++)
 				if (font[i * 256 + (uint8_t)*t] & (0x80 >> k))
 					small_box(x + k, y + i, 1, 1, c);
+	}
 }
 
 /* how large it is there: the ST's pixels twice, and those of 640x200 twice as high */

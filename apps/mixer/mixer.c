@@ -12,12 +12,13 @@
 #include "spraudio.h"
 
 #define KIND    (NAME | CLOSER | MOVER | SMALLER)
-#define WIDE    46                      /* letters */
+#define WIDE    50                      /* letters */
 #define ROWS    9                       /* all together, and so many programs */
 #define C_VOL   17                      /* where the volume begins ... */
 #define L_VOL   16
-#define C_METER 35                      /* ... and the meter */
+#define C_METER 39                      /* ... and the meter */
 #define METER   10
+#define LOUDEST 11                      /* well, it is one louder, is it not? */
 
 typedef struct
 {
@@ -102,6 +103,7 @@ static void draw_row(int n)
 {
     ROW *r = &row[n];
     int y = wy + n * high + (n ? chh / 2 : 0) + chh / 4, i, x;
+    char number[8];
     short p[4];
 
     box(wx, y, ww, high, 0);
@@ -121,6 +123,16 @@ static void draw_row(int n)
     box(x, y, cw, chh, 1);
     if (colours >= 16)
         box(x + 1, y + 1, cw - 2, chh - 2, 8);
+    /* one louder than ten */
+    i = (r->volume * 10L + 128) / 256 + 1;
+    p[0] = (i > 9) ? 0 : cw / 2;
+    vst_effects(vh, i == LOUDEST ? 1 : 0);
+    if (i == LOUDEST && colours >= 16)
+        vst_color(vh, 2);
+    sprintf(number, "%d", i);
+    v_gtext(vh, wx + (C_VOL + L_VOL + 1) * cw + p[0], y, number);
+    vst_effects(vh, 0);
+    vst_color(vh, 1);
     x = wx + C_METER * cw;
     for (i = 0; i < METER; i++)
     {
