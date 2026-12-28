@@ -30,6 +30,7 @@
 #include "robot.h"
 #include "small.h"
 #include "spread.h"
+#include "usage.h"
 #include "clip.h"
 #include "host.h"
 #include "wall.h"
@@ -1205,6 +1206,8 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		*ret = info(arg);
 		return true;
 	}
+	if (usage_native(what, stack, ret))
+		return true;
 	if (clip_native(what, arg, ret) || robot_native(what, stack, ret))
 		return true;
 	if (what == MV_HIGH)
@@ -1361,6 +1364,7 @@ bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
 {
 	if (!all_of_it(pixels, width, height, scale))
 		return false;
+	usage_add(USE_PICTURES, 1);
 	*pixels = spread_over(*pixels, *width, *height, *scale);
 	return true;
 }

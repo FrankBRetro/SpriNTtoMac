@@ -1,0 +1,33 @@
+DASHER: EVERYTHING AT A GLANCE
+
+C:\APPS\DASHER\DASHER.APP, for SpriNTtoMac only.  It opens a workspace of its own, called
+"Dasher", with the resolution of the one that it is started from, and fills it.  Started a
+second time it goes there.  The cross at the top right, Esc or Q ends it.
+
+  Top           time since the start, load averages, processes, threads, workspaces.
+  Processors    all of them together, programs (blue) and kernel (orange) one on top of the
+                other, for the last minute; and a bar for each processor.
+  Graphics      how busy we keep the Mac's GPU: windows, 3D, live pictures.  Not what other
+  processor     Mac programs do with it.
+  Memory        what is used of the memory that SpriNT has.  Yellow from 85 %, red from 95 %.
+  Network       bytes in and out through the Mac's network, and open connections.
+  Files         bytes read from and written to the folders of the Mac.
+  System calls  how many, and which part of them did not have to go to the first processor.
+  Programs      the busiest first, with all of their threads together.
+  Busiest       each thread by itself, and the processor it is on.
+  threads
+
+Hold the mouse over a graph to see what it was then.
+
+Click on a program, or use the arrow keys, and then:
+
+  More priority   +        nice level 4 lower, for all of its threads
+  Less priority   -        nice level 4 higher
+  Stop / go on    Space    it waits until it may go on
+  End             Delete   it is asked to end (SIGTERM), after a question
+
+Where the numbers come from: SpriNT's list of processes (GEMDOS 0x1fe), U:\KERN, and the
+native features 104 (GPU) and 105 (files, network, system calls; see host/usage.h).  Dasher
+measures twice a second, and keeps the order of the programs while the mouse is on them.  It does not
+stop itself, the kernel or the AES.  Its workspace goes when it ends, if nothing else is there.  Native feature 106 (window, 1 or 0) lets a program draw all of a
+window again without anybody seeing it half done: until 0 the old picture stays.

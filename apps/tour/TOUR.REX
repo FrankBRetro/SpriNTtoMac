@@ -55,6 +55,8 @@ do i = 1 to 5                           /* what the user has set */
   'SETTING' name; old.i = result
 end
 
+put = ''
+call aside
 call meet
 do i = 1 to words(what)
   chapter = word(what, i)
@@ -230,7 +232,23 @@ tidy:                                   /* ends what has been started, the last 
   started = ''; spaces = ''
   return
 
+aside:                                  /* what the user has open goes beyond the right edge until the end */
+  'WINDOWS'; wl_ = result
+  do while wl_ <> ''
+    parse var wl_ one_ (nl) wl_
+    parse var one_ handle . wx wy ww wh . title_
+    if strip(title_) = '' | ~datatype(wh, 'W') | wx >= SW then iterate   /* the dock, and helpers without a name */
+    put = put handle wx wy
+    'WINDOW' handle 'MOVE' SW + 20 wy
+  end
+  if put <> '' then call delay 40
+  return
+
 over:
+  do while words(put) > 2
+    parse var put handle wx wy put
+    'WINDOW' handle 'MOVE' wx wy
+  end
   if guide & ~gone then address 'STAPLEY.1' 'GUIDE OFF'
   do i = 1 to 5
     'SETTING' word('THEME WINDOWS MENUS DIALOGS LAYERS', i) old.i
@@ -276,7 +294,7 @@ WINDOWS_:
   return
 
 THEMES_:
-  call say_ 'Themes', 'It can dress up as nine other systems.', 'I would do that too, if I had arms.'
+  call say_ 'Themes', 'It can dress up as nine other systems,', 'with love, to the ones that we grew up with.'
   a = start('C:\DEMOS\SHAPES.APP'); call place a, SW * .08, SH * .18
   'MENU 3 "Control Panel"'
   call delay 60
@@ -288,7 +306,7 @@ THEMES_:
   names = 'GEM|Haiku|Windows 95|Amiga 1.3|Amiga 3|Classic Mac|Platinum|Aqua|NeXTSTEP|RISC OS|'
   do t = 1 to 9
     'SETTING THEME' t
-    call say_ 'Themes', part(names, t + 1)'.', part('Yellow, for reasons of its own.|You may now switch off your computer.|Blue and orange. Somebody meant that.|It grew up, and discovered grey.|Say hello, politely.|Expensive cheese grater. No, that is later.|You will want to lick it. Do not.|The future, in 1989. Black costs extra.|From Cambridge. Three mouse buttons!|', t)
+    call say_ 'Themes', part(names, t + 1)'.', part('Quick, friendly, and still a joy to use.|The Start button. Everybody found it.|Real multitasking, in 1985. Hats off!|As elegant as a desktop has ever been.|It taught all of us to point and click.|Every pixel just where it should be.|It made everybody want to touch the screen.|So far ahead that it is still with us.|Beautiful letters, years before the rest.|', t)
     call delay 170
   end
   'SETTING THEME' old.1
@@ -316,7 +334,7 @@ LOOKS_:                                 /* another theme in each workspace */
   'LOOK 3'
   'PICTURE Live: Northern lights'
   b = start('C:\DEMOS\TEAPOT.APP'); call place b, SW * .2, SH * .3, SW * .45, SH * .45
-  call say_ 'A theme for each workspace', 'Next door it is an Amiga, and the sky behind', 'it is alive. The GPU was bored.'
+  call say_ 'A theme for each workspace', 'Next door it is an Amiga, and the sky behind', 'it is alive. That suits it.'
   call delay 150
   'MOUSE' trunc(SW * .55) 8 600
   'BUTTON DOWN'
@@ -356,7 +374,7 @@ GLASS_:
   return
 
 SHELLS_:
-  call say_ 'MShell', 'MShell speaks five languages,', 'and all of them are rude about the others.'
+  call say_ 'MShell', 'MShell speaks five languages,', 'and is polite in every one of them.'
   call mshell
   call place id, SW * .12, SH * .14, SW * .6, SH * .6
   call sh 'ls -l /c/apps/mshell'
@@ -364,10 +382,10 @@ SHELLS_:
   say.1 = 'ASH dir c:'; say.2 = 'VSH show system'; say.3 = 'CPM dir'; say.4 = 'DOS dir /w c:\apps'
   title.1 = 'The Amiga''s shell'; title.2 = 'VMS'; title.3 = 'CP/M'; title.4 = 'DOS'
   look.1 = 'WB20'; look.2 = 'VMS'; look.3 = 'PHOSPHOR'; look.4 = 'OCEAN'
-  quip.1 = 'Polite, tidy, and never got over 1994.'
-  quip.2 = 'It has never crashed, and never lets you forget it.'
-  quip.3 = 'Eight letters are enough for anybody.'
-  quip.4 = 'It borrowed everything from the one before.'
+  quip.1 = 'Elegant, and multitasking since 1985.'
+  quip.2 = 'Rock solid. Some have been up for years.'
+  quip.3 = 'A whole office in 64 KB. Respect.'
+  quip.4 = 'A generation knows it by heart.'
   do t = 1 to 4
     parse var say.t kind line
     call say_ 'MShell:' title.t, title.t'.', quip.t
@@ -458,7 +476,48 @@ CPUS_:
     call pulse_button t
     call delay 25
   end
-  call delay 120
+  call delay 60
+  call threads
+  return
+
+threads:                                /* the meters in the menu bar (PROCBAR.ACC), and what opens out of them */
+  call find_program 'PROCBAR'
+  own_ = o_
+  key_ = 'PLACE 'own_' '; 'BAR'; parse var result (key_) mx my mw mh .
+  if own_ = 0 | ~datatype(mw, 'W') then return
+  call say_ 'Threads', 'The meters in the menu bar open, too, like', 'the ones of BeOS: every thread, and live.'
+  call delay 60
+  /* he cannot talk while that is open: it has the mouse, and the screen */
+  call click_ mx + mw % 2, my + mh % 2
+  call delay 40
+  call lowest own_
+  if ah > 0 then do
+    'MOUSE' ax + aw * 2 % 3 ay + 2 + (ah - 4) * 5 % 12 500  /* the third of its six lines */
+    call delay 80
+    call window own_
+    if ww > aw then do
+      'MOUSE' wx + ww - 40 ay + 2 + (ah - 4) * 5 % 12 400
+      call delay 350
+      do t = 2 to 6 by 2                /* over some of the lines: what can be done with them */
+        'MOUSE' wx + ww % 4 wy + wh * t % 9 400
+        call delay 80
+      end
+    end
+  end
+  call click_ SW * .3, SH * .95         /* beside it: it closes */
+  call delay 20
+  call say_ 'Threads', 'Each can have a nice level of its own.', 'BeOS did all that first. Thank you!'
+  call delay 200
+  return
+
+lowest:                                 /* the lowest window of a program: ax ay aw ah */
+  ah = 0
+  'WINDOWS'; wl_ = result
+  do while wl_ <> ''
+    parse var wl_ one_ (nl) wl_
+    parse var one_ . owner x_ y_ w_ hh_ .
+    if owner = arg(1) then do; ax = x_; ay = y_; aw = w_; ah = hh_; end
+  end
   return
 
 cpus: procedure                         /* how many there are */
@@ -549,13 +608,15 @@ SMALL_:
   return
 
 WORD_:
-  writer = 'C:\APPS\EDWORD\EDWORD.PRG'
+  writer = 'C:\APPS\EDWORD\EDWORD.PRG'; letter = 'C:\TOUR\LETTER.RTF'   /* large letters: it is a small screen */
   if ~exists(writer) then return
+  if ~exists(letter) then letter = ''
   call say_ 'A program for the ST', 'EdWord, exactly as an ST shows it:', '640 x 200, four colours, in a window.'
   'WORKSPACE NEW 409 SMALL'; two = result; spaces = spaces two
   call delay 120
-  'START IN' two 'COARSE' writer; a = result; started = started a
+  'START IN' two 'COARSE' writer letter; a = result; started = started a
   call delay 250
+  'KEY 5000'; 'KEY 5000'                /* below the first line */
   'TYPE This is the medium resolution of 1985.'
   call delay 100
   call say_ 'A program for the ST', 'The same again, only larger:'
@@ -571,8 +632,9 @@ WORD_:
   'WORKSPACE' home; away = 0; 'CAPTION'
   call delay 60
   call say_ 'A program for the ST', 'And this is the very same program with its', 'glasses on: every pixel that the Mac has.'
-  a = start(writer,, 12)
+  a = start(writer, letter, 12)
   call place a, SW * .08, SH * .1, SW * .7, SH * .7
+  'KEY 5000'; 'KEY 5000'
   'TYPE The same program, in 32 bits and with fine text.'
   call delay 250
   address 'EDWORD.1' 'QUIT FORCE'
@@ -710,7 +772,7 @@ APPS_:
 
 PC_:
   if ~exists('C:\APPS\DOZE\C.IMG') then return
-  call say_ 'A PC', 'This is a PC, inside an Atari, inside a Mac.', 'I am not going in there.'
+  call say_ 'A PC', 'This is a PC, inside an Atari, inside a Mac.', 'It looks rather cosy in there.'
   a = start('C:\APPS\DOZE\DOZE.PRG',, 15)
   call place a, SW * .1, SH * .08
   call delay 400
@@ -743,7 +805,7 @@ GAMES_:                                 /* disks of the user's own: C:\TOUR\GAME
   if specs <> '' & exists(specs'MANIC.TAP') then do
     call delay 100
     z = start(specs'SPECS.PRG', specs'MANIC.TAP'); call place z, SW * .33, SH * .24
-    call say_ 'Games', 'A Spectrum, on an ST, on a Mac. It cost 175', 'pounds then. One of the three still does.'
+    call say_ 'Games', 'A Spectrum, on an ST, on a Mac. Half of us', 'wrote our first program on one of these.'
     call delay 420
     call say_ 'Games', 'Let me play. How hard can it be', 'without any fingers?'
     'HOLD 1C 300'                       /* the keys themselves: P goes right, O left, Space jumps */

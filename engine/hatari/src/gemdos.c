@@ -165,6 +165,13 @@ typedef struct
 #define IS_VOLUME_LABEL(x) (((x) & ~(IGNORED_FILE_ATTRIBS)) == GEMDOS_FILE_ATTRIB_VOLUME_LABEL)
 
 static FILE_HANDLE  FileHandles[MAX_FILE_HANDLES];
+#ifdef SPRINT_HOST
+/* host/smp.c: the other processors read and write the same files.  So nothing is kept in a buffer here,
+ * and the only position in the file is the one that the Mac has, which they share */
+extern void SprintHost_FileIs(int i, int fd);		/* opened, or with -1 closed */
+extern void SprintHost_FileUsed(int i, int fd);
+#define FILE_NO(i) fileno(FileHandles[i].FileHandle)
+#endif
 static INTERNAL_DTA *InternalDTAs;
 static uint32_t Searches;   /* so many Fsfirst() */
 static int DTACount;        /* Current DTA cache size */
@@ -536,6 +543,9 @@ static bool fsfirst_dirname(const char *rootdir, const char *string, char *newst
  */
 static void GemDOS_CloseFileHandle(int i)
 {
+#ifdef SPRINT_HOST
+	SprintHost_FileIs(i, -1);
+#endif
 	if (FileHandles[i].bUsed)
 		fclose(FileHandles[i].FileHandle);
 	FileHandles[i].FileHandle = NULL;
@@ -2143,6 +2153,11 @@ static bool GemDOS_Create(uint32_t Params)
 		}
 		/* Tag handle table entry as used in this process and return handle */
 		FileHandles[Index].bUsed = true;
+#ifdef SPRINT_HOST
+		fflush(FileHandles[Index].FileHandle);
+		lseek(FILE_NO(Index), ftello(FileHandles[Index].FileHandle), SEEK_SET);
+		SprintHost_FileIs(Index, FILE_NO(Index));
+#endif
 		strcpy(FileHandles[Index].szMode, "wb+");
 		FileHandles[Index].Basepage = STMemory_ReadLong(act_pd);
 		snprintf(FileHandles[Index].szActualName,
@@ -2295,6 +2310,11 @@ static bool GemDOS_Open(uint32_t Params)
 	{
 		/* Tag handle table entry as used in this process and return handle */
 		FileHandles[Index].bUsed = true;
+#ifdef SPRINT_HOST
+		fflush(FileHandles[Index].FileHandle);
+		lseek(FILE_NO(Index), ftello(FileHandles[Index].FileHandle), SEEK_SET);
+		SprintHost_FileIs(Index, FILE_NO(Index));
+#endif
 		strcpy(FileHandles[Index].szMode, ModeStr);
 		FileHandles[Index].Basepage = STMemory_ReadLong(act_pd);
 		snprintf(FileHandles[Index].szActualName,
@@ -2375,6 +2395,10 @@ static bool GemDOS_Close(uint32_t Params)
  * GEMDOS Read file
  * Call 0x3F
  */
+#ifdef SPRINT_HOST
+extern void SprintHost_File(long bytes, int written);     /* host/usage.c counts them */
+#endif
+
 static bool GemDOS_Read(uint32_t Params)
 {
 	char *pBuffer;
@@ -2408,6 +2432,37 @@ static bool GemDOS_Read(uint32_t Params)
 		return true;
 	}
 	
+#ifdef SPRINT_HOST
+	SprintHost_FileUsed(Handle, FILE_NO(Handle));
+	if (Size > 0 && Size < 0x7fffffff && STMemory_CheckAreaType(Addr, Size, ABFLAG_RAM))
+	{
+		M68000_Flush_All_Caches(Addr, Size);
+		nBytesRead = read(FILE_NO(Handle), STMemory_STAddrToPointer(Addr), Size);
+		if (nBytesRead < 0)
+		{
+			int errnum = errno;
+			Log_Printf(LOG_WARN, "GEMDOS failed to read from '%s': %s\n",
+				   FileHandles[Handle].szActualName, strerror(errno));
+			Regs[REG_D0] = errno2gemdos(errnum, ERROR_FILE);
+			return true;
+		}
+		SprintHost_File(nBytesRead, 0);
+		Regs[REG_D0] = nBytesRead;
+		return true;
+	}
+	/* more than there is room for, or nothing: how much is left? */
+	{
+		struct stat st;
+
+		CurrentPos = lseek(FILE_NO(Handle), 0, SEEK_CUR);
+		if (CurrentPos < 0 || fstat(FILE_NO(Handle), &st))
+		{
+			Regs[REG_D0] = GEMDOS_E_SEEK;
+			return true;
+		}
+		FileSize = st.st_size;
+	}
+#else
 	/* To quick check to see where our file pointer is and how large the file is */
 	CurrentPos = ftello(FileHandles[Handle].FileHandle);
 	if (CurrentPos == -1L
@@ -2424,6 +2479,7 @@ static bool GemDOS_Read(uint32_t Params)
 		return true;
 	}
 
+#endif
 	nBytesLeft = FileSize-CurrentPos;
 
 	/* Check for bad size and End Of File */
@@ -2451,7 +2507,16 @@ static bool GemDOS_Read(uint32_t Params)
 
 	/* And read data in */
 	pBuffer = (char *)STMemory_STAddrToPointer(Addr);
+#ifdef SPRINT_HOST
+	nBytesRead = read(FILE_NO(Handle), pBuffer, Size);
+	if (nBytesRead < 0)
+		nBytesRead = 0;
+#else
 	nBytesRead = fread(pBuffer, 1, Size, FileHandles[Handle].FileHandle);
+#endif
+#ifdef SPRINT_HOST
+	SprintHost_File(nBytesRead, 0);
+#endif
 	
 	if (ferror(FileHandles[Handle].FileHandle))
 	{
@@ -2522,9 +2587,37 @@ static bool GemDOS_Write(uint32_t Params)
 		return true;
 	}
 
+#ifdef SPRINT_HOST
+	if (fh_idx >= 0)
+	{
+		SprintHost_FileUsed(fh_idx, fileno(fp));
+		for (nBytesWritten = 0; nBytesWritten < Size; )
+		{
+			long l = write(fileno(fp), (char *)STMemory_STAddrToPointer(Addr) + nBytesWritten, Size - nBytesWritten);
+
+			if (l <= 0)
+				break;
+			nBytesWritten += l;
+		}
+		if (nBytesWritten < Size && nBytesWritten <= 0)
+		{
+			int errnum = errno;
+			Log_Printf(LOG_WARN, "GEMDOS failed to write to '%s': %s\n",
+				   FileHandles[fh_idx].szActualName, strerror(errno));
+			Regs[REG_D0] = errno2gemdos(errnum, ERROR_FILE);
+			return true;
+		}
+		SprintHost_File(nBytesWritten, 1);
+		Regs[REG_D0] = nBytesWritten;
+		return true;
+	}
+#endif
 	pBuffer = (char *)STMemory_STAddrToPointer(Addr);
 	fseek(fp, 0, SEEK_CUR);
 	nBytesWritten = fwrite(pBuffer, 1, Size, fp);
+#ifdef SPRINT_HOST
+	SprintHost_File(nBytesWritten, 1);
+#endif
 	if (fh_idx >= 0 && ferror(fp))
 	{
 		int errnum = errno;
@@ -2636,6 +2729,26 @@ static bool GemDOS_LSeek(uint32_t Params)
 		return false;
 	}
 
+#ifdef SPRINT_HOST
+	{
+		struct stat st;
+		int fd = FILE_NO(Handle);
+
+		SprintHost_FileUsed(Handle, fd);
+		nOldPos = lseek(fd, 0, SEEK_CUR);
+		if (nOldPos < 0 || fstat(fd, &st))
+		{
+			Regs[REG_D0] = GEMDOS_E_SEEK;
+			return true;
+		}
+		nDestPos = Mode == 0 ? Offset : Mode == 1 ? nOldPos + Offset : Mode == 2 ? st.st_size + Offset : -1;
+		if (nDestPos < 0 || nDestPos > st.st_size)
+			Regs[REG_D0] = GEMDOS_ERANGE;
+		else
+			Regs[REG_D0] = lseek(fd, nDestPos, SEEK_SET);
+		return true;
+	}
+#endif
 	fhndl = FileHandles[Handle].FileHandle;
 
 	/* Save old position in file */

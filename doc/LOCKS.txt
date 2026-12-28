@@ -81,7 +81,18 @@ them together, as long as somebody else wants to run (sched.c).  And if all othe
 urgent program there comes back when a more urgent one wants to compute (smp_clock()).
 Step Z of test/headless.c lists all processes: what they wait for, and where they run.
 
-NEXT: files (Fopen, Fread, Fseek, Fclose), Malloc and Mfree; then e and f below.
+UPDATE 59: FILES ON ALL PROCESSORS
+Fread, Fwrite and Fseek on a file in a folder of the Mac are done by the processor that has the program (host/smp.c,
+file_call()).  A file is open once, in the first processor's process (engine/hatari/src/gemdos.c), now without a
+buffer there: the Mac's position in the file is the only one.  Another processor that wants it says so with a bit and
+leaves that one call to the kernel; then it is given the open file itself (SCM_RIGHTS), with the same position, so
+a handle that several programs have inherited stays right.  A number (file[].gen) says when it has been closed.
+As before to the kernel: O_APPEND, a file that is open several times with a position for each (struct tosfile),
+errors, programs with threads, and Fopen, Fcreate and Fclose: once for each file.
+   "find", "cat | wc" and "grep -r", eight times each at once     106,000 Freads stayed, 368 came back
+TEST: FILTEST: programs that write, seek and read their own files, every byte checked, and all of them one shared file.
+
+NEXT: Malloc is rare (a few for each program) and can wait; then e and f below.
 
 THE PLAN AS IT WAS: SYSTEM CALLS ON THE OTHER PROCESSORS
 Each of them is a process of the Mac with a whole 68030 in it, so it can run supervisor code as well.

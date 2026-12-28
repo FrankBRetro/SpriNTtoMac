@@ -18,6 +18,8 @@ void smp_hold(bool hold);               /* the machine pauses */
 /* a call from the machine: SMP_... */
 bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret);
 
+/* system calls that the other processors did themselves, and those that they left to the first one */
+void smp_calls(uint64_t *did, uint64_t *sent);
 /* all processes of the kernel, for tests */
 void smp_list(FILE *out);
 

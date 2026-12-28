@@ -1,7 +1,7 @@
 THE DOCK, AND WINDOWS OVER EVERY SCREEN
 =======================================
 
-The dock (LAUNCH.ACC) has the groups of programs, the recent documents and three more icons:
+The dock (LAUNCH.ACC) has the groups of programs, the recent documents and four more icons:
 
   Workspaces   a small panel comes out of the icon, with all workspaces as they are at this
                moment: what draws there goes on drawing in the panel.  A click on one goes
@@ -9,6 +9,7 @@ The dock (LAUNCH.ACC) has the groups of programs, the recent documents and three
                the same, "All workspaces" in the menu at the right, is still there.
   Pulse        how busy each processor is, and a switch for it.  Another click ends it.
   GPU Pulse    how busy we keep the Mac's graphics processor.
+  Dasher       everything at once, in a workspace of its own: see DASHER.txt.
 
 OVER AN ST'S SCREEN
 

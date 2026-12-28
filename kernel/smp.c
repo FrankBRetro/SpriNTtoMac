@@ -209,6 +209,7 @@ void smp_share(short on)
     t[SH_LAST_FD] = MAX_OPEN - 1;
     t[SH_OPS] = AT(fdesc, ops);
     t[SH_DATA] = AT(fdesc, data);
+    t[SH_ROM] = AT(fdesc, rom);
     t[SH_FLAGS] = AT(fdesc, flags);
     t[SH_AHEAD] = AT(proc, ahead);
     t[SH_GNEXT] = AT(proc, gnext);

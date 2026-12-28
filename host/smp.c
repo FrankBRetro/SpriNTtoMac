@@ -28,6 +28,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -40,16 +42,19 @@
 #include "stMemory.h"
 #include "host.h"
 #include "smp.h"
+#include "usage.h"
 #include "gemdos.h"
 #include "../kernel/shared.h"
 
 extern char **environ;
+void SprintHost_File(long bytes, int written);  /* usage.c */
 
 #define MOST 16                 /* processors */
 #define ALL_4GB (((size_t)1 << 32) + 0x100000)
 #define FD_MEMORY 20            /* in the other processes */
 #define FD_WAKE   21
 #define FD_DONE   22
+#define FD_FILES  23
 
 enum { SMP_COUNT = 64, SMP_RUN, SMP_STOP, SMP_GET, SMP_STATE, SMP_TIME, SMP_SPAN, SMP_SHARE, SMP_NEWS, SMP_DID, SMP_AHEAD, SMP_SLEEPS, SMP_BACK, SMP_CODE, SMP_CLEAR, SMP_FILES };
 enum { IDLE, RUNNING, DONE };
@@ -69,6 +74,7 @@ typedef struct
 } CPU;
 
 #define NEWS 1024
+#define FILES 64
 #define PARTS 256
 
 typedef struct
@@ -86,6 +92,12 @@ typedef struct
 	atomic_uint news[NEWS];
 	char drive[32][1024];           /* the Mac's folder for each */
 	CPU cpu[MOST];
+	USAGE usage;
+	struct
+	{
+		atomic_uint gen;        /* counts, and odd: it is open */
+		atomic_uint want;       /* a bit for each processor that would like to have it */
+	} file[FILES];                  /* the engine's (gemdos.c) */
 	struct folder
 	{
 		atomic_uint of;         /* the kernel's struct task that has opened it, or 0 */
@@ -103,6 +115,8 @@ static SHARED *shared;
 static int others;              /* that are wanted, and then those there are */
 static bool started;
 static int wake[MOST], done_pipe[2];
+static int files_to[MOST];      /* for file_of() */
+static int me;                  /* another processor: its number */
 static unsigned seen;
 static char *setting[80];
 static int settings;
@@ -161,11 +175,23 @@ uint8_t *SprintHost_Memory(void)
 	if (p == MAP_FAILED)
 		others = 0;
 	else
-		shared = p, SprintHost_Lock = &shared->lock;
+		shared = p, SprintHost_Lock = &shared->lock, usage = &shared->usage;
 	return base;
 }
 
 /* ---- the first processor's side ------------------------------------------ */
+
+void smp_calls(uint64_t *did, uint64_t *sent)
+{
+	int i;
+
+	*did = *sent = 0;
+	for (i = 0; shared && i < others; i++)
+	{
+		*did += atomic_load(&shared->cpu[i].calls);
+		*sent += atomic_load(&shared->cpu[i].back);
+	}
+}
 
 void smp_init(char *const *list, int n, int count)
 {
@@ -196,7 +222,7 @@ static bool start(int n)
 	posix_spawn_file_actions_t files;
 	const char *arg[96];
 	char path[4096], number[12];
-	int p[2], r, i, a = 0;
+	int p[2], s[2], r, i, a = 0;
 	pid_t pid;
 
 #ifdef __APPLE__
@@ -213,6 +239,15 @@ static bool start(int n)
 #endif
 	if (pipe(p))
 		return false;
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, s))
+	{
+		close(p[0]);
+		close(p[1]);
+		return false;
+	}
+	s[0] = out_of_the_way(s[0]);
+	s[1] = out_of_the_way(s[1]);
+	fcntl(s[1], F_SETFL, O_NONBLOCK);
 	p[0] = out_of_the_way(p[0]);
 	p[1] = out_of_the_way(p[1]);
 	snprintf(number, sizeof(number), "%d", n);
@@ -226,10 +261,13 @@ static bool start(int n)
 	posix_spawn_file_actions_adddup2(&files, memory_fd, FD_MEMORY);
 	posix_spawn_file_actions_adddup2(&files, p[0], FD_WAKE);
 	posix_spawn_file_actions_adddup2(&files, done_pipe[1], FD_DONE);
+	posix_spawn_file_actions_adddup2(&files, s[0], FD_FILES);
 	r = posix_spawn(&pid, path, &files, NULL, (char **)arg, environ);
 	posix_spawn_file_actions_destroy(&files);
 	close(p[0]);
+	close(s[0]);
 	wake[n] = p[1];
+	files_to[n] = s[1];
 	if (r)
 	{
 		fprintf(stderr, "processor %d: %s\n", n + 2, strerror(r));
@@ -303,6 +341,66 @@ bool SprintHost_Poll(bool wait)
 		return false;
 	seen = d;
 	return true;
+}
+
+/* one open file from a process to another, with two numbers */
+static bool pass(int s, unsigned i, unsigned gen, int fd)
+{
+	union { struct cmsghdr h; char room[CMSG_SPACE(sizeof(int))]; } c;
+	unsigned m[2] = { i, gen };
+	struct iovec v = { m, sizeof(m) };
+	struct msghdr h = { 0 };
+
+	memset(&c, 0, sizeof(c));
+	h.msg_iov = &v;
+	h.msg_iovlen = 1;
+	h.msg_control = c.room;
+	h.msg_controllen = sizeof(c.room);
+	c.h.cmsg_level = SOL_SOCKET;
+	c.h.cmsg_type = SCM_RIGHTS;
+	c.h.cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(&c.h), &fd, sizeof(fd));
+	return sendmsg(s, &h, 0) == sizeof(m);
+}
+
+static bool receive(unsigned *m, int *fd)
+{
+	union { struct cmsghdr h; char room[CMSG_SPACE(sizeof(int))]; } c;
+	struct iovec v = { m, 2 * sizeof(*m) };
+	struct msghdr h = { 0 };
+
+	memset(&c, 0, sizeof(c));
+	h.msg_iov = &v;
+	h.msg_iovlen = 1;
+	h.msg_control = c.room;
+	h.msg_controllen = sizeof(c.room);
+	if (recvmsg(FD_FILES, &h, MSG_DONTWAIT) != 2 * sizeof(*m) || c.h.cmsg_type != SCM_RIGHTS)
+		return false;
+	memcpy(fd, CMSG_DATA(&c.h), sizeof(*fd));
+	return true;
+}
+
+void SprintHost_FileIs(int i, int fd)
+{
+	unsigned gen;
+
+	if (!shared || i >= FILES || is_other)
+		return;
+	gen = atomic_load(&shared->file[i].gen);
+	atomic_store(&shared->file[i].want, 0);
+	atomic_store(&shared->file[i].gen, fd >= 0 ? (gen + 1) | 1 : (gen | 1) + 1);
+}
+
+void SprintHost_FileUsed(int i, int fd)
+{
+	unsigned want, n;
+
+	if (!shared || i >= FILES || is_other || !atomic_load_explicit(&shared->file[i].want, memory_order_relaxed))
+		return;
+	want = atomic_exchange(&shared->file[i].want, 0);
+	for (n = 0; n < (unsigned)others; n++)
+		if (want >> n & 1)
+			pass(files_to[n], i, atomic_load(&shared->file[i].gen), fd);
 }
 
 static void code_at(uint32_t a, uint32_t n)
@@ -1307,6 +1405,82 @@ static bool name_call(uint32_t tk, int call, uint32_t a, uint32_t *ret)
 	return false;
 }
 
+/*
+ * Files in the Mac's folders.  Each is open once, in the first processor's process.  Another one that
+ * wants to read or write asks for it with a bit, and leaves that call to the kernel; then it is
+ * given the same open file (SCM_RIGHTS), with one position for all of them, and can go on by itself
+ */
+static int file_of(int i)
+{
+	static struct { int fd; unsigned gen; } mine[FILES];
+	unsigned gen, m[2];
+	int fd, k;
+
+	if (i < 0 || i >= FILES)
+		return -1;
+	gen = atomic_load(&shared->file[i].gen);
+	if (!(gen & 1))
+		return -1;                      /* closed */
+	if (mine[i].gen == gen)
+		return mine[i].fd;
+	while (receive(m, &fd))
+	{
+		for (k = 0; k < FILES; k++)     /* those that have been closed since */
+			if (mine[k].gen && mine[k].gen != atomic_load(&shared->file[k].gen))
+				close(mine[k].fd), mine[k].gen = 0;
+		if (m[0] >= FILES || m[1] != atomic_load(&shared->file[m[0]].gen) || mine[m[0]].gen)
+			close(fd);
+		else
+			mine[m[0]].fd = fd, mine[m[0]].gen = m[1];
+	}
+	if (mine[i].gen == gen)
+		return mine[i].fd;
+	atomic_fetch_or(&shared->file[i].want, 1u << me);
+	return -1;
+}
+
+static bool file_call(int call, uint32_t f, uint32_t a, uint32_t *ret)
+{
+	uint32_t n, buf;
+	int flags = get2(f + AT(FLAGS)), fd;
+	struct stat st;
+	off_t at;
+	ssize_t l;
+
+	if (get4(f + AT(DATA)))                 /* several have it, each with a position of its own */
+		return false;
+	if (call == 0x42)
+	{
+		fd = file_of(get2(f + AT(ROM)) - 64);
+		if (fd < 0 || (at = lseek(fd, 0, SEEK_CUR)) < 0 || fstat(fd, &st))
+			return false;
+		switch (get2(a + 8))
+		{
+		case 0: at = (int32_t)get4(a + 2); break;
+		case 1: at += (int32_t)get4(a + 2); break;
+		case 2: at = st.st_size + (int32_t)get4(a + 2); break;
+		default: return false;
+		}
+		if (at < 0 || at > st.st_size || lseek(fd, at, SEEK_SET) != at)
+			return false;
+		*ret = (uint32_t)at;
+		return true;
+	}
+	n = get4(a + 4);
+	buf = get4(a + 8);
+	if (!n || n > 0x7fffffff || !in_ram(buf, n) || (flags & 3) == (call == 0x3f ? 1 : 0) || (call == 0x40 && flags & 8))
+		return false;                   /* not for that; O_APPEND */
+	fd = file_of(get2(f + AT(ROM)) - 64);
+	if (fd < 0)
+		return false;
+	l = call == 0x3f ? read(fd, base + buf, n) : write(fd, base + buf, n);
+	if (l < 0 || (call == 0x40 && l == 0))
+		return false;                   /* the kernel finds out why */
+	SprintHost_File(l, call == 0x40);
+	*ret = (uint32_t)l;
+	return true;
+}
+
 static bool do_call(CPU *c)
 {
 	struct sprint_user *u = &c->user;
@@ -1399,8 +1573,8 @@ static bool do_call(CPU *c)
 		put4(p + AT(SIGMASK), old | (get4(a + 2) & ~(1u << 9 | 1u << 17 | 1u << 19)));
 		ret = old;
 		break;
-	case 0x3f: case 0x40: case 0x104: case 0x105: case 0x106:
-		h = get2(a + 2);
+	case 0x3f: case 0x40: case 0x42: case 0x104: case 0x105: case 0x106:
+		h = get2(a + (call == 0x42 ? 6 : 2));
 		if (h < (int32_t)AT(FIRST_FD) || h > (int32_t)AT(LAST_FD)
 		    || !(f = get4(tk + AT(FD) + 4 * (h - (int32_t)AT(FIRST_FD)))))
 		{
@@ -1432,14 +1606,25 @@ static bool do_call(CPU *c)
 				put_xattr(n, d, s);
 			break;
 		}
+		if (call == 0x104 && get4(f + AT(OPS)) == AT(TOS_OPS)
+		    && (what == 0x5400 || what == 0x5406))
+		{
+			ret = (uint32_t)-32;                            /* EINVFN: isatty() asks; a file is none */
+			break;
+		}
 		if ((call == 0x3f || call == 0x40) && get4(f + AT(OPS)) == AT(NULL_OPS))
 		{
 			ret = call == 0x40 ? get4(a + 4) : 0;
 			ok = (int32_t)get4(a + 4) >= 0;
 			break;
 		}
+		if (call <= 0x42 && get4(f + AT(OPS)) == AT(TOS_OPS))
+		{
+			ok = get2(tk + AT(USERS)) == 1 && file_call(call, f, a, &ret);
+			break;
+		}
 		/* threads could close it meanwhile */
-		if (get4(f + AT(OPS)) != AT(PIPE_OPS) || get2(tk + AT(USERS)) != 1)
+		if (call == 0x42 || get4(f + AT(OPS)) != AT(PIPE_OPS) || get2(tk + AT(USERS)) != 1)
 		{
 			ok = false;
 			break;
@@ -1542,6 +1727,7 @@ void smp_main(int argc, const char *const *argv)
 #ifdef __APPLE__
 	pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 #endif
+	me = n;
 	if (n < 0 || n >= MOST || !host_init(argv + 3))
 		_exit(1);
 	host_frame();                   /* the same machine, one picture old */

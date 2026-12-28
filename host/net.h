@@ -11,6 +11,7 @@
 #include <stdbool.h>
 
 void net_init(bool allowed);            /* the setting network=0 or 1 */
+int net_sockets(void);                  /* how many are open */
 bool net_native(uint32_t what, uint32_t arg, uint32_t *ret);
 void net_stop(void);                    /* the machine starts again */
 

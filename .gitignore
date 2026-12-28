@@ -15,3 +15,4 @@ kernel/tests/*.tos
 apps/tour/*.prg
 apps/marshal/*.prg
 apps/marshal/build/
+apps/dasher/*.app

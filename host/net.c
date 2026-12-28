@@ -32,6 +32,7 @@
 #include "configuration.h"
 #include "stMemory.h"
 #include "net.h"
+#include "usage.h"
 
 #define MOST 128                /* sockets */
 
@@ -533,6 +534,8 @@ static int32_t call(const uint32_t *o)
 			sock[n].watch |= POLLOUT;
 			return M_EAGAIN;
 		}
+		if (r > 0)
+			usage_add(USE_OUT, (uint64_t)r);
 		return r < 0 ? error(errno) : (int32_t)r;
 	case NET_RECV:
 		p = memory(b, c);
@@ -542,6 +545,7 @@ static int32_t call(const uint32_t *o)
 		r = recvfrom(fd, p, c, flags_here(o[4]), (struct sockaddr *)&a, &l);
 		if (r < 0)
 			break;
+		usage_add(USE_IN, (uint64_t)r);
 		if (sock[n].names)
 			a = sock[n].as;
 		put_address(o[5], o[6], &a);
@@ -580,6 +584,15 @@ static int32_t call(const uint32_t *o)
 		return M_EAGAIN;
 	}
 	return error(errno);
+}
+
+int net_sockets(void)
+{
+	int i, n = 0;
+
+	for (i = 1; i < MOST; i++)
+		n += sock[i].fd != 0;
+	return n;
 }
 
 bool net_native(uint32_t what, uint32_t arg, uint32_t *ret)

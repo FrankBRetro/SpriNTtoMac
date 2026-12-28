@@ -63,6 +63,9 @@ typedef struct
 	int tw, th;             /* the title bar; if it is less wide than the window, there is nothing beside it */
 	int theme, cell, at[4]; /* of the title bar: see themed() */
 	uint32_t tint;          /* 0x01RRGGBB: its colour, or 0: as it is */
+	uint8_t *was;           /* its program is drawing a new picture: until it is ready one sees this one, */
+	CELL *fwas;             /* as large as the buffers were then */
+	int still, wbw, wbh;    /* so many pictures more; the size of those */
 } LAYER;
 
 bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret);

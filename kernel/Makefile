@@ -48,7 +48,7 @@ install: sprint.prg
 	mkdir -p ../system/AUTO
 	cp sprint.prg ../system/AUTO/SPRINT.PRG
 
-tests: tests/smptest.tos tests/nettest.tos tests/audtest.tos tests/ringtest.tos tests/thrsmp.tos
+tests: tests/smptest.tos tests/filtest.tos tests/nettest.tos tests/audtest.tos tests/ringtest.tos tests/thrsmp.tos
 
 tests/smptest.tos: tests/smptest.c
 	$(CC) -m68030 -m68881 -O2 -Wall -s -o $@ $<

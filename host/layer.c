@@ -40,6 +40,7 @@ enum
 	MV_FLY = 53,            /* base, id, 0 it will hide, 1 it will be there again: see fly(); */
 	                        /* 2, 3: the same, but over the nearest edge */
 	MV_BORN = 58,           /* process, x << 16 | y: the first window of this one grows from there */
+	MV_STILL = 106,         /* window, 1: its program draws all of it again, 0: it is ready */
 	MV_GPU = 104,           /* address: how busy the GPU is, 48 bytes: see gpu_use() */
 	MV_LETTER = 102,        /* MACOP: a letter of the system font; returns 0: draw it as always */
 	MV_SMOOTH = 103,        /* the system font: 0 as bitmaps, 1 finer, 2 and bold */
@@ -151,6 +152,8 @@ static void drop(LAYER *l)
 {
 	gpu_drop(l->p);
 	gpu_drop(l->f);
+	gpu_drop(l->was);
+	gpu_drop(l->fwas);
 	memset(l, 0, sizeof(*l));
 }
 
@@ -465,6 +468,8 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 				l = s->l[k];
 				s->l[k].p = NULL;
 				s->l[k].f = NULL;
+				s->l[k].was = NULL;
+				s->l[k].fwas = NULL;
 				s->l[k].id = 0;
 				break;
 			}
@@ -742,6 +747,9 @@ static void fly(SCREEN *s, int id, bool back, bool slide)
 	if (!f)
 		return;
 	f->l = *l;
+	f->l.was = NULL;                /* (those stay the window's) */
+	f->l.fwas = NULL;
+	f->l.still = 0;
 	f->l.f = NULL;
 	f->l.moved = 0;
 	f->l.p = gpu_room((size_t)l->bw * l->bh * 4);
@@ -1013,6 +1021,7 @@ static uint32_t system_letter(uint32_t op);
 
 /* three longs: microseconds for windows, 3D and the live picture; the time now, in microseconds;
  * a long that is 0; the name, 28 letters */
+static uint32_t still(int id, bool on);
 static uint32_t gpu_use(uint32_t at)
 {
 	uint8_t *p = memory(at, 48);
@@ -1047,6 +1056,11 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	if (what == MV_GPU)
 	{
 		*ret = gpu_use(STMemory_ReadLong(stack));
+		return true;
+	}
+	if (what == MV_STILL)
+	{
+		*ret = still((int)STMemory_ReadLong(stack), STMemory_ReadLong(stack + 4) != 0);
 		return true;
 	}
 	if (what == MV_LETTER)
@@ -2886,6 +2900,9 @@ static void grow_picture(SCREEN *s, struct fly *f, const uint32_t *desk, int wid
 	f->w = l->w;
 	f->h = l->h;
 	f->l = *l;
+	f->l.was = NULL;                /* (those stay the window's) */
+	f->l.fwas = NULL;
+	f->l.still = 0;
 	f->l.f = NULL;
 	f->l.moved = 0;
 	f->l.p = gpu_room((size_t)l->bw * l->bh * 4);
@@ -3360,6 +3377,45 @@ static bool flies_for_all(const SCREEN *s, const struct fly *f)
 	return f->id < 0;               /* an icon */
 }
 
+/*
+ * A program that draws all of its window again says so before and after: MV_STILL (window, 1 or 0).
+ * Meanwhile one sees a copy of what was there
+ */
+static uint32_t still(int id, bool on)
+{
+	int i, k, me = who();
+
+	for (i = 0; i < SCREENS; i++)
+		for (k = 0; screen[i] && k < screen[i]->n; k++)
+		{
+			LAYER *l = &screen[i]->l[k];
+			size_t n = (size_t)l->bw * l->bh;
+
+			if (l->id != id || l->pid != me || !l->p)
+				continue;
+			l->still = 0;
+			if (!on)
+				return 1;
+			if (!l->was || l->wbw != l->bw || l->wbh != l->bh || !l->fwas != !l->f)
+			{
+				gpu_drop(l->was);
+				gpu_drop(l->fwas);
+				l->was = gpu_room(n * 4);
+				l->fwas = l->f ? gpu_room(n * sizeof(CELL)) : NULL;
+				l->wbw = l->bw;
+				l->wbh = l->bh;
+			}
+			if (!l->was || (l->f && !l->fwas))
+				return 0;
+			memcpy(l->was, l->p, n * 4);
+			if (l->f)
+				memcpy(l->fwas, l->f, n * sizeof(CELL));
+			l->still = 30;          /* and if it forgets that, half a second */
+			return 1;
+		}
+	return 0;
+}
+
 static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (*one)(const SCREEN *, const LAYER *, uint32_t *, int, int, bool, bool), bool by_gpu)
 {
 	struct fly *f;
@@ -3390,7 +3446,7 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 
 	for (i = 0; i < s->n; i++)
 	{
-		static LAYER there;             /* (the finer letters need it later) */
+		static LAYER there, old[LAYERS];        /* (the finer letters need them later) */
 		LAYER *l = &s->l[i];
 
 		if (only_every && !for_all(s, l))
@@ -3409,6 +3465,17 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 			there.gx += l->mx - l->x;
 			there.gy += l->my - l->y;
 			l = &there;
+		}
+		if (l->still > 0)
+		{
+			s->l[i].still--;
+			if (l->wbw == l->bw && l->wbh == l->bh)
+			{
+				old[i] = *l;
+				old[i].p = l->was;
+				old[i].f = l->fwas;
+				l = &old[i];
+			}
 		}
 		one(s, l, out, width, height, l->id >= DIALOG || l->theme & 0x200, false);
 	}
