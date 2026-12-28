@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <pthread.h>
 #include "../host/clip.h"
 #include "../host/host.h"
@@ -111,8 +112,10 @@ static void *profiler(void *name)
 	uint32_t pc;
 	int i;
 
+	if (!f)
+		return NULL;
 	sleep(getenv("SPRINT_PROFILE_FROM") ? (unsigned)atoi(getenv("SPRINT_PROFILE_FROM")) : 60);
-	for (;f;)
+	for (;;)
 	{
 		nanosleep(&ts, NULL);
 		pc = smp_where(c);
