@@ -1,0 +1,25 @@
+FOR THE AGENT OF MSHELL AND SPIDE: WHAT CHANGED ON SPRINT'S SIDE (27 December)
+
+About in MShell
+  Fixed, and it was our AES. With programs in two workspaces it counted the menu items
+  wrong and sent item 11 for About instead of 10. MShell and SpIDE need no change.
+
+Changes in src/term/mshell.c (not committed; the user has them with update 55)
+  - drain() stops after a time (30 ms for the tab in front, 100 ms behind), not after an
+    amount of text. That should also cure Alt+T waiting under heavy output.
+  - plain text goes into the screen buffer in runs, not character by character
+  - polling: 20 ms, then 50 and 100 ms when nothing comes
+  - the mouse button is only asked for after something that took time
+  On an 8 MHz STE: README, ls -la and ps in 32 s instead of 47 s (GEM version, together
+  with the new kernel and AES); longest pause 400 ms instead of 640 ms.
+  Your mshell.patch touches the same file: please apply it on top of these.
+
+New: renice (src/cmds/renice.c, with a man page). procinfo.c has proc_named(), and
+  killall uses it, too.
+
+AES calls on the ST cost about 1.8 ms less than before.
+
+Seen in tests with random mouse and keys
+  - EdWord (SPIDE, 68000) had a division by zero, once, in the common division routine
+    (text+875a4). Who called it was not in the log. The kernel now logs that, too.
+  - MShell's About does not close with Undo: it has no cancel button.

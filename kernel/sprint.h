@@ -537,6 +537,8 @@ INLINE void icache_flush(void)
 
 /* ---------- spl / atomic ---------- */
 
+void kbd_window(void);          /* entry.S: a byte from the keyboard, now */
+
 INLINE ushort spl7(void)
 {
     ushort sr;

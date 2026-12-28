@@ -316,6 +316,7 @@ void schedule(void)
     ushort sr = spl7();
     struct proc *old = curproc, *new;
 
+    kbd_window();
     need_resched = 0;
     if (old->state == S_RUN) {
         if (old->slice <= 0)
@@ -365,6 +366,7 @@ void schedule(void)
             if (new->logbase)
                 V_BAS_AD = new->logbase;
         }
+        kbd_window();
         switch_to(old, new);
         /* we are 'old' again, resumed by someone else's schedule() */
         if (curproc->tk->nmem) {
@@ -1544,6 +1546,7 @@ void timer_tick(struct tframe *tf)
     if (!idling && curproc->state == S_RUN && --curproc->slice <= 0)
         need_resched = 1;
 
+    kbd_window();
     preempt_check(tf);
 
     /* a signal may be waiting for a CPU bound user process */
