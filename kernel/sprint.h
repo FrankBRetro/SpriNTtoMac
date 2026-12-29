@@ -437,6 +437,8 @@ struct proc {
     short away;                  /* on another processor, 1..., or 0 (smp.c) */
     short recall;                /* and shall come back                 */
     short hogs;                  /* ticks in supervisor mode: hog()      */
+    short rt_off;                /* real time, but it took too much: not until the next second */
+    ulong rt_win, rt_used, rt_woke; /* when this second began, and its time then and as it woke */
     short burns;                 /* ticks without a system call          */
     short spans[16];             /* us between two of them, by where: smp.c */
     short where;
@@ -944,7 +946,7 @@ long  clock_setdate(ushort d);
 long  clock_settime(ushort t);
 short clock_xbios(short fn, ushort *args, long *r);
 enum { VS_TABLE, VS_USE, VS_FRONT, VS_FORGET, VS_NOW, VS_ROMMEM, VS_KEY, VS_VEX, VS_TAKE, VS_GIVE,
-       VS_DIRTY };
+       VS_DIRTY, VS_BUSY };
 extern ulong **vs_vex;           /* where the VDI has four vectors, see VS_VEX */
 extern struct vscreen *vs_now, *vs_front;
 long  spr_vscreen(short op, void *arg);
@@ -981,6 +983,10 @@ long  rom_bios(const char *fmt, ...);
 long  rom_xbios(const char *fmt, ...);
 long  rom_pass(short trapno, ushort *args);   /* forward a user call */
 void  rom_enter(void);
+void  rom_enter_own(void);
+void  rom_gate(void);
+void  rt_hold(struct tframe *tf);
+extern struct proc *rt_held;
 void  rom_leave(void);
 extern volatile short rom_depth;
 extern short kernel_ready;

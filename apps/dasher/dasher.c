@@ -886,13 +886,24 @@ static void meter(short x, short y, short w, short h, long v, short warn)
     shp_draw(vh, &s);
 }
 
+/* ---- the four classes of priority ---- */
+
+static const char *const class_name[4] = { "Real time", "Display", "Normal", "Low" };
+static const short class_nice[4] = { -20, -5, 0, 20 };
+
+static short class_of(short nice)
+{
+    return nice <= -20 ? 0 : nice < 0 ? 1 : nice < 20 ? 2 : 3;
+}
+
+
 /* ---- the page ---- */
 
 static short chosen = -1, top_row, lines, row_h = 17, list_y;
 static struct { short x, w; const char *name; short a; } col[8] =
 {
     { 0, 0, "Program", 0 }, { 0, 0, "PID", 1 }, { 0, 0, "Workspace", 1 }, { 0, 0, "Threads", 1 },
-    { 0, 0, "Nice", 1 }, { 0, 0, "Memory", 1 }, { 0, 0, "Time", 1 }, { 0, 0, "Processor", 0 }
+    { 0, 0, "Priority", 1 }, { 0, 0, "Memory", 1 }, { 0, 0, "Time", 1 }, { 0, 0, "Processor", 0 }
 };
 enum { B_UP, B_DOWN, B_STOP, B_END, BUTTONS };
 static const char *const word[BUTTONS] = { "More priority", "Less priority", "Stop / go on", "End" };
@@ -917,7 +928,7 @@ static void plot(short n, short k, short y, const LINE *a, const LINE *b, long t
 /* what never changes */
 static void draw_page(void)
 {
-    static const short part[8] = { 21, 8, 11, 9, 7, 13, 11, 20 };
+    static const short part[8] = { 20, 7, 11, 9, 9, 13, 11, 20 };
     short k, x, i;
     GRECT *r;
 
@@ -1214,7 +1225,7 @@ static void draw_list(void)
                 case 1: sprintf(t, "%d", p->pid); break;
                 case 2: if (p->space) sprintf(t, "%d", p->space); break;
                 case 3: sprintf(t, "%d", p->threads); break;
-                case 4: sprintf(t, "%d", p->nice); break;
+                case 4: strcpy(t, class_name[class_of(p->nice)]); break;
                 case 5: kbytes(t, p->mem >> 10); break;
                 case 6: seconds(t, p->time); break;
                 }
@@ -1326,16 +1337,16 @@ static short inside(const GRECT *r, short x, short y)
 /* all threads of it */
 static void renice(short pid, short by)
 {
-    short i;
+    short i, to = 2;
 
     for (i = 0; i < threads; i++)
+        if (thread[i].pid == pid)
+            to = class_of(thread[i].nice) + by;
+    if ((to < 0) || (to > 3))
+        return;
+    for (i = 0; i < threads; i++)
         if ((thread[i].pid == pid) || (thread[i].tgid == pid))
-        {
-            short n = thread[i].nice + by;
-
-            n = n < -20 ? -20 : n > 20 ? 20 : n;
-            Prenice(thread[i].pid, n - thread[i].nice);
-        }
+            Prenice(thread[i].pid, class_nice[to] - thread[i].nice);
 }
 
 
@@ -1358,10 +1369,10 @@ static void act(short b)
     switch (b)
     {
     case B_UP:
-        renice(chosen, -4);
+        renice(chosen, -1);
         break;
     case B_DOWN:
-        renice(chosen, 4);
+        renice(chosen, 1);
         break;
     case B_STOP:
         if (!ours(row[i].name) && (chosen != Pgetpid()))

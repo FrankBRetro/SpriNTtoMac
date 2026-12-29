@@ -2,17 +2,16 @@ PRIORITIES: A NOTE FOR TASKMAN (THE SPIDE VERSION, AND FRANKBRETRO/TASKMAN)
 ===========================================================================
 
 SpriNT's process menu (PROCBAR.ACC) and SpriNTtoMac's own TaskMan call the nice values by
-name.  Please use the same ones, in the list's column "Priority" and in the dialog:
+name.  Since 29 December 2026 there are four classes, after the example of BeOS, and all
+programs use the same names, in lists and dialogs (SpIDE's TaskMan and Fprio have them):
 
-    nice   name         what it does
-    -20    Real time    before everybody else
-    -12    Urgent       ("Urgent display" in the process menu)
-     -6    Display      for animation and sound: comes in time after a timeout, too
-      0    Normal
-      8    Low
-     20    Idle         only when nobody else wants to run
+    nice        a choice sets   name        what it does
+    -20         -20             Real time   on time, even while another program is in the ROM
+    -19 to -1    -5             Display     what one looks at; the AES gives it to the program in front
+      0 to 19     0             Normal      everybody in turn
+     20          20             Low         only when nobody else wants to run
 
-Any other value is shown as a number with its sign: +5, -2 (REXXD has -2).
+A value that no choice sets can have its number behind the name: "Normal +8".
 A patch to look at: apps/taskman/taskman.c in SpriNTtoMac, from "level[NLEVELS]" on.
 
 Prenice(pid, delta) and Pnice(delta) return the PRIORITY, a word: larger is more urgent, so

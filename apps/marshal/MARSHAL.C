@@ -84,7 +84,7 @@ static char answer[8000];
 static struct { short handle, space, x, y, tries; } landing;    /* where a shunted window belongs */
 static struct { short handle, x, y; } held;                     /* the window under the mouse, in the yard */
 
-static const short levels[] = { -10, -5, 0, 5, 10, 20 };
+static const short levels[] = { -20, -5, 0, 20 };             /* the four classes of priority */
 
 /* ---- the AES --------------------------------------------------------------- */
 
@@ -628,8 +628,7 @@ static void list_apps(void)
         }
         sprintf(cell, "%d.%d", a->busy / 10, a->busy % 10);
         table_set_cell(&main_apps, row, 1, cell);
-        sprintf(cell, "%d", a->nice);
-        table_set_cell(&main_apps, row, 2, cell);
+        table_set_cell(&main_apps, row, 2, a->nice <= -20 ? "Real time" : a->nice < 0 ? "Display" : a->nice < 20 ? "Normal" : "Low");
         table_set_cell(&main_apps, row, 3, a->state == 'T' ? "paused" : a->state == 'R' ? "busy" : "waits");
     }
     if (i)
@@ -979,7 +978,7 @@ void theme_changed(FORM *f, CONTROL *c)
 void nice_changed(FORM *f, CONTROL *c)
 {
     int n = (int)ctl_value(&main_nice), i, k;
-    if (n < 0 || n > 5)
+    if (n < 0 || n > 3)
     {
         return;
     }

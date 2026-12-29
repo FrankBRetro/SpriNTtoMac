@@ -446,8 +446,8 @@ static void words(VIEW *v)
     vst_height(demo_vdi, 13, &d, &d, &d, &d);
     if (b)
     {
-        sprintf(line, "%s  %s %d  %lu KB  %d%%  nice %d  processor %d", b->name, is_thread(b) ? "thread" : "process", b->pid, b->mem >> 10,
-                (int)(b->hot * 100 + 0.5f), b->nice, b->cpu + 1);
+        sprintf(line, "%s  %s %d  %lu KB  %d%%  %s  processor %d", b->name, is_thread(b) ? "thread" : "process", b->pid, b->mem >> 10,
+                (int)(b->hot * 100 + 0.5f), b->nice <= -20 ? "Real time" : b->nice < 0 ? "Display" : b->nice < 20 ? "Normal" : "Low", b->cpu + 1);
         v_gtext(demo_vdi, wx + 8, wy + wh - 22, line);
     }
     graf_mouse(M_ON, NULL);

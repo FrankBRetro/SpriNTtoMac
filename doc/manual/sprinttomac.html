@@ -155,8 +155,14 @@ sh run.sh</pre>
 <li><b>TaskMan</b> has the same as a window, with memory, history and a page for each process.</li>
 <li><b>Fprio</b> is a small processor for the corner of the screen. A click shows the five busiest programs, each with a menu for its priority, to pause it, or to end it.</li>
 <li><b>Marshal</b> shows all workspaces with their windows. Drag a window about, or to another workspace; the buttons change the theme or the priority of a whole workspace, or pause it.</li>
-<li>In MShell, <code>pstree</code> shows who has started whom, <code>threads</code> the threads of each program, and <code>top</code> the busiest.</li>
-<li>A program with a high priority never waits for one with a lower one that only computes. What you are typing into gets a little more by itself.</li></ul>
+<li>In MShell, <code>snice</code> starts a program in one of the classes below and <code>srenice</code> puts one that runs into another. <code>pstree</code> shows who has started whom, <code>threads</code> the threads of each program, and <code>top</code> the busiest.</li>
+<li>A program with a high priority never waits for one with a lower one that only computes.</li></ul>
+<p>The scheduler is called the <b>SpriNTer</b>. It has four classes:</p>
+<table class="free"><tr><th>Class</th><th>Who it is for</th></tr>
+<tr><td><b>Real time</b></td><td>Sound: on time, even while another program is in the middle of a call of the ROM. One that takes nearly all of the time loses it for a moment, so it cannot stop the machine.</td></tr>
+<tr><td><b>Display</b></td><td>What you look at. The program in front has this by itself.</td></tr>
+<tr><td><b>Normal</b></td><td>Everybody else, in turn.</td></tr>
+<tr><td><b>Low</b></td><td>Long work that is to disturb nobody: it runs when no other program wants to.</td></tr></table>
 
 <figure><img src="mac/marshal.png" alt="Marshal"><figcaption>Marshal: two workspaces with their windows, and the programs of the one that is marked.</figcaption></figure>
 <h2>Dasher</h2>

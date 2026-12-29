@@ -29,7 +29,7 @@
  *   current figure ("CPU 42%", "Mem 28%"), both updated every sample.
  *
  * SpriNT ('SprT' in the cookie jar): the column "Priority" has names for the levels
- *   (Real time, Urgent, Display, Normal, Low, Idle), the dialog a button for each, all
+ *   (Real time, Display, Normal, Low), the dialog a button for each, all
  *   threads of a program get the new one, and there is a graph for each processor.
  *   On every other kernel: "Nice" and numbers, as before.
  *
@@ -407,27 +407,21 @@ static const char *btn_label[NBTN] = { "Stop", "Kill", "Nice..." };
    and the nice values that they are.  Only for SpriNT: its first one is before everybody
    else and its last one only when nobody wants to run.  On MiNT, MultiTOS and FreeMiNT a
    nice value is a number and nothing more, and is shown as one */
-#define NLEVELS 6
+#define NLEVELS 4
 static const struct {
     short nice;
     const char *name;                       /* in the list */
     const char *button;                     /* in the dialog */
 } level[NLEVELS] = {
-    { -20, "Real time", "Real time"  },
-    { -12, "Urgent",    "Urgent"     },
-    {  -6, "Display",   "Display"    },
-    {   0, "Normal",    "Normal"     },
-    {   8, "Low",       "Low"        },
-    {  20, "Idle",      "Idle only"  }
+    { -20, "Real time", "Real time" },
+    {  -5, "Display",   "Display"   },
+    {   0, "Normal",     "Normal"     },
+    {  20, "Low",      "Low"      }
 };
 
-static int level_of(int nice)               /* -1: between two of them */
+static int level_of(int nice)               /* the class that it is in; -1: not SpriNT */
 {
-    int i;
-    for (i = 0; sprint && i < NLEVELS; i++)
-        if (level[i].nice == nice)
-            return i;
-    return -1;
+    return !sprint ? -1 : nice <= -20 ? 0 : nice < 0 ? 1 : nice < 20 ? 2 : 3;
 }
 
 static const char *prot_name[] = { "Private", "Global", "Super", "Readable" };
@@ -2484,7 +2478,7 @@ static void build_nice_dialog(void)
     if (sprint) {
         for (i = 0; i < NLEVELS; i++)
             dobj(D_LEVEL + i, D_ROOT, G_BUTTON, (char *)level[i].button,
-                 2 + i % 3 * 13, 4 + i / 3 * 2, 12, 1, OF_TOUCHEXIT);
+                 2 + i % 2 * 19, 4 + i / 2 * 2, 18, 1, OF_TOUCHEXIT);
         dobj(D_HELP,  D_ROOT, G_STRING, d_help,   2, 10, 38, 1, 0);
         dobj(D_HELP2, D_ROOT, G_STRING, d_help2,  2, 11, 38, 1, 0);
     } else {

@@ -248,6 +248,7 @@ t1super:
 	move.l	d0,d1
 	move.l	SYM(curproc),a0
 	move.l	(sp)+,PR_OLDSSP(a0)
+	or.w	#0x0700,sr		| a real-time thread must not come in between: these two are there once
 	move.l	d1,SYM(super_sp)
 	move.w	#1,SYM(super_req)
 	bra	do_super
@@ -257,6 +258,7 @@ t1super:
 	jsr	SYM(super_stack)
 	addq.l	#8,sp
 	move.l	d0,d1
+	or.w	#0x0700,sr		| a real-time thread must not come in between: these two are there once
 	move.l	d1,SYM(super_sp)
 	move.w	#2,SYM(super_req)
 	bra	do_super
@@ -467,6 +469,18 @@ vbl_back:
 	jsr	SYM(vs_vbl_out)
 1:	addq.l	#4,sp
 	move.l	(sp)+,0x44e.w
+	tst.w	SYM(vs_vblraw)
+	beq.s	3f
+	clr.w	SYM(vs_vblraw)
+	move.b	SYM(vs_curlate),d0	| the mouse has moved meanwhile
+	beq.s	3f
+	clr.b	SYM(vs_curlate)
+	move.l	SYM(vs_table),d1
+	beq.s	3f
+	move.l	d1,a0
+	move.l	6(a0),a0		| ->curflag
+	or.b	d0,(a0)
+3:
 	movem.l	(sp)+,d0-d2/a0-a2
 	rte
 
@@ -505,7 +519,15 @@ SYM(ikbd_entry):
 ikbd_back:
 	move.l	SYM(vs_devtab),a0
 	move.l	(sp)+,(a0)
-	move.l	(sp)+,a0
+	tst.w	SYM(vs_vblraw)
+	beq.s	5f
+	move.l	SYM(vs_table),a0	| (there, as vs_devtab is)
+	move.l	6(a0),a0		| ->curflag
+	tst.b	(a0)
+	beq.s	5f
+	move.b	(a0),SYM(vs_curlate)
+	clr.b	(a0)
+5:	move.l	(sp)+,a0
 	tst.w	SYM(vs_tosfront)
 	beq.s	4f
 	movem.l	d0-d2/a0-a2,-(sp)
@@ -772,3 +794,18 @@ SYM(thread_end):
 	move.l	d0,-(sp)
 	move.w	#0x1f9,-(sp)
 	trap	#1
+
+| Trap #2 while a real-time thread has interrupted somebody (rt_hold()): it has to wait until
+| he is out of the AES or the VDI.
+	.globl	SYM(trap2_entry)
+SYM(trap2_entry):
+	tst.l	SYM(rt_held)
+	beq	1f
+	movem.l	d0-d7/a0-a6,-(sp)
+	ENTER
+	jsr	SYM(rom_gate)
+	LEAVE
+	movem.l	(sp)+,d0-d7/a0-a6
+1:	move.l	SYM(old_trap2),-(sp)
+	rts
+

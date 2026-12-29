@@ -116,11 +116,13 @@ static void rq_push(struct proc *p)
 
 static short rank(struct proc *p)
 {
-    if (p->nice <= -20)
+    if (p->nice <= -20 && !p->rt_off)
         return RANK_REAL;
     if (p->nice >= 20)
         return RANK_IDLE;
-    return p->hog || is_hidden(p) ? RANK_HOG : 20 - p->nice;
+    /* not also those of the other workspaces, as on the ST: they can be seen, behind a screen that
+     * is dragged or as small live pictures */
+    return p->hog ? RANK_HOG : 20 - p->nice;
 }
 
 short sched_rank(struct proc *p)
@@ -129,6 +131,28 @@ short sched_rank(struct proc *p)
 }
 
 static void rq_remove(struct proc *p);
+
+/*
+ * Real time (nice -20): such a thread runs as soon as it has something to do, even while
+ * another program is in the middle of a call of the ROM: a VDI call takes up to 60 ms, reading
+ * from a floppy disk close to a second.  That one is rt_held then.  Until it runs again only
+ * real-time threads do, so nobody else gets into the ROM, where it is not finished; and what
+ * the switch would change under its feet (whose screen it is, whose program) stays.  If the
+ * thread itself wants something of the ROM it has to wait until that is free: rom_gate().
+ * One that waits in a call made from supervisor mode is not meant: MultiTOS's AES works on
+ * the stack of such a client, and is still there when it lets him go (see kernel_exit()).
+ */
+struct proc *rt_held;
+
+static struct proc *rq_real(void)
+{
+    struct proc *p;
+
+    for (p = rq_head; p; p = p->qnext)
+        if (p != rt_held && rank(p) == RANK_REAL && !(p->tf && (p->tf->sr & SR_SUPER)))
+            break;
+    return p;
+}
 
 static struct proc *rq_pop(void)
 {
@@ -273,6 +297,14 @@ void make_ready(struct proc *p)
          * nice value below 0 (an animation, sound) come in time then */
         if (!p->timed_out || p->nice < 0)
             p->hog = 0;
+        if (p->nice <= -20) {
+            p->rt_woke = p->usrtime + p->systime;
+            if (ticks - p->rt_win >= HZ) {
+                p->rt_win = ticks;
+                p->rt_used = p->rt_woke;
+                p->rt_off = 0;
+            }
+        }
         if (!idling && (first = rank(p) - rank(curproc)) != 0) {
             if (first > 0 && (!p->timed_out || p->nice < 0)) {
                 rq_push(p);
@@ -327,7 +359,18 @@ void schedule(void)
         old->lost = 0;                  /* gave up its turn: nothing owed */
     }
     for (;;) {
-        new = rq_longest();
+        if (rt_held) {
+            new = rq_real();
+            if (!new)
+                new = rt_held;
+            rq_remove(new);
+            break;
+        }
+        new = rq_real();                /* before whoever has waited longest: it cannot wait for his turn to end */
+        if (new)
+            rq_remove(new);
+        else
+            new = rq_longest();
         if (!new)
             new = rq_pop();
         if (new)
@@ -357,9 +400,9 @@ void schedule(void)
         curproc = new;
         sched_words[2] = new->pid;
         tos_traps = new->tosvs != NULL;
-        if (p_run && new->tk->base)
+        if (!rt_held && p_run && new->tk->base)
             *p_run = new->tk->base;
-        if (screens) {
+        if (!rt_held && screens) {
             old->logbase = V_BAS_AD;
             if (new->vs && new->vs != vs_now)
                 vs_load(new->vs);
@@ -595,7 +638,7 @@ short screens;
 struct vscreen *vs_now;         /* whose words are in the TOS's variables */
 struct vscreen *vs_front;       /* on the monitor */
 static short screen_dirty;      /* see video_repair() */
-static struct vtable *vs_table;
+struct vtable *vs_table;
 ulong *vs_devtab;               /* the largest x and y: vs_table->devtab, or NULL */
 
 /* at spl7 */
@@ -618,6 +661,14 @@ static void vs_load(struct vscreen *v)
     vs_now = v;
 }
 
+/* A VBL with the variables of a hidden screen, as there was no pointer to draw.  If the mouse moves
+ * just then, before the TOS looks whether there is: ikbd_entry takes the flag away and vbl_entry
+ * puts it back, or the pointer would be drawn as on the other screen, and its piece of this one
+ * saved nowhere. */
+volatile short vs_vblraw;
+static ulong vs_busy;                   /* when the AES has begun to change it: VS_BUSY */
+volatile uchar vs_curlate;
+
 /* the VBL interrupt: what the TOS draws there, the mouse pointer, is for
  * the screen that is shown.  Returns what vs_vbl_out() has to put back. */
 struct vscreen *vs_vbl_in(void)
@@ -625,8 +676,12 @@ struct vscreen *vs_vbl_in(void)
     struct vscreen *v = vs_now;
     ushort sr;
 
-    if (v == vs_front || !vs_table || !*vs_table->curflag)
+    if (v == vs_front || !vs_table)
         return NULL;
+    vs_vblraw = 1;
+    if (!*vs_table->curflag)
+        return NULL;
+    vs_vblraw = 0;
     sr = spl7();
     vs_load(vs_front);
     spl(sr);
@@ -706,6 +761,8 @@ long spr_setting(short which, short value)
  *           VS_TAKE:   the caller has the machine now, as if it had been started in
  *                      this TOS workspace, which is shown
  *           VS_GIVE:   and now it has not any more
+ *           VS_BUSY:   the caller changes the resolution or the screen now, for a second at the
+ *                      most: that was not a program that happens to end meanwhile
  *           VS_DIRTY:  has a program left another resolution, which we have put back?
  *                      Then the screen has to be drawn again */
 long spr_vscreen(short op, void *arg)
@@ -759,6 +816,9 @@ long spr_vscreen(short op, void *arg)
         vs_front = v;
         screens = 1;
         need_resched = 1;
+        break;
+    case VS_BUSY:
+        vs_busy = ticks;
         break;
     case VS_DIRTY:
         r = screen_dirty;
@@ -990,6 +1050,8 @@ static void video_repair(struct proc *p, const long *was)
     /* It began while there were several, and the last of the others has gone before it was all
      * cleared up: 'was' is about that one, and the first one is shown, as the AES has it */
     if ((screens || p->several) && vs_front) {
+        if (vs_busy && ticks - vs_busy < HZ)
+            return;
         if (vs_front->tos)
             return;                     /* its program may do that */
         phys = log = vs_front->base;
@@ -1515,6 +1577,67 @@ void preempt_check(struct tframe *tf)
     }
 }
 
+/* A real-time thread has something to do, and the running program is where nobody else
+ * could go on: the ROM, whoever has called it, or an AES. */
+#define TF_FULL 68      /* a frame, with the format word */
+void (*old_trap2)(void);
+
+void rt_hold(struct tframe *tf)
+{
+    extern void trap2_entry(void);
+    void (**vec)(void) = (void (**)(void))0x88;
+    struct proc *p = curproc;
+    short depth = rom_depth;
+
+    if (idling || !kernel_ready || rt_held || !rq_real() || (tf->sr & SR_IPLMASK) > 0x0300 || p->tosvs || rank(p) == RANK_REAL)
+        return;
+    /* not in the kernel itself, except where that has called the ROM, or could be interrupted
+     * if the program had not called it from supervisor mode: Pexec() for an AES, which clears
+     * a lot of memory */
+    if ((ulong)tf != p->systop - TF_FULL && !(p->in_rom && depth)
+        && !(kernel_preempt && p->kpreempt && p->tf && !depth))
+        return;
+    rt_held = p;
+    rom_depth = 0;
+    old_trap2 = *vec;                   /* the AES, XGDOS, the VDI: they may be in the middle, too */
+    *vec = trap2_entry;
+    schedule();                         /* back when they all sleep */
+    if (*vec == trap2_entry)
+        *vec = old_trap2;
+    rom_depth = depth;
+    rt_held = NULL;
+}
+
+/* A real-time thread wants to go into the ROM: not while somebody is in the middle of it.  He
+ * goes on while we wait.  For trap2_entry, too. */
+void rom_gate(void)
+{
+    ushort sr = spl7();
+
+    while (rt_held && rt_held != curproc) {
+        curproc->tmo_when = ticks + 1;
+        ntimeouts++;
+        sleep(&rt_held, S_IOWAIT);      /* no signal gets through: it is not over before */
+        if (curproc->tmo_when) {
+            curproc->tmo_when = 0;
+            ntimeouts--;
+        }
+    }
+    spl(sr);
+}
+
+/* A real-time thread that does not stop would have the machine for itself.  After a quarter of
+ * a second without a pause, or nine tenths of a whole one, it is one of many until the next. */
+static void rt_watch(struct proc *p)
+{
+    ulong t = p->usrtime + p->systime;
+
+    if (t - p->rt_woke > HZ / 4 || (ticks - p->rt_win < HZ && t - p->rt_used > HZ * 9 / 10)) {
+        p->rt_off = 1;
+        need_resched = 1;
+    }
+}
+
 /* Called from timerc_entry at IPL 6, after the ROM Timer C handler. */
 void timer_tick(struct tframe *tf)
 {
@@ -1565,6 +1688,9 @@ void timer_tick(struct tframe *tf)
         }
     }
 
+    if (!idling && curproc->nice <= -20 && !curproc->rt_off)
+        rt_watch(curproc);
+
     if (vs_tosfront) {
         tos_keyvec();
         tos_tick();
@@ -1593,8 +1719,12 @@ void timer_tick(struct tframe *tf)
     if (!idling && curproc->state == S_RUN && --curproc->slice <= 0)
         need_resched = 1;
 
+    if (!idling && curproc->nice <= -20 && !curproc->rt_off)
+        rt_watch(curproc);
     kbd_window();
     preempt_check(tf);
+    if (need_resched && (tf->sr & SR_SUPER) && !rt_held)
+        rt_hold(tf);
 
     /* a signal may be waiting for a CPU bound user process */
     if (curproc->sigpending && sig_deliverable(curproc) &&

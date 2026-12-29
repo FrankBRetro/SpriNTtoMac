@@ -283,6 +283,8 @@ void kernel_exit(struct tframe *tf)
 again:
     if (need_resched && (!(tf->sr & SR_SUPER) || hog(tf)))
         schedule();
+    else if (need_resched)
+        rt_hold(tf);                    /* nobody but a real-time thread, and then on with this one */
     if (p->tosvs && tos_own(tf))
         tos_freeze();
     if (p->wtf) {
