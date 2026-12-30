@@ -2,7 +2,7 @@
 <div class="cover"><h1>SpriNTtoMac</h1><p>Version 1.0 &ldquo;Tyndrum&rdquo; &middot; The manual</p><img src="mac/desktop.png" alt=""><div class="foot">Copyright &copy; 2026 Francis C Bullen. Free software under the GNU General Public License, version 2 or later. There is no warranty.</div></div>
 
 <div class="toc"><h1>What is in here</h1><ol>
-<li>What SpriNTtoMac is</li><li>Installing and starting</li><li>The desktop</li><li>Windows</li><li>Themes and glass</li><li>Workspaces</li><li>Old programs</li><li>Installing an application</li><li>The control panel</li><li>MShell and TOS programs</li><li>Processors, priorities and load</li><li>Sound and MIDI</li><li>The Mac around it</li><li>The programs that come with it</li><li>Scripts</li><li>When something goes wrong</li><li>Keys</li><li>Licences and thanks</li></ol></div>
+<li>What SpriNTtoMac is</li><li>Installing and starting</li><li>The desktop</li><li>Windows</li><li>Themes and glass</li><li>Workspaces</li><li>Old programs</li><li>Installing an application</li><li>The control panel</li><li>MShell and TOS programs</li><li>Processors, priorities and load</li><li>Why it answers quickly</li><li>Sound and MIDI</li><li>The Mac around it</li><li>The programs that come with it</li><li>Scripts</li><li>When something goes wrong</li><li>Keys</li><li>Licences and thanks</li></ol></div>
 
 <h1>1. What SpriNTtoMac is</h1>
 <p>SpriNTtoMac is a computer in a window of your Mac. It runs programs made for the Atari ST, STE, TT and Falcon with GEM, many of them at the same time, on a large screen with millions of colours. It is not a copy of an Atari: it is what such a machine might have become.</p>
@@ -23,14 +23,20 @@
 sh run.sh</pre>
 <p><code>build.sh</code> makes <code>SpriNTtoMac.app</code>. <code>run.sh</code> brings the folder <code>drive</code> up to date, which is drive C of the machine, and starts it. Later a double click on the app is enough.</p>
 <h2>Drive C</h2>
-<p>Drive C is an ordinary folder of the Mac. Put a file into it with the Finder, and the desktop shows it. <b>File &gt; Show Drive C in Finder</b> (<kbd>&#8984; D</kbd>) opens it, <b>File &gt; Choose Drive C&hellip;</b> takes another folder. Names can be long.</p>
+<p>Drive C is an ordinary folder of the Mac. Put a file into it with the Finder, and the desktop shows it. <b>Machine &gt; Show Drive C in Finder</b> (<kbd>&#8984; D</kbd>) opens it, <b>Machine &gt; Choose Drive C&hellip;</b> takes another folder. Names can be long.</p>
+<p>The program and its drive C are two things. The drive is in <code>Library/Application Support/SpriNTtoMac/C</code> in your home folder, and a new <code>SpriNTtoMac.app</code> does not touch it: put the new one in the place of the old one, whenever you like.</p>
+<h2>Updating</h2>
+<ul><li>If a new SpriNTtoMac brings newer programs for drive C, it asks once whether it should update that, too.</li>
+<li>There is also a package with drive C alone, <code>SpriNTtoMac-C.zip</code>. <b>Machine &gt; Update Drive C&hellip;</b> takes it, and starts the machine again.</li>
+<li>Files that you have made are never touched. One that came with SpriNTtoMac and that you have changed stays as it is; the new one goes to <code>C:\SPRINT\NEW</code>. What you have deleted stays away.</li>
+<li>Only the kernel, the AES and the desktop are always replaced, as they belong to the program. Programs that are new also appear in the launcher.</li></ul>
 <h2>The machine&rsquo;s settings</h2>
-<p>The menu <b>Machine</b> has them. They count from the next start.</p>
+<p><b>SpriNTtoMac &gt; Settings&hellip;</b> (<kbd>&#8984; ,</kbd>) has them: any amount of memory, any number of processors, any size of the screen. The menu <b>Machine</b> has the usual ones. They count from the next start; <b>Save and Restart</b> does that at once.</p>
 <table><tr><th>Setting</th><th>What it means</th></tr>
-<tr><td>Fast RAM</td><td>Up to 3 GB. The Mac only gives what is really used.</td></tr>
-<tr><td>Processors</td><td>How many 68030s there are, at most as many as the Mac has cores.</td></tr>
-<tr><td>Screen</td><td>The size of the first workspace, with 16 or 32 bits a pixel.</td></tr>
-<tr><td>MIDI</td><td>What happens to notes: chapter 12.</td></tr></table>
+<tr><td>Fast RAM</td><td>Up to 3072 MB, which is 3 GB. The Mac only gives what is really used.</td></tr>
+<tr><td>Processors</td><td>How many 68030s there are, at most as many as the Mac has cores, and 16.</td></tr>
+<tr><td>Screen</td><td>The size of the first workspace, from 320 &times; 200 to 4096 &times; 2160, with 16 or 32 bits a pixel.</td></tr>
+<tr><td>MIDI</td><td>What happens to notes: chapter 13.</td></tr></table>
 
 <h1>3. The desktop</h1>
 <figure><img src="mac/desktop.png" alt="The desktop"><figcaption>The desktop with a folder, a picture behind it, and Pulse at the bottom left.</figcaption></figure>
@@ -68,6 +74,8 @@ sh run.sh</pre>
 <tr><td>Full</td><td>As large as possible, and back.</td></tr>
 <tr><td>Size</td><td>Pull the lower right corner.</td></tr></table>
 <p><b>New workspace&hellip;</b> opens one with the programs, a desktop, or a shell over the whole screen, without a menu bar; <b>Four&hellip;</b> there opens four at once, and you choose for each. In MShell the command <b>vcon</b> does it for a shell: <b>vcon ash</b>, for instance.</p>
+<h2>The file selector</h2>
+<p>It does not stop the other programs. Drag it by its title, or where it is empty, if something below is wanted, and pull the corner at the lower right for more names at once and longer ones. It keeps that size until the computer is switched off.</p>
 <h2>All windows at a glance</h2>
 <figure><img src="mac/expose.png" alt="All windows side by side"><figcaption>&ldquo;All windows&rdquo; in the menu at the top right. A click brings one to the front, Esc goes back.</figcaption></figure>
 <h2>From one program to the next</h2>
@@ -91,7 +99,8 @@ sh run.sh</pre>
 <p>A workspace is a screen of its own, with its own desktop, programs, menu bar, resolution and colours. The gadget at the very right of the menu bar goes to the next one.</p>
 <figure><img src="mac/spaces.png" alt="Two workspaces"><figcaption>Workspace 2 has been pulled down by its menu bar. Workspace 1 goes on behind it.</figcaption></figure>
 <ul><li>Pull a workspace down by a free place in its menu bar, and you see the next one behind it. Click there and it comes to the front.</li>
-<li><kbd>Control Alternate 1</kbd>, <kbd>2</kbd>&hellip; go to a workspace directly.</li>
+<li><kbd>Control Alternate 1</kbd>, <kbd>2</kbd>&hellip; go to a workspace directly. In a map of four screens 1 to 4 are its screens.</li>
+<li><kbd>Control Alternate</kbd> with an arrow key goes to the screen on that side. The menu <b>View</b> has the same with <kbd>&#8997; &#8984;</kbd> and an arrow, and <kbd>&#8984; 0</kbd> for the next workspace.</li>
 <li>The programs of the workspace in front get more of the processors. How much more: panel <b>Screens</b>, <i>Shown first</i>.</li></ul>
 
 <h1>7. Old programs</h1>
@@ -170,20 +179,45 @@ sh run.sh</pre>
 <figure><img src="mac/dasher.png" alt="Dasher"><figcaption>Dasher: processors, graphics, memory, network, files and system calls, and the busiest programs and threads.</figcaption></figure>
 <p>Hold the mouse over a graph to see what it was then. Click on a program, or use the arrows: <kbd>+</kbd> and <kbd>&minus;</kbd> change its priority, <kbd>Space</kbd> pauses it, <kbd>Delete</kbd> ends it, after a question. <kbd>Esc</kbd> ends Dasher and its workspace.</p>
 
-<h1 style="break-before:page">12. Sound and MIDI</h1>
+<h1 style="break-before:page">12. Why it answers quickly</h1>
+<p>The first aim of the design is that the machine answers you, whatever else it does. How much work it gets done in an hour comes second.</p>
+<h2>You first</h2>
+<ul><li>A program that was asleep and has something to do, because you pressed a key for instance, goes before those that compute. The program in front has a better priority as long as it is there.</li>
+<li>Programs that compute are given to other processors. The first one is left for windows, menus and the mouse.</li>
+<li>Sound has a class of its own that runs on time even in the middle of a call of the ROM.</li></ul>
+<h2>Nobody holds the door</h2>
+<ul><li>Each window has a picture of its own, and the Mac's GPU puts them together 60 times a second. So a window that is moved or uncovered need not be drawn again, and a program that is stuck does not leave a hole behind it.</li>
+<li>Under GEM a program locks the screen while it draws, and all others wait. Where windows are layers each draws into its own, so there nobody waits, and menus open at once.</li>
+<li>Many system calls are done on the processor where they are made. Ten shell jobs with <code>ls</code> and <code>gzip</code> started and ended about 500 processes in ten seconds with one lock around the kernel, and 1,200 when that was done, with four processors.</li></ul>
+<h2>Nothing for nothing</h2>
+<ul><li>Whoever waits sleeps. When all do, the 68030s stop, and so do the Mac's cores.</li>
+<li>Animations are the GPU's work, last a fifth of a second or so, and do not hold up what you do meanwhile.</li>
+<li>Letters, icons and shapes are drawn once with the display's full resolution and then only copied.</li></ul>
+<h2>Where the ideas came from</h2>
+<p>Hardly anything here was thought of first by us. What was taken is ideas, not code, unless the last chapter says otherwise.</p>
+<table class="free"><tr><th>From</th><th>What</th></tr>
+<tr><td><b>MiNT and MultiTOS</b> (Eric Smith, Atari)</td><td>Processes, signals, pipes and drive U: for the ST: the calls that SpriNT has to understand, and the idea that a TOS machine can do all this. Different here: the kernel can be interrupted, and most of it has no lock.</td></tr>
+<tr><td><b>BeOS</b></td><td>That answering the user comes first, and work second. The four classes of priority with their names, threads everywhere, the meter in the menu bar with its menus (ProcessController), Pulse, and the tabs of one theme.</td></tr>
+<tr><td><b>AmigaOS</b></td><td>Real multitasking in little memory, a screen for each kind of work, which one can pull down to see the one behind, the depth gadget, and ARexx, from which STREX and the ports of our programs come.</td></tr>
+<tr><td><b>MagiC</b></td><td>That GEM can be quick on 8 MHz; hiding and showing programs in the menu, and the order of the gadgets.</td></tr>
+<tr><td><b>Unix and Linux</b></td><td>Job control, <code>/proc</code>, the nice value, everything as a file; and the futex, a lock that costs no system call as long as nobody else wants it.</td></tr>
+<tr><td><b>Mac OS X</b></td><td>Windows as layers that the graphics card puts together, all windows side by side, the dock, frosted glass.</td></tr>
+<tr><td><b>Haiku, Windows 95, NeXTSTEP, RISC OS</b> and the others</td><td>The themes: each of these systems had something that was right.</td></tr></table>
+
+<h1 style="break-before:page">13. Sound and MIDI</h1>
 <div class="two"><figure><img src="mac/mixer.png" alt="Mixer"><figcaption>The mixer: a slider for each program.</figcaption></figure><figure><img src="mac/midi.png" alt="MIDI player"><figcaption>The MIDI player.</figcaption></figure></div>
-<p>Up to 64 programs can be heard at the same time. <b>Machine &gt; Sound</b> has the loudspeaker and the microphone. <code>C:\APPS\MIXER\MIXER.APP</code> has a slider for each of them, and one for all, also for MIDI. They go to eleven. In MShell, <code>cp SONG.WAV /dev/audio</code> plays a file.</p>
+<p>Up to 64 programs can be heard at the same time. <b>Machine &gt; Sound</b> has the loudspeaker and the microphone. <code>C:\APPS\MIXER\MIXER.APP</code> has a slider for each of them, and one for all, also for MIDI; a click on the loudspeaker in the menu bar, beside the meters, opens it. They go to eleven. In MShell, <code>cp SONG.WAV /dev/audio</code> plays a file.</p>
 <p>What a program sends to the MIDI port the Mac plays with its own instruments. <b>Machine &gt; MIDI</b> also has the instruments and keyboards that the Mac knows, a setting for programs from before General MIDI, and <i>Silence</i> for a note that stays. Other music programs on the Mac see a port called &ldquo;SpriNTtoMac&rdquo;.</p>
 
-<h1>13. The Mac around it</h1>
+<h1>14. The Mac around it</h1>
 <h2>Copy and paste</h2>
-<p>Text that a program copies is on the Mac&rsquo;s clipboard within a second. <kbd>&#8984; V</kbd> puts the Mac&rsquo;s text on GEM&rsquo;s clipboard and sends <kbd>Control V</kbd> to the program. <kbd>&#8679; &#8984; V</kbd> types the text instead: for shells, dialogs and programs that do not know the clipboard.</p>
+<p>Text that a program copies is on the Mac&rsquo;s clipboard within a second. <kbd>&#8984; C</kbd> is <kbd>Control C</kbd> for the program. In SprWin and MShell mark the text with the mouse first; if nothing is marked it does nothing. <kbd>&#8984; V</kbd> puts the Mac&rsquo;s text on GEM&rsquo;s clipboard and sends <kbd>Control V</kbd> to the program. <kbd>&#8679; &#8984; V</kbd> types the text instead: for shells, dialogs and programs that do not know the clipboard.</p>
 <h2>The network</h2>
 <p>Programs have the Mac&rsquo;s network, without any settings. Everything that uses the sockets of FreeMiNT runs as it is.</p>
 <h2>The display</h2>
 <p><kbd>&#8984; 1</kbd> shows each pixel once, <kbd>&#8984; 2</kbd> twice as large, and <kbd>&#8963; &#8984; F</kbd> fills the screen. On a Retina display text from XGDOS is drawn with all the points that the display has. <b>View &gt; Colour Smoothing of Text</b> makes it finer still on ordinary ones.</p>
 
-<h1>14. The programs that come with it</h1>
+<h1>15. The programs that come with it</h1>
 <h2>The demos</h2>
 <p><code>C:\DEMOS</code> has small programs in windows of any size: a teapot, many teapots, a galaxy, a planet, a flight over mountains, shapes, plasma, fire, water and lines, the running programs as a city in 3D, the moving pictures of the desktop, and the Loupe. Their <b>Draw</b> menu says who draws: the Mac&rsquo;s GPU, the Mac&rsquo;s processor, or a 68030, each single pixel of it.</p>
 <h2>The tour</h2>
@@ -194,7 +228,7 @@ sh run.sh</pre>
 <h2>And a PC</h2>
 <figure><img src="mac/doze.png" alt="Doze"><figcaption>Doze, a 386 with FreeDOS, which compiles its programs for the 68030, which are compiled for the Mac.</figcaption></figure>
 
-<h1>15. Scripts</h1>
+<h1>16. Scripts</h1>
 <p>With STREX, a REXX for the Atari, scripts drive programs. The AES has a port of its own, <code>AES.1</code>, so a script can use any GEM program, also one that knows nothing of scripts:</p>
 <pre>address 'AES.1'
 'START C:\APPS\EDWORD\EDWORD.PRG'
@@ -214,7 +248,7 @@ sh run.sh</pre>
 <tr><td><code>QUIT name</code></td><td>Asks a program to end.</td></tr></table>
 <p><code>C:\TOUR\TOUR.REX</code> is a long example.</p>
 
-<h1>16. When something goes wrong</h1>
+<h1>17. When something goes wrong</h1>
 <table class="free"><tr><th>What you see</th><th>What to do</th></tr>
 <tr><td>A program does nothing any more</td><td>End it in the menu of the process meter, or in MShell with <code>killall</code>.</td></tr>
 <tr><td>Everything stands still, and only the mouse moves, or not even that</td><td><b>Machine &gt; End the Program That Hangs</b> (<kbd>&#8984; .</kbd>). It ends the program that has the machine, and all others go on.</td></tr>
@@ -223,11 +257,12 @@ sh run.sh</pre>
 <tr><td>A program goes wrong only sometimes</td><td>Set the panel <b>SpriNT</b> to one processor and see whether it still does.</td></tr>
 <tr><td>Something else</td><td><code>C:\SPRINT\trace.log</code> and <code>build/run.log</code> have the last messages.</td></tr></table>
 
-<h1>17. Keys</h1>
+<h1>18. Keys</h1>
 <table><tr><th>On the Mac</th><th>In the machine</th></tr>
 <tr><td>Option</td><td>Alternate</td></tr><tr><td>F11, F12</td><td>Help, Undo</td></tr></table>
 <table><tr><th>Key</th><th>What it does</th></tr>
 <tr><td>&#8984; D</td><td>Shows drive C in the Finder</td></tr>
+<tr><td>&#8984; C</td><td>Copies what is marked</td></tr>
 <tr><td>&#8984; V, &#8679; &#8984; V</td><td>Pastes; pastes as keys</td></tr>
 <tr><td>&#8984; 1, &#8984; 2, &#8984; 3</td><td>Actual size; double size; small screen in a window or full</td></tr>
 <tr><td>Option Tab</td><td>The next program</td></tr>
@@ -236,9 +271,11 @@ sh run.sh</pre>
 <tr><td>&#8984; .</td><td>Ends the program that hangs</td></tr>
 <tr><td>&#8984; R</td><td>Restart</td></tr>
 <tr><td>&#8963; &#8984; F</td><td>Full screen</td></tr>
-<tr><td>Control Alternate 1, 2&hellip;</td><td>Workspace 1, 2&hellip;</td></tr></table>
+<tr><td>&#8997; &#8984; arrows, &#8984; 0</td><td>Workspace on that side; the next one</td></tr>
+<tr><td>Control Alternate 1, 2&hellip;</td><td>Workspace 1, 2&hellip;</td></tr>
+<tr><td>Control Alternate arrows</td><td>Workspace on that side</td></tr></table>
 
-<h1>18. Licences and thanks</h1>
+<h1>19. Licences and thanks</h1>
 <p>SpriNTtoMac is free software. You may use, copy, change and pass it on under the terms of the GNU General Public License, version 2 or, at your option, any later version. It comes without any warranty. The file <code>COPYING</code> has the whole text.</p>
 <p>It could not exist without the work of others:</p>
 <ul><li><b>Hatari</b>, by Thomas Huth, Nicolas Pomarede and the Hatari team: the engine of the machine and the STs in windows.</li>

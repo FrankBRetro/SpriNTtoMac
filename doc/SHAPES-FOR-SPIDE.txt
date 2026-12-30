@@ -1,4 +1,4 @@
-SHAPES WITH ALL PIXELS OF THE MAC'S DISPLAY: A NOTE FOR SPIDE
+SHAPES WITH ALL PIXELS OF THE MAC'S DISPLAY: HOW TO DRAW THEM
 =============================================================
 
 What it is: one call of the VDI that draws round boxes, circles, paths, outlines,

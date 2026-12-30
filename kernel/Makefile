@@ -1,5 +1,5 @@
 # The SpriNT kernel of SpriNTtoMac
-# Copyright (C) 2026 Frank C. Bullen
+# Copyright (C) 2026 Francis C Bullen
 #
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by

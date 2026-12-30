@@ -1328,6 +1328,12 @@ bool macvdi_small(int *width, int *height)
 	return in_window;
 }
 
+/* for the tests: where the screen is that is shown */
+uint32_t macvdi_shown(void)
+{
+	return show.base;
+}
+
 /* is it the screen that is shown, with 32 bits? */
 bool macvdi_size(uint32_t base, int *width, int *height)
 {
@@ -1366,15 +1372,17 @@ bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
 	/*
 	 * Where the windows are put together without graphics hardware, this is the thread of a
 	 * processor.  One picture that takes long is shown for as long again, so that at least
-	 * half of the time is left for the programs.
+	 * half of the time is left for the programs.  With all windows side by side, or a panel, there is work for
+	 * this thread also with the GPU: then they get three quarters, or music stops.
 	 */
+	bool own = !gpu || gpu_stop, much = !own && (spread_on() || spread_panel());
 	static struct { uint32_t *pixels, base; int w, h, scale, planes, sw, sh; int64_t took, end; } last;
 	struct timespec ts;
 	int64_t t;
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	t = ts.tv_sec * 1000000000LL + ts.tv_nsec;
-	if ((!gpu || gpu_stop) && last.pixels && last.took > 10000000 && last.sw == show.width && last.sh == show.height && t - last.end < last.took && last.base == show.base && last.planes == show.planes)
+	if ((own || much) && last.pixels && last.took > (much ? 4000000 : 10000000) && last.sw == show.width && last.sh == show.height && t - last.end < (much ? 3 : 1) * last.took && last.base == show.base && last.planes == show.planes)
 	{
 		*pixels = last.pixels;
 		*width = last.w;

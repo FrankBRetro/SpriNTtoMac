@@ -17,7 +17,9 @@
 #include "clip.h"
 #include "smp.h"
 #include "guest.h"
+#import "settings.h"
 #include "keys.h"
+#include "drive.h"
 #import "gpu.h"
 #import "midi.h"
 #import "sound.h"
@@ -56,6 +58,8 @@ static bool key_is_down(int st)
 	NSEventModifierFlags flags;
 	BOOL held[128], sure[128];      /* keys that are down; seen down by the Mac, too */
 	int gone[128];                  /* so many looks in a row not down */
+	BOOL before[128];               /* down since before the window came to the front: that one was for the Mac */
+	BOOL caps;                      /* Caps Lock, as the Atari knows it */
 	double fracX, fracY;
 	int lostFlags;
 	/* what a script tells, over all of it: see host/robot.h */
@@ -70,6 +74,7 @@ static bool key_is_down(int st)
 - (NSSize)shape;
 - (void)capture:(BOOL)on;
 - (void)letGo;
+- (void)come;
 - (void)checkKeys;
 @end
 
@@ -432,6 +437,31 @@ static bool key_is_down(int st)
 }
 
 /*
+ * The window is in front again.  The key that has brought it there (Command-Tab, Control and an arrow)
+ * may still be down, and what the Mac then says about it is not for the Atari, which would click
+ */
+- (void)come
+{
+	int k;
+
+	for (k = 0; k < 128; k++)
+		before[k] = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, (CGKeyCode)k);
+	flags = NSEvent.modifierFlags & NSEventModifierFlagCommand;
+}
+
+/* Caps Lock may have changed elsewhere: the Atari learns that with the next key, so that it does not click without one */
+- (void)tellCaps:(NSEventModifierFlags)n
+{
+	BOOL on = (n & NSEventModifierFlagCapsLock) != 0;
+
+	if (on == caps)
+		return;
+	caps = on;
+	host_key(0x3a, true);
+	host_key(0x3a, false);
+}
+
+/*
  * Now and then the Mac doesn't say that a key went up (a system shortcut, a
  * menu, a slow moment), and the Atari would repeat it.  So ask how the keys
  * are; but believe "up" only for a key that was seen down, or after a quarter
@@ -452,6 +482,8 @@ static bool key_is_down(int st)
 		lostFlags = 0;
 	for (k = 0; k < 128; k++)
 	{
+		if (before[k] && !CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, (CGKeyCode)k))
+			before[k] = NO;
 		if (!held[k])
 			continue;
 		if (CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, (CGKeyCode)k))
@@ -473,8 +505,9 @@ static bool key_is_down(int st)
 	int c = e.keyCode < 128 ? st_key[e.keyCode] : 0;
 
 	/* the Atari repeats keys by itself; Command belongs to the Mac */
-	if (c && !(e.modifierFlags & NSEventModifierFlagCommand) && !e.isARepeat)
+	if (c && !(e.modifierFlags & NSEventModifierFlagCommand) && !e.isARepeat && !before[e.keyCode])
 	{
+		[self tellCaps:e.modifierFlags];
 		held[e.keyCode] = YES;
 		sure[e.keyCode] = NO;
 		gone[e.keyCode] = 0;
@@ -489,6 +522,7 @@ static bool key_is_down(int st)
 	if (c)
 	{
 		held[e.keyCode] = NO;
+		before[e.keyCode] = NO;
 		host_key(c, false);
 	}
 }
@@ -500,6 +534,8 @@ static bool key_is_down(int st)
 	/* what is pressed together with Command is for the Mac */
 	if (n & NSEventModifierFlagCommand)
 		n &= ~(NSEventModifierFlags)(0x20000 | 0x40000 | 0x80000 | 0x6f);
+	else if (e.keyCode == 0x39)             /* that key itself */
+		[self tellCaps:n];
 	[self setFlags:n];
 }
 
@@ -519,11 +555,6 @@ static bool key_is_down(int st)
 
 		if (was != is)
 			host_key(k[i].st, is);
-	}
-	if ((n ^ flags) & NSEventModifierFlagCapsLock)
-	{
-		host_key(0x3a, true);
-		host_key(0x3a, false);
 	}
 	/* with Command down the Mac doesn't tell when another key goes up */
 	if (n & ~flags & NSEventModifierFlagCommand)
@@ -569,12 +600,18 @@ static bool key_is_down(int st)
 	return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"WALLPAPER"];
 }
 
+/* the user's own C:, outside the program, so that a new version of that does not touch it */
+- (NSString *)ownDrive
+{
+	return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
+	        stringByAppendingPathComponent:@"SpriNTtoMac/C"];
+}
+
 - (NSString *)driveFolder
 {
-	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-	NSString *p = [d stringForKey:@"drive"];        /* also: -drive <folder> */
+	NSString *p = [NSUserDefaults.standardUserDefaults stringForKey:@"drive"];      /* also: -drive <folder> */
 	NSFileManager *fm = NSFileManager.defaultManager;
-	NSString *own, *from;
+	NSString *own = [self ownDrive], *from;
 	NSError *err = nil;
 	BOOL dir = NO;
 
@@ -584,9 +621,7 @@ static bool key_is_down(int st)
 		if ([fm fileExistsAtPath:p isDirectory:&dir] && dir)
 			return p;
 	}
-	/* our own C:, made from the one in the program the first time */
-	own = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
-	       stringByAppendingPathComponent:@"SpriNTtoMac/C"];
+	/* made from the one in the program the first time */
 	if (![fm fileExistsAtPath:own])
 	{
 		from = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"C"];
@@ -596,6 +631,115 @@ static bool key_is_down(int st)
 			NSLog(@"cannot make %@: %@", own, err);
 	}
 	return own;
+}
+
+/* the folder with the files of an update: this one, or the one in it */
+static NSString *files_in(NSString *p)
+{
+	char b[200];
+
+	if (drive_version(p.fileSystemRepresentation, b, sizeof(b)))
+		return p;
+	for (NSString *n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:p error:nil])
+	{
+		NSString *q = [p stringByAppendingPathComponent:n];
+
+		if (drive_version(q.fileSystemRepresentation, b, sizeof(b)))
+			return q;
+	}
+	return nil;
+}
+
+/* before the machine starts: an update that was chosen in the menu, or what came with a newer SpriNTtoMac */
+- (void)updateDrive
+{
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	NSFileManager *fm = NSFileManager.defaultManager;
+	NSString *to = [self driveFolder], *from = [d stringForKey:@"driveupdate"], *temp = nil;
+	NSAlert *a = [NSAlert new];
+	DRIVE_NEWS w;
+	BOOL chosen = from.length > 0, dir = NO;
+
+	[d removeObjectForKey:@"driveupdate"];
+	if (chosen)
+	{
+		if ([fm fileExistsAtPath:from isDirectory:&dir] && !dir)
+		{
+			NSTask *t = [NSTask new];
+
+			temp = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+			t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ditto"];
+			t.arguments = @[ @"-xk", from, temp ];
+			if ([t launchAndReturnError:nil])
+				[t waitUntilExit];
+			from = temp;
+		}
+		from = files_in(from);
+	}
+	else
+	{
+		long long there, stamp;
+
+		from = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"C"];
+		stamp = drive_stamp(from.fileSystemRepresentation);
+		there = drive_stamp(to.fileSystemRepresentation);
+		/* only our own drive, and each version is offered once */
+		if (![to isEqualToString:[self ownDrive]] || stamp <= there || [d stringForKey:@"drivelater"].longLongValue >= stamp)
+			return;
+		a.messageText = @"Update drive C?";
+		a.informativeText = @"This SpriNTtoMac has newer programs than your drive C. Files that you have made or changed stay as they are.";
+		[a addButtonWithTitle:@"Update"];
+		[a addButtonWithTitle:@"Not Now"];
+		if ([a runModal] != NSAlertFirstButtonReturn)
+		{
+			[d setObject:[NSString stringWithFormat:@"%lld", stamp] forKey:@"drivelater"];
+			return;
+		}
+	}
+	a = [NSAlert new];
+	if (!from || !drive_update(from.fileSystemRepresentation, to.fileSystemRepresentation, &w))
+	{
+		a.messageText = @"That is not a drive C for SpriNTtoMac.";
+		a.informativeText = @"Nothing was changed.";
+	}
+	else
+	{
+		a.messageText = w.failed ? @"Drive C was not updated completely." : @"Drive C is up to date.";
+		a.informativeText = [NSString stringWithFormat:@"%d files are new, %d were replaced, %d removed.%@%@", w.added, w.replaced, w.removed,
+			w.kept ? [NSString stringWithFormat:@"\n\n%d files that you have changed stay as they are. The new ones are in C:\\SPRINT\\NEW.", w.kept] : @"",
+			w.failed ? [NSString stringWithFormat:@"\n\n%d files could not be written. Is the disk full? Do it again: it goes on from there.", w.failed] : @""];
+	}
+	if (temp)
+		[fm removeItemAtPath:temp error:nil];
+	[a runModal];
+}
+
+/* Machine > Update Drive C: a package that was downloaded.  It is done when nothing is running */
+- (void)chooseUpdate:(id)s
+{
+	NSOpenPanel *p = [NSOpenPanel openPanel];
+
+	(void)s;
+	p.canChooseDirectories = YES;
+	p.message = @"SpriNTtoMac-C.zip, or the folder that was in it";
+	p.prompt = @"Update";
+	if ([p runModal] != NSModalResponseOK)
+		return;
+	NSAlert *a = [NSAlert new];
+	a.messageText = @"Restart SpriNTtoMac and update drive C?";
+	a.informativeText = @"All programs in it are ended. Save what you are working on first. Files that you have made or changed stay as they are.";
+	[a addButtonWithTitle:@"Restart and Update"];
+	[a addButtonWithTitle:@"Cancel"];
+	if ([a runModal] != NSAlertFirstButtonReturn)
+		return;
+	[NSUserDefaults.standardUserDefaults setObject:p.URL.path forKey:@"driveupdate"];
+	[self startAgain];
+}
+
+- (void)showManual:(id)s
+{
+	(void)s;
+	[NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"SpriNTtoMac.pdf"]]];
 }
 
 - (void)startMachine
@@ -631,6 +775,7 @@ static bool key_is_down(int st)
 		if ([l hasPrefix:@"cpus="])
 			cpus = [l substringFromIndex:5].integerValue;
 	}
+	[self updateDrive];
 	[s addObject:[@"system=" stringByAppendingString:res]];
 	[s addObject:[@"drive=" stringByAppendingString:[self driveFolder]]];
 	[s addObject:[@"wallpaper=" stringByAppendingString:[self wallpaperFolder]]];
@@ -671,6 +816,8 @@ static bool key_is_down(int st)
 	m = [NSMenu new];
 	[self add:m title:@"About SpriNTtoMac" action:@selector(about:) key:@""];
 	[m addItem:NSMenuItem.separatorItem];
+	[self add:m title:@"Settings…" action:@selector(settings:) key:@","];
+	[m addItem:NSMenuItem.separatorItem];
 	[self add:m title:@"Hide SpriNTtoMac" action:@selector(hide:) key:@"h"];
 	[self add:m title:@"Quit SpriNTtoMac" action:@selector(terminate:) key:@"q"];
 	i = [NSMenuItem new];
@@ -680,6 +827,7 @@ static bool key_is_down(int st)
 	/* what programs copy is on the Mac's clipboard at once; the other way the user has to
 	 * say so, or macOS asks each time whether we may look */
 	m = [[NSMenu alloc] initWithTitle:@"Edit"];
+	[self add:m title:@"Copy" action:@selector(copyText:) key:@"c"];
 	[self add:m title:@"Paste" action:@selector(pasteText:) key:@"v"];
 	i = [self add:m title:@"Paste as Keys" action:@selector(pasteKeys:) key:@"v"];
 	i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
@@ -690,6 +838,7 @@ static bool key_is_down(int st)
 	m = [[NSMenu alloc] initWithTitle:@"Machine"];
 	[self add:m title:@"Show Drive C in Finder" action:@selector(showDrive:) key:@"d"];
 	[self add:m title:@"Choose Drive C…" action:@selector(chooseDrive:) key:@""];
+	[self add:m title:@"Update Drive C…" action:@selector(chooseUpdate:) key:@""];
 	[m addItem:NSMenuItem.separatorItem];
 	r = [[NSMenu alloc] initWithTitle:@"Fast RAM"];
 	for (n = 0; n < sizeof(mb) / sizeof(mb[0]); n++)
@@ -699,6 +848,8 @@ static bool key_is_down(int st)
 		      action:@selector(setFastRAM:) key:@""];
 		i.tag = mb[n];
 	}
+	[r addItem:NSMenuItem.separatorItem];
+	[self add:r title:@"Other…" action:@selector(settings:) key:@""];
 	i = [self add:m title:@"Fast RAM" action:NULL key:@""];
 	i.submenu = r;
 	r = [[NSMenu alloc] initWithTitle:@"Processors"];
@@ -709,6 +860,8 @@ static bool key_is_down(int st)
 		i = [self add:r title:[NSString stringWithFormat:@"%d", processors[n]] action:@selector(setCpus:) key:@""];
 		i.tag = processors[n];
 	}
+	[r addItem:NSMenuItem.separatorItem];
+	[self add:r title:@"Other…" action:@selector(settings:) key:@""];
 	i = [self add:m title:@"Processors" action:NULL key:@""];
 	i.submenu = r;
 	screens = [[NSMenu alloc] initWithTitle:@"Screen"];
@@ -720,6 +873,7 @@ static bool key_is_down(int st)
 	[self add:screens title:@"16 Bits (Thousands of Colours)" action:@selector(setBits:) key:@""].tag = 16;
 	[screens addItem:NSMenuItem.separatorItem];
 	[self add:screens title:@"The Falcon's Own" action:@selector(setFalcon:) key:@""];
+	[self add:screens title:@"Other…" action:@selector(settings:) key:@""];
 	i = [self add:m title:@"Screen" action:NULL key:@""];
 	i.submenu = screens;
 	r = [[NSMenu alloc] initWithTitle:@"Sound"];
@@ -744,12 +898,31 @@ static bool key_is_down(int st)
 	[self add:m title:@"Small Screen in a Window or Full" action:@selector(smallToggle:) key:@"3"];
 	[self add:m title:@"Colour Smoothing of Text" action:@selector(colourText:) key:@""];
 	[self add:m title:@"Capture Mouse (for games)" action:@selector(captureMouse:) key:@"m"];
+	[m addItem:NSMenuItem.separatorItem];
+	for (n = 0; n < 5; n++)                 /* also for who has another program that takes Control-Option and the arrows */
+	{
+		static const struct { NSString *__unsafe_unretained name; unichar key; int st; } way[] = {
+			{ @"Workspace to the Left", NSLeftArrowFunctionKey, 0x4b }, { @"Workspace to the Right", NSRightArrowFunctionKey, 0x4d },
+			{ @"Workspace Above", NSUpArrowFunctionKey, 0x48 }, { @"Workspace Below", NSDownArrowFunctionKey, 0x50 },
+			{ @"Next Workspace", NSTabCharacter, 0x0f } };
+
+		i = [self add:m title:way[n].name action:@selector(goToSpace:) key:n < 4 ? [NSString stringWithCharacters:&way[n].key length:1] : @"0"];
+		i.keyEquivalentModifierMask = NSEventModifierFlagCommand | (n < 4 ? NSEventModifierFlagOption : 0);
+		i.tag = way[n].st;
+	}
+	[m addItem:NSMenuItem.separatorItem];
 	i = [self add:m title:@"Full Screen" action:@selector(toggleFullScreen:) key:@"f"];
 	i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
 	i = [NSMenuItem new];
 	i.submenu = m;
 	[bar addItem:i];
+	m = [[NSMenu alloc] initWithTitle:@"Help"];
+	[self add:m title:@"SpriNTtoMac Manual" action:@selector(showManual:) key:@"?"];
+	i = [NSMenuItem new];
+	i.submenu = m;
+	[bar addItem:i];
 	NSApp.mainMenu = bar;
+	NSApp.helpMenu = m;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n
@@ -857,6 +1030,19 @@ static bool key_is_down(int st)
 
 - (void)captureMouse:(id)s { (void)s; [view capture:!view.captured]; }
 - (void)restart:(id)s { (void)s; host_reset(); }
+/* Control-C for the program; with Shift: in a terminal without marked text it then stops nothing */
+- (void)copyText:(id)s
+{
+	(void)s;
+	host_keys_up();
+	host_key(0x1d, true);
+	host_key(0x2a, true);
+	host_key(0x2e, true);
+	host_key(0x2e, false);
+	host_key(0x2a, false);
+	host_key(0x1d, false);
+}
+
 /* the Mac's text to GEM's clipboard, and Control-V for the program */
 - (void)pasteText:(id)s
 {
@@ -929,6 +1115,52 @@ static bool key_is_down(int st)
 	a.messageText = @"The machine gets these processors when SpriNTtoMac is started again.";
 	a.informativeText = @"The control panel's SpriNT page can use fewer of them at any time.";
 	[a runModal];
+}
+
+/* the same program again, once this one has ended */
+- (void)startAgain
+{
+	NSTask *t = [NSTask new];
+	NSMutableArray<NSString *> *a = [NSProcessInfo.processInfo.arguments mutableCopy];
+	NSError *e = nil;
+
+	[a removeObjectAtIndex:0];
+	t.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+	t.arguments = [@[ @"-c", @"p=$1; app=$2; shift 2; while kill -0 $p 2>/dev/null; do sleep 0.2; done; open -n \"$app\" --args \"$@\"", @"sh",
+	                  [NSString stringWithFormat:@"%d", NSProcessInfo.processInfo.processIdentifier],
+	                  NSBundle.mainBundle.bundlePath ] arrayByAddingObjectsFromArray:a];
+	if ([t launchAndReturnError:&e])
+		[NSApp terminate:nil];
+	else
+		NSLog(@"cannot start again: %@", e);
+}
+
+- (void)settings:(id)sender
+{
+	App *me = self;
+
+	(void)sender;
+	settings_show(fastram, cpus, screen, ^(NSInteger mb, NSInteger n, NSString *s, BOOL again)
+	{
+		NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+		NSAlert *a;
+
+		me->fastram = mb;
+		me->cpus = n;
+		me->screen = s;
+		[d setObject:[NSString stringWithFormat:@"%ld", (long)mb] forKey:@"fastram"];
+		[d setObject:[NSString stringWithFormat:@"%ld", (long)n] forKey:@"cpus"];
+		[d setObject:s forKey:@"screen"];
+		if (!again)
+			return;
+		a = [NSAlert new];
+		a.messageText = @"Restart SpriNTtoMac now?";
+		a.informativeText = @"All programs in it are ended. Save what you are working on first.";
+		[a addButtonWithTitle:@"Restart"];
+		[a addButtonWithTitle:@"Later"];
+		if ([a runModal] == NSAlertFirstButtonReturn)
+			[me startAgain];
+	});
 }
 
 /* the parts of "1024x768x32" */
@@ -1013,6 +1245,8 @@ static bool key_is_down(int st)
 }
 
 - (void)windowDidResignKey:(NSNotification *)n { (void)n; [view letGo]; }
+- (void)windowDidBecomeKey:(NSNotification *)n { (void)n; [view come]; }
+- (void)goToSpace:(NSMenuItem *)i { host_workspace((int)i.tag); }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { (void)a; return YES; }
 
 - (void)applicationWillTerminate:(NSNotification *)n

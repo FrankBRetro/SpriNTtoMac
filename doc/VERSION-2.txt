@@ -1,0 +1,92 @@
+AFTER 1.0: PROTECTION, THE RASPBERRY PI 5, AND 64 BITS
+======================================================
+A speculative plan, 30 December 2026.  Nothing of it is written yet, and nothing is promised.
+Everything here waits until 1.0 "Tyndrum" is out.
+
+IN SHORT
+   step 1   release 1.0, and the faults that people find in it
+   step 2   memory protection; SpriNTtoMac's desktop on a Raspberry Pi 5
+   step 3   an address space for each program; native 64-bit programs
+   later    parts of the kernel in native code, where a measurement says that it helps
+   not      a 68k with 64 bits
+
+STEP 2a: MEMORY PROTECTION
+Two plans exist already, with the same rules (what is private, readable, global):
+   TT and Falcon   sprint/doc/MEMORY-PROTECTION.txt: the 68030's own MMU
+   SpriNTtoMac     FPU-AND-PROTECTION.txt: the JIT's map, one for each process, a byte for 8 KB
+All programs stay in one address space, as today, so an address means the same for everybody and the
+JIT keeps its code as it is.  That is why this comes before separate address spaces.
+First only a log of what would be a fault, with the user's programs and the TOSEC ones; then for
+real, with a switch for each program.  An ST or STE has no MMU: nothing changes there.
+
+STEP 2b: THE RASPBERRY PI 5
+Way A of PORTS.txt: a small Linux below, our program as the only thing that it starts.  An image for an SD
+card; the user sees nothing of Linux.
+What helps: the Pi is 64-bit ARM, like the Mac.  The JIT should run there after small changes (how
+memory for code is asked for and made ready), so the largest piece of a PC port is not needed.
+What must be written, from PORTS.txt:
+   host/sys.h          what an OS gives, in one place
+   the window          SDL 3: picture, keys, mouse, sound, clipboard
+   the effects         mac/'s two Metal files again for Vulkan
+   the image           kernel, our program, a drive, and settings for HDMI, sound, network
+Order: the headless tests with the JIT on the Pi; a plain picture; sound; the effects; the image.  Under
+the usual Raspberry Pi OS until the last of these.
+Not known until we have one (8 GB, with a cooler):
+   - how fast 68k programs are.  Four processors, each a good deal slower than the Mac's
+   - whether glass, water and transparency reach 60 pictures a second at 1080p.  Blur is what costs
+     memory bandwidth; a setting with less of it will be needed, and 4K may be too much
+   - how many 68030s make sense: two or three, with one processor left for the picture
+   - fast RAM: 3 GB is too much for a Pi with 4 GB, so the default must follow the machine
+Its Linux version is also the first half of the one for the PC.
+
+A SMALL ONE FOR STEP 2: REAL-TIME LEVELS
+There is one real-time level now (nice -20); BeOS had 21.  With the mixer, fMIDI and FMUSE at the same
+time somebody must be first.  A few levels inside real time, by a call of their own, as MiNT's
+programs know -20 to 20.  All else in the SpriNTer stays.
+
+STEP 3a: AN ADDRESS SPACE FOR EACH PROGRAM
+For programs that want more memory: today all share one block of 4 GB.  The kernel does not need 64
+bits for this.  The 68k's memory is a block in the host's address space, and compiled code finds
+it by a register.  So each process gets a block of 4 GB of its own:
+   shared, the same in all    TOS's variables, ROM, kernel, AES, screen, shared memory; perhaps 1 GB
+   private                    the program; about 3 GB
+The host only gives real memory for what is used.
+What is difficult:
+   1. The JIT.  Two programs can have different code at the same address, so compiled code must
+      belong to a process, or to all if it is in the shared part.  This decides whether the whole idea
+      works.  Make a test of it first: two programs, one address, switched 200 times a second,
+      and what it costs.
+   2. The kernel and the AES reach into other programs: signals, messages, Fselect(), the object
+      trees of a menu.  Each such place needs "copy from that process".  To be counted first.
+   3. Programs that hand pointers to others: they run in the shared part, by the same flag and list
+      as with protection.  For them all is as today.
+The ST, TT and Falcon keep one address space.
+
+STEP 3b: NATIVE 64-BIT PROGRAMS, BESIDE THE 68K ONES
+For what needs speed or memory: a browser, video, QuickRT.
+   - each is a process of the host: a crash is its own business
+   - SpriNT knows it as a process, too: ps, kill, priorities, pipes, U:\PROC
+   - a library in C for GEM and the kernel's calls.  It goes to SpriNT by messages and shared
+     memory, not by pointers, and turns the order of the bytes round (68k: big end first)
+   - a window is a layer already, so a native program can draw into its own directly
+   - made with Clang and debugged with the host's debugger; SpIDE could call it
+   - one file for each processor (ARM, x86-64), and neither runs on an ST.  So a program that is
+     useful on an ST stays 68k: that is the format that runs everywhere
+   - macOS wants native code to be signed, at least locally: to be looked at early
+First try: a window of the teapot demo, or QuickRT.
+
+LATER: NATIVE PARTS OF THE KERNEL
+Not a second kernel.  The ROM, the AES, drivers and loadable file systems are 68k code and look into its
+structures, and the ST needs the 68k kernel anyway.  But single calls can go to native code, as files on
+the Mac's folder do.  Pipes and memory would be next, if a measurement says so (LOCKS.txt).
+
+WHY NOT A 68K WITH 64 BITS
+We would have to invent it: instructions, assembler, compiler, debugger and JIT, all ours alone, for
+programs that run nowhere else, slower than native ones.  3a gives a 68k program its 4 GB, and 3b gives
+64 bits.
+
+DECISIONS FOR LATER
+   - may a native program use the Mac's own windows and libraries, or only GEM?  Only GEM would keep
+     its source the same for Mac, Pi and PC
+   - which Pi besides the 5?  A 500 has the same processor; a 4 is much slower
+   - Windows and PC: after the Pi, when there is an x86-64 JIT

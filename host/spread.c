@@ -8,6 +8,7 @@
  * Meanwhile the mouse and the keyboard are ours: the machine sees nothing of them, and
  * its programs go on working.
  */
+#include <time.h>
 #include "main.h"
 #include "configuration.h"
 #include "stMemory.h"
@@ -36,7 +37,8 @@ static TILE tile[MOST];
 static int tiles;
 static bool on;
 static int result;                      /* for the AES */
-static int frame, asked;                /* pictures since it began; since the AES has asked */
+static int frame, asked;                /* sixtieths of a second since it began; pictures since the AES has asked */
+static int64_t began, sinks;            /* when that was; since when the panel goes */
 static int over = -1;
 static double fx, fy;
 
@@ -51,7 +53,10 @@ static struct
 	int ix, iy, iw, ih;             /* the icon, in the pixels of the workspace */
 	int x, y, w, h;                 /* where it is, in those of the display */
 	int sink;                       /* it goes: so many pictures are left */
+	int next;                       /* the tile that gets a new picture next */
 	int pop;                        /* pictures until it is there */
+	int64_t end, took;              /* when its inside was drawn last, and how long that took, in ns */
+	int over;                       /* which one was marked then; -2: draw it again in any case */
 	uint32_t *p, *out;
 	size_t room, room2;
 } panel;
@@ -67,6 +72,30 @@ static struct
 	double x, y;                    /* the mouse as it was: only one that moves counts */
 	int gone;                       /* the entry that flies to its window, or -1 */
 } tasks;
+
+static int64_t clock_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static int sixtieths(int64_t since)
+{
+	return 1 + (int)((clock_ns() - since) * 60 / 1000000000);
+}
+
+/* what moves goes by the clock: with much to draw there are fewer pictures, but it does not take longer */
+static void step(void)
+{
+	int n;
+
+	if (!began)
+		began = clock_ns();
+	n = sixtieths(began);
+	frame = n > frame ? n : frame + 1;
+}
 
 static void leave(int what)
 {
@@ -112,6 +141,7 @@ static void done(int what)
 	tasks.tabs = 0;
 	tasks.gone = what > 0 ? what - 1 : -1;
 	panel.sink = SINK;
+	sinks = clock_ns();
 }
 
 /* the next one that is marked: so many further */
@@ -189,9 +219,12 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	}
 	tiles = i;
 	frame = asked = 0;
+	began = 0;
 	over = -1;
 	on = true;
 	panel.w = 0;
+	panel.over = -2;
+	panel.end = panel.took = 0;
 	panel.pop = POP;
 	tasks.on = panel.iw < 0;
 	panel.on = tasks.on || (panel.iw > 0 && panel.ih > 0);
@@ -212,7 +245,7 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 static void fresh(TILE *t)
 {
 	uint32_t *p;
-	int w = t->w, h = t->h, x, y;
+	int w = t->w, h = t->h, x;
 
 	if (t->id < -1)
 		return;                         /* a program without a window: only its name */
@@ -248,14 +281,8 @@ static void fresh(TILE *t)
 			t->h = l->h;
 			t->p = malloc((size_t)l->w * l->h * 4);
 		}
-		for (y = 0; t->p && y < l->h; y++)
-		{
-			const uint8_t *s = l->p + (size_t)y * l->bw * 4;
-			uint32_t *d = t->p + (size_t)y * l->w;
-
-			for (x = 0; x < l->w; x++, s += 4)
-				d[x] = s[0] >= L_INVERT ? 0 : 0xff000000u | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 8 | s[3];
-		}
+		if (t->p)
+			layer_seen(t->base, l, t->p);
 	}
 	t->good = t->p != NULL;
 }
@@ -339,6 +366,12 @@ static void put(const TILE *t, uint32_t *d, int width, int height, int x, int y,
 		}
 }
 
+/* not a window with a tab, or round corners: a line around it would be beside it */
+static bool is_box(const TILE *t)
+{
+	return !t->good || (t->p[0] >> 24 && t->p[t->w - 1] >> 24);
+}
+
 static void outline(int x, int y, int w, int h, int thick, uint32_t c)
 {
 	small_box(x - thick, y - thick, w + 2 * thick, thick, c);
@@ -352,6 +385,7 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
 	static uint32_t *keep, *out;
 	static size_t size;
 	static int was = -2, room = 0;
+	static int drawn;
 	int width = w * dots, height = h * dots, i, x, y, now = -1;
 	size_t n = (size_t)width * height;
 	double part;
@@ -384,9 +418,9 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
 	}
 	else if (frame >= MOVE && tiles)
 	{
-		fresh(&tile[frame % tiles]);    /* one after the other */
+		fresh(&tile[panel.next++ % tiles]);     /* one after the other */
 	}
-	frame++;
+	step();
 	for (i = 0; i < tiles; i++)
 	{
 		const TILE *t = &tile[i];
@@ -398,9 +432,11 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
 	over = now;
 	part = frame >= MOVE ? 1.0 : (double)frame / MOVE;
 	part = 1 - (1 - part) * (1 - part) * (1 - part);
-	if (frame <= MOVE || now != was || frame % AGAIN == 0)
+	if (frame <= MOVE || now != was || frame - drawn >= AGAIN || drawn < MOVE || drawn > frame)
 	{
 		int dark = 256 - (int)(150 * part);
+
+		drawn = frame;
 
 		for (y = 0; y < height; y++)
 		{
@@ -438,7 +474,8 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
 				small_box(tx, ty, tw, th, 0xff202020);
 			if (part < 1)
 				continue;
-			outline(tx, ty, tw, th, i == now ? 3 * dots : dots, i == now ? 0xff4a90ff : 0xff000000);
+			if (i == now || is_box(t))
+				outline(tx, ty, tw, th, i == now ? 3 * dots : dots, i == now ? 0xff4a90ff : 0xff000000);
 			{
 				char s[100];
 				int most = (tw / dots + 40) / 8;
@@ -557,10 +594,12 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 	size_t n = (size_t)w * h;
 	double part, size, u;
 	int i, x, y, now = -1, x0, y0, pw, ph, cx, cy;
+	int64_t t0;
+	bool timely;
 
 	if (!panel.on)
 		return p;
-	if ((on && ++asked > 180) || (!on && --panel.sink <= 0))
+	if ((on && ++asked > 180) || (!on && (panel.sink = SINK - sixtieths(sinks)) <= 0))
 	{
 		leave(on ? -1 : result);
 		return p;
@@ -584,10 +623,16 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 		leave(-1);
 		return p;
 	}
-	frame++;
-	/* what they show now; one that is large costs most, so two of them each time */
-	for (i = 0; on && i < 2 && i < tiles; i++)
-		fresh(&tile[(frame * 2 + i) % tiles]);
+	step();
+	/*
+	 * What they show now.  This is the thread of the first 68030: on a large display each time takes many
+	 * milliseconds, and with that in every picture programs had none left, so music stopped.  Now it
+	 * has a sixth of the time at most, and 15 times a second is enough for small pictures
+	 */
+	t0 = clock_ns();
+	timely = on && t0 - panel.end > 5 * panel.took && t0 - panel.end > 66000000;
+	if (timely && tiles)
+		fresh(&tile[panel.next++ % tiles]);
 	for (i = 0; on && i < tiles; i++)
 	{
 		const TILE *t = &tile[i];
@@ -604,35 +649,42 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 	if (on && tasks.on && !tasks.alt && frame > 1)
 		done(over + 1);                 /* Alternate is up: that one */
 
-	frosted(panel.p, panel.w, panel.h, dots, tasks.on ? 0xb01c2430 : 0xe01c2430);
-	small_canvas(panel.p, panel.w, panel.h, 1);
-	for (i = 0; i < tiles; i++)
+	if (timely || panel.over != over)
 	{
-		const TILE *t = &tile[i];
-		char s[100];
-		int most = t->tw / dots / 8;
-
-		if (t->good)
-			put(t, panel.p, panel.w, panel.h, t->tx, t->ty, t->tw, t->th, false);
-		else
-		{
-			small_box(t->tx, t->ty, t->tw, t->th, 0xff25506e);
-			if (t->id < -1)         /* its first letter */
-			{
-				char one[2] = { t->name[0], 0 };
-
-				small_canvas(panel.p, panel.w, panel.h, 5 * dots);
-				small_text((t->tx + t->tw / 2) / (5 * dots) - 4, (t->ty + t->th / 2) / (5 * dots) - 8, one, 0xffe8f0f8);
-				small_canvas(panel.p, panel.w, panel.h, 1);
-			}
-		}
-		outline(t->tx, t->ty, t->tw, t->th, i == over ? 3 * dots : dots, i == over ? 0xff4a90ff : 0xff000000);
-		snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
-		small_canvas(panel.p, panel.w, panel.h, dots);
-		x = (t->tx + t->tw / 2) / dots - (int)strlen(s) * 4;
-		y = (t->ty + t->th) / dots + 4;
-		small_text(x, y, s, i == over ? 0xff8fbcff : 0xffffffff);
+		frosted(panel.p, panel.w, panel.h, dots, tasks.on ? 0xb01c2430 : 0xe01c2430);
 		small_canvas(panel.p, panel.w, panel.h, 1);
+		for (i = 0; i < tiles; i++)
+		{
+			const TILE *t = &tile[i];
+			char s[100];
+			int most = t->tw / dots / 8;
+
+			if (t->good)
+				put(t, panel.p, panel.w, panel.h, t->tx, t->ty, t->tw, t->th, false);
+			else
+			{
+				small_box(t->tx, t->ty, t->tw, t->th, 0xff25506e);
+				if (t->id < -1)         /* its first letter */
+				{
+					char one[2] = { t->name[0], 0 };
+
+					small_canvas(panel.p, panel.w, panel.h, 5 * dots);
+					small_text((t->tx + t->tw / 2) / (5 * dots) - 4, (t->ty + t->th / 2) / (5 * dots) - 8, one, 0xffe8f0f8);
+					small_canvas(panel.p, panel.w, panel.h, 1);
+				}
+			}
+			if (i == over || is_box(t))
+				outline(t->tx, t->ty, t->tw, t->th, i == over ? 3 * dots : dots, i == over ? 0xff4a90ff : 0xff000000);
+			snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
+			small_canvas(panel.p, panel.w, panel.h, dots);
+			x = (t->tx + t->tw / 2) / dots - (int)strlen(s) * 4;
+			y = (t->ty + t->th) / dots + 4;
+			small_text(x, y, s, i == over ? 0xff8fbcff : 0xffffffff);
+			small_canvas(panel.p, panel.w, panel.h, 1);
+		}
+		panel.over = over;
+		panel.end = clock_ns();
+		panel.took = panel.end - t0;
 	}
 
 	/* it jumps a little too far, and back */

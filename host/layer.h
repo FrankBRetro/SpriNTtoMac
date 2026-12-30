@@ -89,6 +89,8 @@ bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height);
 /* everything above the screen itself, into a picture of 0xffRRGGBB */
 void layer_compose(uint32_t base, uint32_t *out, int width, int height);
 const LAYER *layer_window(uint32_t base, int id);
+/* all of it with the frame that one sees on the screen, that of its theme: l->w times l->h pixels 0xffRRGGBB, 0 where nothing is */
+void layer_seen(uint32_t base, const LAYER *l, uint32_t *d);
 /*
  * Windows that are for all workspaces (WF_TAB + 16 of the AES), above the picture of one that has
  * no windows as layers: are there any (at x, y), and only these, on top of 'out'

@@ -306,6 +306,7 @@ int main(void)
             r.g_h = m[7];
             seen(&r);
             break;
+        case 0x4711:                    /* VA_START: a click on the loudspeaker in the menu bar */
         case WM_TOPPED:
             wind_set(win, WF_TOP, 0, 0, 0, 0);
             break;

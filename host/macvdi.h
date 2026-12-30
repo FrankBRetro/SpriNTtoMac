@@ -28,7 +28,8 @@ bool macvdi_pointer(int *x, int *y, int at_y, bool button);
 bool macvdi_pointer_by(int dy, bool button);
 
 /* is the machine's screen in a window of the picture? How large is it? */
-int macvdi_retina(void);        /* pixels of the Mac for one of ours, across: 1 or 2 */
+int macvdi_retina(void);
+uint32_t macvdi_shown(void);        /* pixels of the Mac for one of ours, across: 1 or 2 */
 bool macvdi_small(int *width, int *height);
 /* for small.c: a workspace that is not shown; the same with finer letters; the pointer */
 bool macvdi_other(uint32_t base, int w, int h, int planes, uint32_t **pixels);

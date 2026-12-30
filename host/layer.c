@@ -4104,6 +4104,61 @@ const LAYER *layer_window(uint32_t base, int id)
 	return NULL;
 }
 
+/* a pixel of a strip, without what is finer; 0: more than half of it is not covered */
+static uint32_t strip_pixel(const LAYER *t, int x, int y)
+{
+	size_t at = (size_t)y * t->bw + x;
+	const uint8_t *p = t->p + at * 4;
+	const CELL *f = &t->f[at];
+	int i, k, sum = 0, many = 0, c[3] = { 0, 0, 0 };
+
+	if (p[0] == 0)
+		return 0xff000000u | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+	if (p[0] != L_FINE)
+		return 0;
+	if (f->fg >> 24 != 1)                   /* a letter */
+	{
+		for (i = 0; i < 12; i++)
+			sum += f->c[i / 6][i % 6];
+		return 0xff000000u | mix(f->bg & 0xffffff, f->fg & 0xffffff, sum / 3);
+	}
+	for (i = 0; i < 4; i++)
+	{
+		many = f->fg >> (18 - 6 * i) & 63;
+		sum += many;
+		for (k = 0; k < 3; k++)
+			c[k] += f->c[i >> 1][(i & 1) * 3 + k] * many;
+	}
+	if (sum < 126)
+		return 0;
+	return 0xff000000u | (uint32_t)(c[0] / sum) << 16 | (uint32_t)(c[1] / sum) << 8 | (uint32_t)(c[2] / sum);
+}
+
+void layer_seen(uint32_t base, const LAYER *l, uint32_t *d)
+{
+	const SCREEN *s = find(base);
+	FRAMED *f = s && l->th && (l->theme & 0xff) ? frame_of(s, l) : NULL;
+	int i, x, y;
+
+	for (y = 0; y < l->h; y++)
+	{
+		const uint8_t *p = l->p + (size_t)y * l->bw * 4;
+
+		for (x = 0; x < l->w; x++, p += 4)
+			d[(size_t)y * l->w + x] = p[0] >= L_INVERT || (y < l->th && l->tw > 0 && x >= l->tw) ? 0
+				: 0xff000000u | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+	}
+	for (i = 0; f && i < STRIPS; i++)
+	{
+		const LAYER *t = &f->strip[i];
+
+		for (y = 0; t->p && y < t->h; y++)
+			for (x = 0; x < t->w; x++)
+				if (x + t->x >= 0 && y + t->y >= 0 && x + t->x < l->w && y + t->y < l->h)
+					d[(size_t)(y + t->y) * l->w + x + t->x] = strip_pixel(t, x, y);
+	}
+}
+
 /* is there a window or a menu? */
 bool layer_covers(uint32_t base, int x, int y)
 {

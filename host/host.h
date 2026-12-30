@@ -40,6 +40,8 @@ double host_rate(void);                 /* pictures per second */
 
 /* input, from any thread */
 void host_key(int stcode, bool down);   /* Atari scan code */
+/* Control-Alternate and this key: an arrow, a digit or Tab, for the workspaces */
+void host_workspace(int stcode);
 void host_keys_up(void);                /* let go of everything (focus lost) */
 /* how the front end says whether a key is down at this moment, from any thread */
 void host_ask_key(bool (*down)(int stcode));

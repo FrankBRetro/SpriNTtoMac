@@ -1,7 +1,7 @@
 /*
  * nettest.c - sockets: checks of SpriNT's net.c with programs' own calls (MiNTLib)
  *
- * SpriNT. Copyright (C) 2026 Frank C. Bullen. GPL version 2 or later.
+ * SpriNT. Copyright (C) 2026 Francis C Bullen. GPL version 2 or later.
  *
  * With a line "host port path" in NETTEST.ARG it fetches that from a web server, too.
  * Results also go to NETTEST.TXT.

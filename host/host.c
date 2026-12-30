@@ -38,7 +38,7 @@
 #define MAXEV    512            /* a power of two */
 #define SNDLEN   16384          /* stereo samples, a power of two */
 
-enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_STOP, EV_SMALL };
+enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_STOP, EV_SMALL, EV_SPACE };
 typedef struct { int type, a, b; double x, y; } EVENT;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -434,15 +434,20 @@ static bool joystick_key(int code, bool down)
 	return false;
 }
 
-/* Control-Alternate-n: that is what gets through to the kernel, whatever program is there */
-static void show_workspace(int n)
+/* Control-Alternate and a key: that is what gets through to the kernel, whatever program is there */
+static void workspace_key(int stcode)
 {
 	atari_key(0x1d, true);
 	atari_key(0x38, true);
-	atari_key(n + 1, true);
-	atari_key(n + 1, false);
+	atari_key(stcode, true);
+	atari_key(stcode, false);
 	atari_key(0x38, false);
 	atari_key(0x1d, false);
+}
+
+static void show_workspace(int n)
+{
+	workspace_key(n + 1);
 }
 
 static void take_events(void)
@@ -499,6 +504,9 @@ static void take_events(void)
 		case EV_KEY:
 			if (!spread_key(e.a, e.b) && !joystick_key(e.a, e.b))
 				atari_key(e.a, e.b);
+			break;
+		case EV_SPACE:
+			workspace_key(e.a);
 			break;
 		case EV_KEYS_UP:
 			spread_key(0x38, false);
@@ -864,6 +872,12 @@ void host_key(int stcode, bool down)
 		key_down[stcode] = down;
 	if (!guest_key(stcode, down))
 		put(EV_KEY, stcode, down, 0, 0);
+}
+
+void host_workspace(int stcode)
+{
+	host_keys_up();
+	put(EV_SPACE, stcode, 0, 0, 0);
 }
 
 void host_keys_up(void)

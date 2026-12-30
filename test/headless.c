@@ -35,6 +35,7 @@
 #include "../host/smp.h"
 #include "../host/guest.h"
 #include "../host/layer.h"
+#include "../host/macvdi.h"
 #include "../host/midi.h"
 #include "../host/audio.h"
 
@@ -376,6 +377,7 @@ int main(int argc, char **argv)
 			if (*a != 'K') { host_key(k, false); run(3); }
 			break;
 		case 'Z': smp_list(stdout); break;
+		case 'B': printf("shown: %08x\n", macvdi_shown()); break;   /* another workspace has another one */
 		case 'p': k = (int)strtol(a + 1, NULL, 16); printf("%06x: %08x\n", k, atari_long(k)); break;
 		case 't':
 		{
