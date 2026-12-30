@@ -7,7 +7,24 @@ a window, with nothing of Atari's in it.
 - kernel: SpriNT for several processors (`kernel/`), a fork of https://github.com/FrankBRetro/sprint
 - engine: Hatari's (`engine/`)
 
-Copyright (C) 2026 Francis C Bullen. GNU GPL version 2 or later, see `COPYING`.
+New parts: Copyright (C) 2026 Francis C Bullen. The whole: GNU GPL version 2 or later, see `COPYING`.
+
+## Based on the work of others
+
+- **Hatari**, by Thomas Huth, Nicolas Pomarède and the Hatari team: the machine (https://www.hatari-emu.org/)
+- **WinUAE and UAE**, by Toni Wilen and Bernd Schmidt: the processor, in Hatari
+- **ARAnyM**, by the ARAnyM team and TomB: the JIT (https://aranym.github.io/)
+- **EmuTOS**, by the EmuTOS development team, from GEM by Digital Research, Caldera and Lineo: the ROM and VDI, and
+  what our AES and desktop are made from (https://emutos.sourceforge.io/)
+- SoftFloat by John Hauser, libretro.h by the RetroArch team, stb_image by Sean Barrett, DejaVu Sans Mono
+
+Their code keeps their copyright and licences.
+
+This is a separate project. The people named here did not make it, have not approved it, and are
+not to blame for its faults: please report problems at https://github.com/FrankBRetro/SpriNTtoMac/issues
+and not to them.
+
+The new code was written with an AI model, Anthropic's Claude, directed and tested by Francis C Bullen.
 
 ## Build and start (Mac)
 
