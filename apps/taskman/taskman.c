@@ -302,7 +302,7 @@ static int   h_head, h_count;
 
 /* several processors (SpriNT on a Mac): u:\kern\cpus has a line for each,
  * "cpu0 <user> <system> <idle>" in ticks.  Elsewhere ncpu stays 1. */
-#define MAXCPU 16
+#define MAXCPU 32
 typedef struct {
     unsigned long user, sys, idle;      /* last time                  */
     short usr_pm, sys_pm;               /* permille of this processor */
@@ -1919,7 +1919,7 @@ static void draw_hist_part(int win, const GRECT *g, short xa, short xb,
  * there is room */
 static void cpu_cell(const GRECT *w, int i, GRECT *c)
 {
-    int cols = (ncpu > 2 && w->g_w >= 24 * wchar) ? 2 : 1;
+    int cols = (ncpu > 2 && w->g_w >= 24 * wchar) ? (ncpu > 12 ? 3 : 2) : 1;
     int rows = (ncpu + cols - 1) / cols;
     short cw = (w->g_w + 2) / cols, ch = (w->g_h + 2) / rows;
 

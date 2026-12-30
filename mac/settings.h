@@ -7,7 +7,7 @@
 #import <Cocoa/Cocoa.h>
 
 #define MOST_RAM  3072          /* MB of fast RAM, as large as the processor's map allows */
-#define MOST_CPUS 16            /* MOST in host/smp.c */
+#define MOST_CPUS 32            /* MOST in host/smp.c, and the first one */
 
 /* what this Mac can give */
 NSInteger settings_cpus(void);

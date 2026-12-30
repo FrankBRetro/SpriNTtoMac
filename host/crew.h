@@ -13,7 +13,7 @@
 
 #include <stdint.h>
 
-#define CREW_MOST 16
+#define CREW_MOST 32
 
 /* job(arg, 0) to job(arg, count - 1), in any order; it is back when all are done */
 void crew_for(int count, void (*job)(void *arg, int i), void *arg);

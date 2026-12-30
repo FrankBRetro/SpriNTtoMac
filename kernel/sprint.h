@@ -505,7 +505,7 @@ typedef char sysstack_size_is_4096[(SYSSTACK_SIZE == 4096) ? 1 : -1];
 
 /* ---------- several processors: smp.c ---------- */
 
-#define SMP_MOST 16
+#define SMP_MOST 31             /* beside the first one: they are 32 bits, smp_set() */
 extern short smp_others, smp_use;
 extern ulong cpu0_user, cpu0_sys;
 void  smp_init(void);

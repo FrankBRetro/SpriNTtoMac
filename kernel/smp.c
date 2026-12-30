@@ -474,7 +474,7 @@ long smp_set(short n, short on)
 
 short smp_count(void)
 {
-    long on = smp_set(-1, 0);
+    ulong on = smp_set(-1, 0);
     short n = 0;
 
     for (; on; on >>= 1)

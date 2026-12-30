@@ -49,7 +49,7 @@
 extern char **environ;
 void SprintHost_File(long bytes, int written);  /* usage.c */
 
-#define MOST 16                 /* processors */
+#define MOST 31                 /* processors beside the first: SMP_MOST in the kernel's sprint.h */
 #define ALL_4GB (((size_t)1 << 32) + 0x100000)
 #define FD_MEMORY 20            /* in the other processes */
 #define FD_WAKE   21

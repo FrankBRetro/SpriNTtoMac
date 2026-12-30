@@ -43,7 +43,7 @@ void kvsprintf(char *o, const char *fmt, __builtin_va_list ap);
 extern ulong idle_ticks;
 extern short last_pid_used(void);
 
-#define KBUF 512
+#define KBUF 1536                /* cpus with 32 processors: 40 each */
 
 static const char *topfiles[] = { "cpus", "loadavg", "meminfo", "memmap", "sched", "uptime", "version" };
 static const char *pidfiles[] = { "cmdline", "stat", "status" };

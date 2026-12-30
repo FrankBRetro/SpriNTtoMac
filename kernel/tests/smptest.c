@@ -169,7 +169,7 @@ static int verbose = 1;
 
 static void show_cpus(void)
 {
-    char buf[400];
+    char buf[1500];
     long h = Fopen("U:\\KERN\\cpus", 0), n;
 
     if (h < 0)

@@ -809,7 +809,7 @@ static NSString *files_in(NSString *p)
 {
 	NSMenu *bar = [NSMenu new], *m, *r;
 	static const int mb[] = { 0, 16, 64, 128, 256, 512, 1024, 2048, 3072 };
-	static const int processors[] = { 1, 2, 4, 6, 8, 10, 12, 16 };
+	static const int processors[] = { 1, 2, 4, 6, 8, 10, 12, 16, 18, 20, 24, 32 };
 	size_t n;
 	NSMenuItem *i;
 

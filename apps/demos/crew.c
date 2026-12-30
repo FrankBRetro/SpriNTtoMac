@@ -8,7 +8,7 @@
 #include "crew.h"
 #include "sprthrd.h"
 
-#define MOST  16
+#define MOST  32
 #define STACK 16384
 #ifndef THREAD_PARALLEL
 #define THREAD_PARALLEL 2

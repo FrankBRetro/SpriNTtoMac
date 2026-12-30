@@ -130,7 +130,7 @@ void crew_for(int count, void (*job)(void *arg, int i), void *arg)
 
 void crew_mask(uint32_t mask)
 {
-	atomic_store(&on, (mask & ((1u << CREW_MOST) - 1)) | 1);
+	atomic_store(&on, mask | 1);
 }
 
 int crew_size(void)

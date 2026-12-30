@@ -35,7 +35,7 @@ enum { P_TEXT = 20, P_SOFT, P_FAINT, P_WARN, P_DARK };
 
 /* ---- the kernel and the Mac ---- */
 
-#define CPUS    16
+#define CPUS    32
 #define MOST    600
 #define PAST    121                     /* measurements in a graph: two a second, one minute */
 #define TICK    500
@@ -469,7 +469,7 @@ static void text_at(short x, short y, short a, short pen, const char *t)
 
 
 /* a text that changes: it is only drawn again if it is another one, on its background */
-#define FIELDS  900
+#define FIELDS  980
 static struct { long ground; char pen, text[30]; } field[FIELDS];
 
 static void clip(const GRECT *r)
@@ -1075,7 +1075,7 @@ static void draw_cpu(void)
 {
     const GRECT *r = &card[K_CPU];
     short i, x, y, w, h, n = cpus < 1 ? 1 : cpus, per = n > 8 ? 2 : 1, half = (n + per - 1) / per, busy = 0;
-    char t[24];
+    char t[40];
 
     for (i = 0; i < cpus; i++)
         busy += cpu_now[i] >= 10;
@@ -1095,9 +1095,9 @@ static void draw_cpu(void)
         short px = x + (i / half) * (w + 16), py = y + (i % half) * h;
 
         sprintf(t, "%d", i + 1);
-        say(40 + i, px, py + h / 2 - 7, 18, 14, 1, 9, 0, P_SOFT, C_CARD, t);
+        say(910 + i, px, py + h / 2 - 7, 18, 14, 1, 9, 0, P_SOFT, C_CARD, t);
         meter(px + 26, py + h / 2 - 4, w - 26 - 42, 8, cpu_now[i], 0);
-        say(60 + i, px + w - 38, py + h / 2 - 7, 38, 14, 1, 9, 0, P_TEXT, C_CARD, percent(t, cpu_now[i]));
+        say(945 + i, px + w - 38, py + h / 2 - 7, 38, 14, 1, 9, 0, P_TEXT, C_CARD, percent(t, cpu_now[i]));
     }
 }
 
