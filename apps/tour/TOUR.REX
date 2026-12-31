@@ -351,6 +351,7 @@ app: procedure                          /* one of the programs made with SpIDE: 
   if exists(p_ || dir'.PRG') then return p_ || dir'.PRG'
   p_ = 'C:\APPS\'dir'\'
   if exists(p_ || name'.PRG') then return p_ || name'.PRG'
+  if exists(p_ || dir'.PRG') then return p_ || dir'.PRG'
   return ''
 
 letter: procedure
@@ -953,13 +954,12 @@ lens_:                                  /* the middle of that magnifier goes to 
   return
 
 APPS_:                                  /* all of them, each with something to do */
-  call say_ 'Programs made with SpIDE', 'And now an office! Letters, sheets, a diary,', 'accounts. I feel at home.'
+  call say_ 'Programs made with SpIDE', 'And now an office! Letters, sheets, a diary,', 'addresses. I feel at home.'
   t_ = 'C:\TOUR\'
   list = '*EDWORD EDWRD030' letter()'/FSHEET FSHT030' t_'SHEET.CSV/*FCAL FCAL030/*FCONTACT FCON030/' ||,
-         '*EDCOUNTS EDCNT030 SAMPLE/FBENCH FBNCH030/FFRACT FFRAC030/FDRAW FDRAW030/FPAINT FPNT030/FVIEW FVIEW030' t_'WELCOME.RTF/' ||,
+         'FBENCH FBNCH030/FFRACT FFRAC030/FDRAW FDRAW030/FVIEW FVIEW030' t_'WELCOME.RTF/' ||,
          'TEXT TXT030' t_'LIST1.TXT/FDIFF FDIFF030' t_'LIST1.TXT' t_'LIST2.TXT/FSOUND FSND030' t_'CHIME.WAV/' ||,
          'DEBASE DEBAS030/BACKER BACKR030/FARCHIVE FAR030/FMIDI FMID030 C:\APPS\FMIDI\DEMO.MID/TASKMAN TASKM030/'
-  'SETTING BACKDROP 15'                 /* EdCounts brings a desktop of its own: one sees through it */
   n = 0; writer = 0
   call own_copy t_'DIARY.ICS', 'FCAL.ICS'
   call own_copy t_'PEOPLE.VCF', 'FCONTACT.VCF'
@@ -969,10 +969,6 @@ APPS_:                                  /* all of them, each with something to d
     own = left(dir, 1) = '*'; dir = strip(dir, 'L', '*')
     path = app(dir name)
     if path = '' then iterate
-    if dir = 'EDCOUNTS' then do         /* its sample, never the user's accounts */
-      args = own_copy(left(path, lastpos('\', path))'SAMPLE.EDC')
-      if args = '' then iterate
-    end
     if own then path = own_copy(path)
     if path = '' then iterate
     id = start(path, args)
