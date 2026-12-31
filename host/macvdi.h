@@ -37,6 +37,11 @@ bool macvdi_other(uint32_t base, int w, int h, int planes, uint32_t **pixels);
 /* the same picture with its finer letters, as large as the display has pixels */
 uint32_t *macvdi_finer(uint32_t *p, int *width, int *height, int *scale);
 bool macvdi_behind(uint32_t base, int w, int h, int planes, uint32_t **pixels, int *width, int *height, int *scale);
+/* screens that are down: all of them; how far, and to there; which workspace is seen in a line */
+bool macvdi_screens(int width, int height, uint32_t **pixels, int *w, int *h, int *scale);
+int macvdi_by(int ws);
+bool macvdi_set_by(int ws, int by);
+int macvdi_ws_at(int y, bool click);
 void macvdi_arrow(uint32_t *d, int width, int height, int scale, int mx, int my);
 
 bool macvdi_size(uint32_t base, int *width, int *height);

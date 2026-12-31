@@ -56,5 +56,7 @@ void small_canvas(uint32_t *d, int width, int height, int scale);
 void small_box(int x, int y, int w, int h, uint32_t c);
 void small_text(int x, int y, const char *t, uint32_t c);
 uint32_t *small_last(int number, int *w, int *h);       /* its last picture */
+/* the lines y1 to y2 of a picture show its first ones; down: it begins there, else it is as when it fills the picture */
+void small_draw(int number, uint32_t *d, int width, int height, int scale, int y1, int y2, bool down);
 
 #endif

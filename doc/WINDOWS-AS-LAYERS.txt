@@ -37,16 +37,14 @@ kernel says which program is running, and sets the cookie __NF as ARAnyM does.
 
 DRAGGING A SCREEN
 
-With two workspaces or more, pull the front one down by a free place in its
-menu bar: behind it is the next one, which goes on working.  If it has another size it is shown as wide as the one
-in front.  Only for workspaces with 16 or 32 bits, not for those with a mode
-of the ST or the Falcon.
+The workspaces lie one on top of the other, as on the Amiga.  The one that the user goes to comes to the
+front (it comes up over the others), and the gadget in the menu bar sends it to the back (it goes down).
+Pull a screen down by a free place in its menu bar, and one sees the one behind it.  Any size and any
+number of colours will do.  There are no sets of several screens here, as on the ST: those lie side by side.
 
-It stays where you let it go until you pull it up again, also when you have been
-to another workspace meanwhile.  A click on what can be seen behind it makes that
-the active one, for the mouse and the keys, but the order stays the same; a
-click on the one in front makes that active again.  (If the two have different
-sizes, the one behind comes to the front.)
+It stays where you let it go until you pull it up again, also when you have been to another workspace
+meanwhile.  A click on what can be seen of another one makes that the active one, for the mouse and the
+keys, and nothing moves.
 
 
 MENUS AND DIALOGS

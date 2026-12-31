@@ -221,7 +221,7 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 		{
 			t->x = t->y = 0;
 			t->w = t->width;
-			t->h = t->height;
+			t->h = t->planes < 16 && t->width > 400 && t->height <= 256 ? 2 * t->height : t->height;
 		}
 		if (t->w < 1 || t->h < 1 || t->w > 8192 || t->h > 8192)
 			t->w = t->h = 16;
@@ -288,7 +288,7 @@ void spread_rows(uint32_t *d, const uint32_t *s, size_t from, int w, int h, bool
 static void fresh(TILE *t)
 {
 	uint32_t *p;
-	int w = t->w, h = t->h;
+	int w = t->w, h = t->h, rows = h;
 
 	if (t->id < -1)
 		return;                         /* a program without a window: only its name */
@@ -301,6 +301,9 @@ static void fresh(TILE *t)
 		}
 		else if (!(p = small_last(t->number, &w, &h)))
 			return;
+		rows = h;
+		if (t->planes < 16 && w > 400 && h <= 256)      /* 640x200: its pixels are twice as high as wide */
+			h *= 2;
 		if (!t->p || w != t->w || h != t->h)
 		{
 			free(t->p);
@@ -308,8 +311,10 @@ static void fresh(TILE *t)
 			t->w = w;
 			t->h = h;
 		}
-		if (t->p)
+		if (t->p && rows == h)
 			spread_rows(t->p, p, (size_t)w, w, h, true);
+		for (rows = rows == h ? h : 0; t->p && rows < h; rows++)
+			spread_rows(t->p + (size_t)rows * w, p + (size_t)(rows / 2) * w, (size_t)w, w, 1, true);
 	}
 	else
 	{

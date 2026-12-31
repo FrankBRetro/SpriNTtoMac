@@ -2,8 +2,13 @@
 #ifndef SLIDE_H
 #define SLIDE_H
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
-void slide_from(const uint32_t *base, int dx, int dy, int w, int h);
-void slide_begin(void);
-uint32_t *slide_over(uint32_t *p, int w, int h, int scale);
+/* to workspace 'to'; up: it comes up over the one that is shown, else that goes down */
+void slide_to(int to, bool up);
+void slide_ready(int ws);               /* that one is shown now */
+bool slide_on(void);
+/* p, the picture that comes next, or one instead of it; old: the one before it */
+const uint32_t *slide_over(const uint32_t *p, size_t *pitch, unsigned *w, unsigned *h, int *scale,
+                           const uint32_t *old, int old_w, int old_h, int old_scale);
 #endif

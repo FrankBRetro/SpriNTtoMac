@@ -70,6 +70,7 @@ static struct
 	int x, y;                       /* the mouse in the picture */
 	SMALL *over, *moves;
 	bool grab;                      /* it is dragged from now on: dy is not known yet */
+	int press_y, from;
 	int dx, dy;                     /* where the title has been taken */
 	int held;                       /* the button is down: what small_button() said */
 	int want, click;
@@ -122,6 +123,7 @@ static void set_full(SMALL *s, bool on)
 		s->wx = s->x;
 		s->wy = s->y;
 	}
+	macvdi_set_by(s->number, 0);
 	if (!on && (s->full || s->pulled))
 	{
 		s->x = s->wx;
@@ -129,6 +131,19 @@ static void set_full(SMALL *s, bool on)
 	}
 	s->full = on;
 	s->pulled = false;
+}
+
+/* a screen stays as far down as it was let go */
+static void place(SMALL *s)
+{
+	int by = s->full || s->pulled ? macvdi_by(s->number) : 0;
+
+	if ((!s->full && !s->pulled) || mouse.moves == s)
+		return;
+	s->pulled = by > 0;
+	s->full = !s->pulled;
+	if (by)
+		s->y = by - BAR;
 }
 
 static void drop(SMALL *s)
@@ -181,8 +196,10 @@ bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	}
 	if (a[2] == 5)                          /* its menu bar is dragged */
 	{
-		if (s && s->full && s->p && s->front)
+		if (s && (s->full || s->pulled) && s->p && s->front && macvdi_set_by(s->number, macvdi_by(s->number)))
 		{
+			if (s->full)
+				s->y = -BAR;
 			s->full = false;
 			s->pulled = true;
 			mouse.moves = s;
@@ -211,7 +228,7 @@ bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	}
 	if (a[2] == 3)
 	{
-		*ret = s && s->full;
+		*ret = s && (s->full || s->pulled);
 		return true;
 	}
 	if (!s)
@@ -236,7 +253,9 @@ bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	if (s->st_w < 16 || s->st_h < 16 || s->st_w > 2048 || s->st_h > 2048 || !s->st
 	    || (s->st_planes != 1 && s->st_planes != 2 && s->st_planes != 4 && s->st_planes != 8))
 		s->st = 0;
-	if (!s->front && s->pulled)
+	if (s->front)
+		place(s);
+	else if (s->pulled)
 	{
 		s->pulled = false;
 		s->full = true;
@@ -285,6 +304,18 @@ void small_font(uint32_t addr)
 
 static void live(SMALL *s);
 
+/* as large as it can be there: all of it, as a monitor does; unless the pixels would be far from square */
+static void fit(const SMALL *s, int width, int height, int *cw, int *ch)
+{
+	int fx = s->w <= 400 ? 2 : 1, fy = s->h <= 256 ? 2 : 1;
+	double wide = (double)width / (s->w * fx), high = (double)height / (s->h * fy);
+
+	if (wide > high * 1.25) wide = high * 1.25;
+	if (high > wide * 1.25) high = wide * 1.25;
+	*cw = (int)(s->w * fx * wide + 0.5);
+	*ch = (int)(s->h * fy * high + 0.5);
+}
+
 uint32_t *small_last(int number, int *w, int *h)
 {
 	SMALL *s = find(number);
@@ -296,6 +327,48 @@ uint32_t *small_last(int number, int *w, int *h)
 	*w = s->w;
 	*h = s->h;
 	return s->p;
+}
+
+void small_draw(int number, uint32_t *d, int width, int height, int scale, int y1, int y2, bool down)
+{
+	SMALL *s = find(number);
+	int w, h, x, y, x0, y0, cw, ch, last = -1;
+	uint32_t *p = small_last(number, &w, &h), *t, *old = NULL;
+
+	width *= scale;
+	height *= scale;
+	y1 *= scale;
+	y2 *= scale;
+	if (!p)
+	{
+		for (x = 0; x < (y2 - y1) * width; x++)
+			d[(size_t)y1 * width + x] = 0xff000000u;
+		return;
+	}
+	fit(s, width, height, &cw, &ch);
+	x0 = (width - cw) / 2;
+	y0 = y1 + (down ? 0 : (height - ch) / 2);
+	for (y = y1; y < y2; y++)
+	{
+		const uint32_t *from;
+		int line = y < y0 || y >= y0 + ch ? -2 : (y - y0) * h / ch;
+
+		t = d + (size_t)y * width;
+		if (line == last)
+		{
+			memcpy(t, old, (size_t)width * 4);
+			continue;
+		}
+		last = line;
+		old = t;
+		for (x = 0; x < width; x++)
+			t[x] = 0xff000000u;
+		if (line < 0)
+			continue;
+		from = p + (size_t)line * w;
+		for (x = 0; x < cw; x++)
+			t[x0 + x] = 0xff000000u | from[x * w / cw];
+	}
 }
 
 void small_box(int x, int y, int w, int h, uint32_t c)
@@ -347,13 +420,7 @@ static void size(SMALL *s)
 
 	if (s->full || s->pulled)
 	{
-		/* all of it, as a monitor does; unless the pixels would be far from square */
-		double wide = (double)s->width / (s->w * fx), high = (double)s->height / (s->h * fy);
-
-		if (wide > high * 1.25) wide = high * 1.25;
-		if (high > wide * 1.25) high = wide * 1.25;
-		s->cw = (int)(s->w * fx * wide + 0.5);
-		s->ch = (int)(s->h * fy * high + 0.5);
+		fit(s, s->width, s->height, &s->cw, &s->ch);
 		s->x = (s->width - s->cw) / 2 - EDGE;
 		if (s->full)
 			s->y = (s->height - s->ch) / 2 - BAR;
@@ -449,9 +516,19 @@ static void learn(SMALL *s)
 {
 	const uint8_t *m = st_screen(s);
 	int x, y, wrap = s->st_w / 8 * s->st_planes;
+	bool blank = true;
 
-	if (!m || !s->p || s->learned++ % 25)
+	if (!m || !s->p || (s->learned++ > 40 && s->learned % 25))
 		return;
+	/* right after a change of the resolution there is nothing to be seen yet, whatever is in memory */
+	for (y = 1; y < s->h && blank; y += 3)
+		for (x = 1; x < s->w && blank; x += 3)
+			blank = s->p[(size_t)y * s->w + x] == s->p[s->w + 1];
+	if (blank)
+	{
+		s->learned = 0;
+		return;
+	}
 	/* (not each: they are twice as large there, or it is the pointer) */
 	for (y = 1; y < s->h; y += 3)
 	{
@@ -468,13 +545,34 @@ static void learn(SMALL *s)
 	}
 }
 
+/* the colours that an ST begins with, for those that have not been seen yet */
+static uint32_t usual(int v, int planes)
+{
+	static const uint32_t st[16] = {
+		0xffffff, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xbbbbbb,
+		0x888888, 0xff8888, 0x88ff88, 0xffff88, 0x8888ff, 0xff88ff, 0x88ffff, 0x000000
+	};
+
+	return 0xff000000u | (planes == 1 ? v ? 0 : 0xffffff : planes == 2 && v == 3 ? 0 : st[v & 15]);
+}
+
 static void live(SMALL *s)
 {
 	const uint8_t *m = st_screen(s);
 	int x, y, wrap = s->st_w / 8 * s->st_planes, last = -1;
 
-	if (!m || !s->p || !s->w || s->front || s->tos || !s->learned)
+	if (!m || s->front || s->tos)
 		return;
+	if (!s->p || !s->w)                     /* nobody has seen it yet */
+	{
+		free(s->p);
+		s->p = malloc((size_t)s->st_w * s->st_h * 4);
+		s->room = s->p ? s->st_w * s->st_h : 0;
+		s->w = s->p ? s->st_w : 0;
+		s->h = s->st_h;
+		if (!s->p)
+			return;
+	}
 	for (y = 0; y < s->h; y++)
 	{
 		int from = y * s->st_h / s->h;
@@ -490,8 +588,7 @@ static void live(SMALL *s)
 		{
 			int v = dot(m + (size_t)from * wrap, x * s->st_w / s->w, s->st_planes);
 
-			if (s->known[v])
-				p[x] = s->colour[v];
+			p[x] = s->known[v] ? s->colour[v] : usual(v, s->st_planes);
 		}
 	}
 }
@@ -927,6 +1024,22 @@ uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t bas
 		}
 	}
 	s->turned = 0;
+	place(s);
+	if (s->pulled)
+	{
+		size(s);
+		if (mouse.moves == s)
+			macvdi_set_by(s->number, s->y + BAR);
+	}
+	if ((s->full || s->pulled) && macvdi_screens(s->width, s->height, &d, width, height, scale))
+	{
+		big_w = s->width;
+		big_h = s->height;
+		size(s);
+		if (mouse.over != s || (s->pulled && mouse.y < s->y + BAR))
+			macvdi_arrow(d, *width, *height, *scale, mouse.x, mouse.y);
+		return d;
+	}
 	if (s->full)
 	{
 		if (s->own)
@@ -1019,10 +1132,10 @@ static SMALL *front(void)
 
 static bool inside(const SMALL *s, int x, int y)
 {
-	if (s->full)
-		return true;
-	if (s->pulled)
+	if (s->pulled && mouse.moves == s)
 		return y >= s->y + BAR;
+	if (s->full || s->pulled)
+		return macvdi_ws_at(y, false) == s->number;
 	return x >= s->x && y >= s->y && x < s->x + s->cw + 2 * EDGE && y < s->y + s->ch + BAR + EDGE;
 }
 
@@ -1044,7 +1157,7 @@ bool small_pointer(double fx, double fy, int w, int h, int *x, int *y)
 	{
 		mouse.grab = false;
 		mouse.dx = 0;
-		mouse.dy = mouse.y + BAR;
+		mouse.dy = mouse.press_y - (mouse.moves ? mouse.moves->y : -BAR);       /* where the button went down */
 	}
 	if (mouse.moves)
 	{
@@ -1115,6 +1228,7 @@ int small_button(bool down)
 		return was;
 	}
 	mouse.click = 0;
+	mouse.press_y = mouse.y;
 	if (spread_on())
 	{
 		spread_click();
@@ -1153,7 +1267,7 @@ int small_button(bool down)
 	mouse.held = 1;
 	if (s != f)
 	{
-		int n = s ? s->number : f->behind;
+		int n = s ? s->number : f->full || f->pulled ? macvdi_ws_at(mouse.y, true) : f->behind;
 
 		if (f && f->tos)
 			mouse.want = n;
@@ -1163,6 +1277,7 @@ int small_button(bool down)
 			mouse.held = 2;
 		}
 		mouse.through = s == NULL;
+		mouse.from = f ? f->number : 0;
 	}
 	return mouse.held;
 }
@@ -1209,9 +1324,10 @@ bool small_through(bool take)
 	return was;
 }
 
+/* the one that the last click has gone away from is still there */
 bool small_in_front(void)
 {
-	return front() != NULL;
+	return front() && front()->number == mouse.from;
 }
 
 int small_clicked(void)

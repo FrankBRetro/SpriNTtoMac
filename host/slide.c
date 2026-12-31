@@ -1,6 +1,8 @@
 /*
- * slide.c - from one screen of a block of workspaces to another: the picture glides over them, as they
- * lie on the map.  The AES says which way before it shows the other one.
+ * slide.c - from one workspace to another.  They lie one on top of the other, so the one that comes to
+ * the front rises over the one that is shown, and one that is sent to the back goes down and shows
+ * what is behind it.  What was seen last stays until the other one is ready, whatever kinds of screens
+ * they are: one of VIDEL takes some pictures.
  *
  * SpriNTtoMac. Copyright (C) 2026 Francis C Bullen - GNU GPL v2 or later, see COPYING
  */
@@ -12,17 +14,18 @@
 #include "slide.h"
 
 #define LASTS 0.32                      /* seconds */
+#define WAITS 0.8                       /* so long for the other one */
 
-/* the one that it leaves, the ones beside the way when it goes across, and (not here) the new one */
 static struct
 {
-	uint32_t base[3];
-	int dx, dy, w, h;
+	int to;
+	bool up;
 	_Atomic int asked;
-	bool on;
+	_Atomic int ready;              /* the workspace that is shown */
+	bool waits, on;
 	double began;
-	uint32_t *pic[3], *mix;
-	size_t room;                    /* pixels, of each */
+	uint32_t *pic, *mix;            /* the old one, and what is seen on the way */
+	size_t room;                    /* pixels */
 	int pw, ph, scale;
 } s;
 
@@ -34,98 +37,104 @@ static double now(void)
 	return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-/* base: of the screen that is shown, of the one beside it and of the one above or below (0: not across) */
-void slide_from(const uint32_t *base, int dx, int dy, int w, int h)
+void slide_to(int to, bool up)
 {
-	int i;
-
-	for (i = 0; i < 3; i++)
-		s.base[i] = base[i];
-	s.dx = dx;
-	s.dy = dy;
-	s.w = w;
-	s.h = h;
+	s.to = to;
+	s.up = up;
+	s.ready = 0;
 	s.asked = 1;
+}
+
+void slide_ready(int ws)
+{
+	s.ready = ws;
+}
+
+bool slide_on(void)
+{
+	return s.asked || s.waits || s.on;
 }
 
 static void forget(void)
 {
-	int i;
-
-	for (i = 0; i < 3; i++)
-	{
-		free(s.pic[i]);
-		s.pic[i] = NULL;
-	}
-	s.on = false;
+	free(s.pic);
+	s.pic = NULL;
+	s.on = s.waits = false;
 }
 
-/* before a picture is made: how the others look now */
-void slide_begin(void)
+/* the old one is as large as the new one from now on */
+static bool fit(int w, int h)
 {
-	uint32_t *p;
-	size_t n;
-	int i, w, h, scale;
-
-	if (!s.asked)
-		return;
-	s.asked = 0;
-	forget();
-	for (i = 0; i < 3; i++)
-	{
-		if (!s.base[i] || !macvdi_behind(s.base[i], s.w, s.h, 32, &p, &w, &h, &scale))
-		{
-			if (!i)
-				return;
-			continue;
-		}
-		n = (size_t)w * h;
-		if (i && (w != s.pw || h != s.ph))
-			continue;
-		s.pic[i] = malloc(n * 4);
-		if (!s.pic[i])
-		{
-			forget();
-			return;
-		}
-		memcpy(s.pic[i], p, n * 4);
-		s.pw = w;
-		s.ph = h;
-		s.scale = scale;
-	}
-	s.on = true;
-	s.began = now();
-}
-
-/* a part of the way: p lies at x, y (some of it is outside) */
-static void put(const uint32_t *p, int x, int y)
-{
-	int row, from = x < 0 ? -x : 0, n = s.pw - abs(x);
-
-	if (n <= 0)
-		return;
-	for (row = y < 0 ? -y : 0; row < s.ph && y + row < s.ph; row++)
-	{
-		uint32_t *d = s.mix + (size_t)(y + row) * s.pw + (x > 0 ? x : 0);
-
-		if (p)
-			memcpy(d, p + (size_t)row * s.pw + from, (size_t)n * 4);
-		else                            /* nobody is there */
-			memset(d, 0, (size_t)n * 4);
-	}
-}
-
-/* the picture of the new one is ready: what one sees now */
-uint32_t *slide_over(uint32_t *p, int w, int h, int scale)
-{
-	size_t n = (size_t)w * h;
-	double t, f;
+	uint32_t *d;
 	int x, y;
 
+	if (w == s.pw && h == s.ph)
+		return true;
+	d = malloc((size_t)w * h * 4);
+	if (!d)
+		return false;
+	for (y = 0; y < h; y++)
+	{
+		const uint32_t *p = s.pic + (size_t)((int64_t)y * s.ph / h) * s.pw;
+
+		for (x = 0; x < w; x++)
+			d[(size_t)y * w + x] = p[(int64_t)x * s.pw / w];
+	}
+	free(s.pic);
+	s.pic = d;
+	s.pw = w;
+	s.ph = h;
+	return true;
+}
+
+const uint32_t *slide_over(const uint32_t *p, size_t *pitch, unsigned *width, unsigned *height, int *scale,
+                           const uint32_t *old, int old_w, int old_h, int old_scale)
+{
+	int w = (int)*width, h = (int)*height, y, at;
+	size_t n;
+	double t, f;
+
+	if (s.asked)
+	{
+		s.asked = 0;
+		forget();
+		if (!old || old_w <= 0 || old_h <= 0 || !(s.pic = malloc((size_t)old_w * old_h * 4)))
+			return p;
+		memcpy(s.pic, old, (size_t)old_w * old_h * 4);
+		s.pw = old_w;
+		s.ph = old_h;
+		s.scale = old_scale;
+		s.waits = true;
+		s.began = now();
+	}
+	if (s.waits)
+	{
+		if (s.ready != s.to)
+		{
+			if (now() - s.began > WAITS)
+			{
+				forget();
+				return p;
+			}
+			*pitch = *width = (unsigned)s.pw;
+			*height = (unsigned)s.ph;
+			*scale = s.scale;
+			return s.pic;
+		}
+		s.waits = false;
+		if (!fit(w, h))
+		{
+			forget();
+			return p;
+		}
+		s.on = true;
+		s.began = now();
+	}
 	if (!s.on)
 		return p;
 	t = (now() - s.began) / LASTS;
-	if (t >= 1 || w != s.pw || h != s.ph || scale != s.scale)
+	n = (size_t)w * h;
+	if (t >= 1 || w != s.pw || h != s.ph)
 	{
 		forget();
 		return p;
@@ -142,14 +151,14 @@ uint32_t *slide_over(uint32_t *p, int w, int h, int scale)
 		}
 	}
 	f = t < 0 ? 0 : t * t * (3 - 2 * t);    /* slowly at both ends */
-	x = -(int)(f * w * s.dx);
-	y = -(int)(f * h * s.dy);
-	put(s.pic[0], x, y);
-	if (s.dx && s.dy)
+	at = (int)((s.up ? 1 - f : f) * h);     /* where the one begins that moves */
+	for (y = 0; y < h; y++)
 	{
-		put(s.pic[1], x + s.dx * w, y);
-		put(s.pic[2], x, y + s.dy * h);
+		const uint32_t *still = s.up ? s.pic + (size_t)y * w : p + (size_t)y * *pitch;
+		const uint32_t *moves = y < at ? NULL : s.up ? p + (size_t)(y - at) * *pitch : s.pic + (size_t)(y - at) * w;
+
+		memcpy(s.mix + (size_t)y * w, moves ? moves : still, (size_t)w * 4);
 	}
-	put(p, x + s.dx * w, y + s.dy * h);
+	*pitch = (size_t)w;
 	return s.mix;
 }

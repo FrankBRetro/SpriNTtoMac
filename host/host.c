@@ -22,6 +22,7 @@
 #include "atari.h"
 #include "macvdi.h"
 #include "small.h"
+#include "slide.h"
 #include "spread.h"
 #include "smp.h"
 #include "guest.h"
@@ -53,6 +54,7 @@ static bool find_linea;
 static int verbose;
 
 static uint32_t *picture;
+static const uint32_t *latest;  /* the one that is seen: this one, or that which has been taken */
 static int pic_w, pic_h, pic_cap;
 static int mach_w, mach_h;      /* the machine's own screen, if it is only a part of the picture */
 static int pic_s = 1, next_s = 1;       /* how many pixels of the picture one of the machine's is */
@@ -217,7 +219,7 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 			h = (unsigned)bh;
 			pitch = (size_t)w * 4;
 			n = (size_t)w * h;
-			if (small_same && !spread_panel() && !panelled && pic_serial && pic_w == bw && pic_h == bh)
+			if (small_same && !slide_on() && !spread_panel() && !panelled && pic_serial && pic_w == bw && pic_h == bh)
 			{
 				next_s = 1;
 				return;
@@ -245,9 +247,18 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 			}
 		}
 	}
+	if (slide_on())
+	{
+		pitch /= 4;
+		src = (const uint8_t *)slide_over((const uint32_t *)src, &pitch, &w, &h, &next_s, latest, pic_w, pic_h, pic_s);
+		pitch *= 4;
+		n = (size_t)w * h;
+	}
 	pthread_mutex_lock(&lock);
 	if ((int)n > pic_cap)
 	{
+		if (latest == picture)
+			latest = NULL;
 		gpu_drop(picture);
 		picture = gpu_room(n * 4);
 		pic_cap = picture ? (int)n : 0;
@@ -255,6 +266,7 @@ static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 	if (picture)
 	{
 		spread_rows(picture, (const uint32_t *)src, pitch / 4, (int)w, (int)h, true);
+		latest = picture;
 		pic_w = (int)w;
 		pic_h = (int)h;
 		pic_s = next_s;
@@ -287,7 +299,7 @@ bool host_own_picture(void)
 		return false;
 	if (!macvdi_small(&mach_w, &mach_h))
 		mach_w = mach_h = 0;
-	if (!macvdi_same || w != pic_w || h != pic_h)
+	if (!macvdi_same || slide_on() || w != pic_w || h != pic_h)
 		video(p, (unsigned)w, (unsigned)h, (size_t)w * 4);
 	else
 		next_s = 1;
@@ -342,6 +354,7 @@ static bool where_is_mouse(int *x, int *y, int *w, int *h)
 }
 
 static bool followed;           /* the machine's goes where the Mac's is */
+static int aim_x, aim_y;        /* that is there */
 
 /* how far the mouse has to go now, in the Atari's pixels */
 static void mouse_step(void)
@@ -374,6 +387,8 @@ static void mouse_step(void)
 		followed = !stay;
 		if (stay || (own_picture && !macvdi_pointer(&tx, &ty, y, button[0])))
 			tx = est_x, ty = est_y;
+		else
+			aim_x = tx, aim_y = ty;
 		/* our own idea of where it is goes ahead of the Atari's, which
 		 * is a few pictures late; when it has settled, the Atari's counts */
 		if (tx == est_x && ty == est_y)
@@ -510,8 +525,7 @@ static void take_events(void)
 		/* a key can get lost among what the mouse says */
 		if (target && again % 15 == 0 && small_in_front())
 			show_workspace(target);
-		if (--again && (small_in_front() || !where_is_mouse(&x, &y, &w, &h)
-		    || abs((int)(at_x * w) - x) > 1 || abs((int)(at_y * h) - y) > 1))
+		if (--again && (small_in_front() || !where_is_mouse(&x, &y, &w, &h) || abs(aim_x - x) > 1 || abs(aim_y - y) > 1))
 			return;
 		small_through(true);
 		button[0] = again > 0;
