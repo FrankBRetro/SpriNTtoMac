@@ -96,9 +96,12 @@ typedef struct
 	void *ticket;                   /* the GPU is at the other one */
 	int scene;
 	double begun;
+	double took, asked;             /* a background: how long the GPU needs for it; when somebody wanted it last */
 } PAIR;
 
-static PAIR background = { { NULL, NULL }, { 0, 0 }, { 0, 0 }, { 0, 0 }, -1, NULL, -1, 0 };
+static const PAIR none = { { NULL, NULL }, { 0, 0 }, { 0, 0 }, { 0, 0 }, -1, NULL, -1, 0, 0, 0 };
+/* each scene has its own: workspaces can have different ones, and in the views several are seen at once */
+static PAIR background[sizeof(known) / sizeof(*known)];
 #define USERS LIVE_DECK
 static PAIR *user[USERS + 1];
 
@@ -148,16 +151,33 @@ static bool begin(PAIR *p, int n, const LIVEPIC *s)
 
 const uint32_t *live_background(int n, int w, int h, int *pw, int *ph)
 {
-	PAIR *p = &background;
+	static bool begun;
+	PAIR *p;
 	double t = now();
-	static double took;             /* for one of them: it shall not keep the GPU busy all the time */
-	bool was = p->ticket != NULL;
+	bool was;
+	int i;
 
 	if (n < 0 || n >= live_scenes())
 		return NULL;
+	for (i = 0; i < live_scenes(); i++)
+	{
+		p = &background[i];
+		if (!begun)
+			*p = none;
+		else if (i != n && p->pic[0] && !p->ticket && t - p->asked > 20)
+		{
+			gpu_drop(p->pic[0]);            /* nobody sees it any more */
+			gpu_drop(p->pic[1]);
+			*p = none;
+		}
+	}
+	begun = true;
+	p = &background[n];
+	p->asked = t;
+	was = p->ticket != NULL;
 	look(p);
 	if (was && !p->ticket)
-		took = t - p->begun;
+		p->took = t - p->begun;         /* it shall not keep the GPU busy all the time */
 	if (n != p->scene && !p->ticket)
 	{
 		p->scene = n;
@@ -167,7 +187,7 @@ const uint32_t *live_background(int n, int w, int h, int *pw, int *ph)
 	{
 		double pause = live_slow ? 1 / 12.0 : 1 / 31.0;
 
-		pause = pause < took * 2 ? took * 2 : pause;
+		pause = pause < p->took * 2 ? p->took * 2 : pause;
 		if (p->shown < 0 || t - p->begun > (pause > 0.25 ? 0.25 : pause))
 		{
 			LIVEPIC s = { (int)(w * known[n].size), (int)(h * known[n].size), (float)t + 40, -1, 1, 0, 0 };
@@ -191,9 +211,8 @@ const uint32_t *live_program(int u, int n, const LIVEPIC *s, bool soft, int *pw,
 		return NULL;
 	if (!user[u])
 	{
-		user[u] = new PAIR(background);
-		memset(user[u], 0, sizeof(PAIR));
-		user[u]->shown = -1;
+		user[u] = new PAIR(none);
+		user[u]->scene = 0;
 	}
 	p = user[u];
 	look(p);

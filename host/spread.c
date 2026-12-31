@@ -46,6 +46,8 @@ typedef struct
 	int card;                       /* of the deck */
 	WIN *win;                       /* its windows, the lowest first: they are not in 'p' */
 	int wins, win_room;
+	int live;                       /* a live picture behind it: its number + 1, and */
+	const uint32_t *seen;           /* the one that is in 'p' now */
 	int jolt;                       /* the number of the picture when it was pushed, or 0 */
 } TILE;
 
@@ -475,6 +477,81 @@ static void its_windows(TILE *t)
 	t->wins = n;
 }
 
+static uint32_t between(uint32_t a, uint32_t b, int f)          /* f: 0 to 256 */
+{
+	return 0xff000000u | (((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f) >> 8 & 0xff00ff) | (((a & 0xff00) * (256 - f) + (b & 0xff00) * f) >> 8 & 0xff00);
+}
+
+/*
+ * A live picture goes on while the rest of the workspace is as it was: only its pixels are done again, those that
+ * have its mark in the machine's memory.  true: there was a new one
+ */
+typedef struct { const uint8_t *from; const uint32_t *live; uint32_t *d; int w, h, lw, lh, mark; } LIVEJOB;
+
+static void live_job(void *arg, int part)
+{
+	const LIVEJOB *j = arg;
+	int y = part * ROWS, end = y + ROWS < j->h ? y + ROWS : j->h, x;
+
+	for (; y < end; y++)
+	{
+		const uint8_t *s = j->from + (size_t)y * j->w * 4;
+		uint32_t *d = j->d + (size_t)y * j->w;
+		int fy = (int)(((2 * (int64_t)y + 1) * j->lh * 128) / j->h) - 128, row, next, f;
+		int64_t step = ((int64_t)j->lw << 16) / j->w, fx = step / 2 - 32768;
+		const uint32_t *a, *b;
+
+		fy = fy < 0 ? 0 : fy;
+		f = fy & 255;
+		row = fy >> 8 < j->lh ? fy >> 8 : j->lh - 1;
+		next = row + 1 < j->lh ? row + 1 : row;
+		a = j->live + (size_t)row * j->lw;
+		b = j->live + (size_t)next * j->lw;
+		for (x = 0; x < j->w; x++, s += 4, fx += step)
+			if (s[0] == j->mark)
+			{
+				int k = fx < 0 ? 0 : (int)(fx >> 16), g = fx < 0 ? 0 : (int)(fx >> 8 & 255), l;
+
+				k = k < j->lw ? k : j->lw - 1;
+				l = k + 1 < j->lw ? k + 1 : k;
+				d[x] = between(between(a[k], a[l], g), between(b[k], b[l], g), f);
+			}
+	}
+}
+
+static bool goes_on(TILE *t)
+{
+	LIVEJOB j = { NULL, NULL, t->p, t->w, t->h, 0, 0, 0xe0 + t->live - 1 };
+
+	if (!t->live || !t->good || t->id != -1)
+		return false;
+	j.live = live_background(t->live - 1, t->w, t->h, &j.lw, &j.lh);
+	if (!j.live || j.live == t->seen)
+		return false;
+	j.from = small_memory(t->base, (int64_t)t->w * t->h * 4);
+	if (!j.from)
+		return false;
+	t->seen = j.live;
+	crew_for((t->h + ROWS - 1) / ROWS, live_job, &j);
+	return true;
+}
+
+/* which one is it? */
+static void find_live(TILE *t)
+{
+	const uint8_t *p = t->planes == 32 ? small_memory(t->base, (int64_t)t->w * t->h * 4) : NULL;
+	size_t i, n = (size_t)t->w * t->h;
+
+	t->live = 0;
+	t->seen = NULL;
+	for (i = 0; p && i < n; i += 7)
+		if (LIVE_MARK(p[i * 4]))
+		{
+			t->live = (p[i * 4] & 15) + 1;
+			break;
+		}
+}
+
 static void fresh(TILE *t)
 {
 	uint32_t *p;
@@ -530,6 +607,8 @@ static void fresh(TILE *t)
 			layer_seen(t->base, l, t->p);
 	}
 	t->good = t->p != NULL;
+	if (t->id == -1)
+		find_live(t);
 }
 
 /* from the place of a card to that of tile t in it: all of it, or one of up to four */
@@ -1135,11 +1214,6 @@ static struct
 	int64_t end, took;
 } sea;
 
-static uint32_t between(uint32_t a, uint32_t b, int f)          /* f: 0 to 256 */
-{
-	return 0xff000000u | (((a & 0xff00ff) * (256 - f) + (b & 0xff00ff) * f) >> 8 & 0xff00ff) | (((a & 0xff00) * (256 - f) + (b & 0xff00) * f) >> 8 & 0xff00);
-}
-
 /* without the GPU's picture */
 static uint32_t still_sea(int y)
 {
@@ -1469,7 +1543,7 @@ static bool deck_picture(int width, int height, int dots, bool *same)
 	static bool its;
 	static bool moved;
 	int i, now, n;
-	bool moves, snaps, water;
+	bool moves, snaps, water, lives = false;
 	double k, old = deck.open, from = deck.pos;
 	int64_t t0 = clock_ns();
 
@@ -1554,6 +1628,11 @@ static bool deck_picture(int width, int height, int dots, bool *same)
 		snaps = true;                   /* they still come up */
 	for (i = 0; i < tiles && !snaps; i++)
 		snaps = jingles(&tile[i]) && abs(tile[i].card - deck.sel) < 7;
+	/* the live pictures behind the workspaces that are seen */
+	if (t0 - sea.end > 3 * sea.took && t0 - sea.end > 25000000)
+		for (i = 0; i < tiles; i++)
+			if (abs(tile[i].card - deck.sel) < 7 && goes_on(&tile[i]))
+				lives = true;
 	/* the sea goes on, in a quarter of the time at most */
 	water = false;
 	if (t0 - sea.end > 3 * sea.took && t0 - sea.end > 25000000)
@@ -1563,7 +1642,7 @@ static bool deck_picture(int width, int height, int dots, bool *same)
 	*same = false;
 	if (moves || moved || snaps || was != now || frame <= 2)
 		draw_deck(now, moves || (snaps && crew_size() < 8));
-	else if (water && tile[cards[deck.sel].pick].wins && !deck.leave)
+	else if (lives || (water && tile[cards[deck.sel].pick].wins && !deck.leave))
 		draw_deck(now, false);          /* its windows go on, too */
 	else if (water)
 	{
@@ -1575,7 +1654,7 @@ static bool deck_picture(int width, int height, int dots, bool *same)
 	}
 	else
 		*same = own_arrow;
-	if (water)
+	if (water || lives)
 	{
 		sea.end = clock_ns();
 		sea.took = sea.end - t0;
@@ -1603,7 +1682,8 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots, bool *sam
 {
 	static int was, drawn;
 	static bool snapping;
-	bool snaps;
+	static int part_of;
+	bool snaps, lives = false;
 	int width = w * dots, height = h * dots, i, now = -1, one = -1;
 	size_t n = (size_t)width * height;
 	int64_t t0 = clock_ns();
@@ -1686,6 +1766,7 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots, bool *sam
 			if (cards[tile[i].card].pick == i)
 				one_of_all(i, now, true);
 		drawn = 1;
+		part_of = 0;
 		snapping = true;
 		was = now;
 		panel.end = clock_ns();
@@ -1696,8 +1777,19 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots, bool *sam
 		/* one after the other gets a new picture, in a quarter of the time at most */
 		if (tiles && t0 - panel.end > 3 * panel.took)
 		{
-			one = panel.next++ % tiles;
-			fresh(&tile[one]);
+			for (i = 0; i < tiles; i++)
+				if (goes_on(&tile[i]))
+				{
+					one_of_all(i, now, true);
+					lives = true;
+				}
+			/* where nothing is live, or not so often: all of it */
+			if (!lives || frame - part_of > 3)
+			{
+				part_of = frame;
+				one = panel.next++ % tiles;
+				fresh(&tile[one]);
+			}
 		}
 		/* they snap to each other */
 		snaps = frame - MOVE + THERE <= SNAP;
@@ -1717,7 +1809,12 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots, bool *sam
 			panel.end = clock_ns();
 			panel.took = panel.end - t0;
 		}
-		*same = own_arrow && one < 0 && was == now && !snaps;
+		if (lives && one < 0)
+		{
+			panel.end = clock_ns();
+			panel.took = panel.end - t0;
+		}
+		*same = own_arrow && one < 0 && was == now && !snaps && !lives;
 		for (i = 0; *same && i < ncards; i++)
 			*same = !card_jingles(i);
 		was = now;
@@ -1950,7 +2047,23 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 	t0 = clock_ns();
 	timely = on && t0 - panel.end > 5 * panel.took && t0 - panel.end > 66000000;
 	if (timely && tiles)
-		fresh(&tile[fresh_one = panel.next++ % tiles]);
+	{
+		static int last;
+		bool lives = false;
+
+		last = last > frame ? 0 : last;
+		for (i = 0; i < tiles && panel.over != -2; i++)
+			if (goes_on(&tile[i]))
+			{
+				draw_tile(i, over, dots, true);
+				lives = true;
+			}
+		if (!lives || frame - last > 5)
+		{
+			last = frame;
+			fresh(&tile[fresh_one = panel.next++ % tiles]);
+		}
+	}
 	if (on)
 		now = tasks.on ? tile_at(fx * w - panel.x, fy * h - panel.y, 20 * dots) : marked_at(fx * w - panel.x, fy * h - panel.y, 20 * dots, w, h);
 	if (on && (!tasks.on || (now >= 0 && (fabs(fx - tasks.x) * w > 3 || fabs(fy - tasks.y) * h > 3))))
