@@ -31,7 +31,7 @@
 
 enum { MV_SMALL = 46 };         /* number, behind it, 1 in front or 0 or -1 gone or 2 toggle or 3 full? or 4 has the gadget, */
                                 /* its width << 16 | height, its planes, name, own base, font */
-enum { MOST = 8, EDGE = 3, BAR = 20 };
+enum { MOST = 1000, EDGE = 3, BAR = 20 };
 
 typedef struct
 {
