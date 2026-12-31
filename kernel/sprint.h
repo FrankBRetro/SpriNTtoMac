@@ -330,6 +330,7 @@ struct task {
     short parallel;              /* they may run on several processors: THREAD_PARALLEL */
     short ending;                /* Pterm: the others stop, too */
     short system;                /* the AES: no limit as for an old program */
+    short kin;                   /* Pexec 4 and 104: the process that it has its memory together with, or 0 */
     long code;
     struct sigaction_k sa[NSIG];
     struct basepage *base;
@@ -610,6 +611,7 @@ long  m_free(ulong addr);
 long  m_shrink(ulong addr, long newlen);
 long  m_addalt(ulong start, long len);
 void mem_spareregs(void);
+long *mem_guard(void);
 extern long sysconf_maxproc;
 long  mem_fork_copy(struct proc *parent, struct proc *child);
 void  mem_swap_in(struct proc *p);

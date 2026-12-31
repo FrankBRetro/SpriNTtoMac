@@ -24,6 +24,7 @@
 #include "small.h"
 #include "slide.h"
 #include "spread.h"
+#include "guard.h"
 #include "smp.h"
 #include "guest.h"
 #include "net.h"
@@ -670,6 +671,7 @@ bool host_init(const char *const *list)
 		atari_speed(cpu_speed);
 		s = get_setting("jit");
 		atari_jit(s ? atoi(s) : 1);
+		guard_set(get_setting("memprot"));
 		/* fast RAM: what the user wants, and the memory for screens */
 		s = get_setting("fastram");
 		mb = s ? atoi(s) : 3072;
@@ -682,7 +684,7 @@ bool host_init(const char *const *list)
 	s = get_setting("network");
 	net_init(!s || atoi(s));
 	s = get_setting("cpus");
-	smp_init(setting, settings, s ? atoi(s) : 1);
+	smp_init(setting, settings, s && !guard_on() ? atoi(s) : 1);
 	retro_set_environment(cb_environment);
 	retro_set_video_refresh(cb_video);
 	retro_set_audio_sample(cb_sample);

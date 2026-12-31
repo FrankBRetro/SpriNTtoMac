@@ -450,6 +450,7 @@ extern void M68000_MMU_Info(FILE *fp, uint32_t flags);
 extern int SprintHost_Speed;	/* SpriNTtoMac: the CPU is so many times faster, 0: as fast as it can be */
 extern void SprintHost_Resume(void);
 extern int SprintHost_Jit;	/* 0: the CPU is only interpreted; before the start */
+extern void (*SprintHost_Look)(uint32_t addr, int size, int write);	/* each access, for host/guard.c, or NULL */
 
 /*
  * Several processors, see host/smp.c. The first is the whole machine; the others

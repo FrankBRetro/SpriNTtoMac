@@ -2089,6 +2089,12 @@ void memory_clear (void)
 }
 
 
+#if SPRINT_HOST
+#define SPRINT_LOOK(addr, size, write) do { if (SprintHost_Look) SprintHost_Look(addr, size, write); } while (0)
+#else
+#define SPRINT_LOOK(addr, size, write) do {} while (0)
+#endif
+
 uae_u32 memory_get_longi(uaecptr addr)
 {
 	addrbank *ab = &get_mem_bank(addr);
@@ -2118,6 +2124,7 @@ uae_u32 memory_get_wordi(uaecptr addr)
 uae_u32 memory_get_long(uaecptr addr)
 {
 	addrbank *ab = &get_mem_bank(addr);
+	SPRINT_LOOK(addr, 4, 0);
 	if (!ab->baseaddr_direct_r) {
 		return call_mem_get_func(ab->lget, addr);
 	} else {
@@ -2131,6 +2138,7 @@ uae_u32 memory_get_long(uaecptr addr)
 uae_u32 memory_get_word(uaecptr addr)
 {
 	addrbank *ab = &get_mem_bank(addr);
+	SPRINT_LOOK(addr, 2, 0);
 	if (!ab->baseaddr_direct_r) {
 		return call_mem_get_func(ab->wget, addr);
 	} else {
@@ -2144,6 +2152,7 @@ uae_u32 memory_get_word(uaecptr addr)
 uae_u32 memory_get_byte(uaecptr addr)
 {
 	addrbank *ab = &get_mem_bank(addr);
+	SPRINT_LOOK(addr, 1, 0);
 	if (!ab->baseaddr_direct_r) {
 		return call_mem_get_func(ab->bget, addr);
 	} else {
@@ -2158,6 +2167,7 @@ uae_u32 memory_get_byte(uaecptr addr)
 void memory_put_long(uaecptr addr, uae_u32 v)
 {
 	addrbank *ab = &get_mem_bank(addr);
+	SPRINT_LOOK(addr, 4, 1);
 	if (!ab->baseaddr_direct_w) {
 		call_mem_put_func(ab->lput, addr, v);
 	} else {
@@ -2171,6 +2181,7 @@ void memory_put_long(uaecptr addr, uae_u32 v)
 void memory_put_word(uaecptr addr, uae_u32 v)
 {
 	addrbank *ab = &get_mem_bank(addr);
+	SPRINT_LOOK(addr, 2, 1);
 	if (!ab->baseaddr_direct_w) {
 		call_mem_put_func(ab->wput, addr, v);
 	} else {
@@ -2184,6 +2195,7 @@ void memory_put_word(uaecptr addr, uae_u32 v)
 void memory_put_byte(uaecptr addr, uae_u32 v)
 {
 	addrbank *ab = &get_mem_bank(addr);
+	SPRINT_LOOK(addr, 1, 1);
 	if (!ab->baseaddr_direct_w) {
 		call_mem_put_func(ab->bput, addr, v);
 	} else {

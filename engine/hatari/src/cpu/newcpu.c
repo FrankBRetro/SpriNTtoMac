@@ -7603,6 +7603,7 @@ static void m68k_run_2_000(void)
  * Otherwise so many instructions in the time of one.
  */
 int SprintHost_Speed = 1;
+void (*SprintHost_Look)(uint32_t addr, int size, int write);
 bool (*SprintHost_OthersBusy)(void);	/* host/smp.c; NULL: there are none */
 int SprintHost_Jit = 1;		/* compile the program, on a 64-bit ARM */
 static uint64_t host_time;		/* in ns */

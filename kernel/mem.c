@@ -954,3 +954,31 @@ void mem_swap_in(struct proc *p)
         return;
     swap_in(p);
 }
+
+/* For the Mac, which checks what programs do with memory (host/guard.c there): where all that it needs is.
+ * The order is that of its enum. */
+#define AT(s, m) ((long)&((struct s *)0)->m)
+long *mem_guard(void)
+{
+    static struct mregion **arenas[3] = { &st_arena, &tt_arena, &hi_arena };
+    static long t[17];
+
+    t[0] = 1;
+    t[1] = (long)&curproc;
+    t[2] = (long)&proclist;
+    t[3] = AT(proc, tk);
+    t[4] = AT(proc, tgid);
+    t[5] = AT(proc, name);
+    t[6] = AT(proc, gnext);
+    t[7] = AT(task, mem);
+    t[8] = AT(task, nmem);
+    t[9] = AT(mregion, base);
+    t[10] = AT(mregion, len);
+    t[11] = AT(mregion, flags);
+    t[12] = AT(mregion, prot);
+    t[13] = AT(mregion, next);
+    t[14] = (long)arenas;
+    t[15] = AT(proc, vfork_parent);
+    t[16] = AT(task, kin);
+    return t;
+}

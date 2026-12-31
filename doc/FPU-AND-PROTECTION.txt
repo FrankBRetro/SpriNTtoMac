@@ -58,3 +58,17 @@ STEPS
 6. faults end the program; the switch per program
 
 1 and 2 do not depend on 3 to 6.
+
+
+WHERE WE ARE
+31 December 2026: the rules, and the log (the first half of step 5, before steps 3 and 4).
+- memprot=log, a setting of the machine: host/guard.c looks at each access of a program in user mode, with
+  one processor and without the JIT, and writes one line for each instruction that would be a fault
+- the kernel only says where its list of memory is (mem_guard() in kernel/mem.c), so nothing is
+  told twice.  A program's memory changes only in system calls: what was allowed holds until the next one
+- what counts as its own: its memory; that of its parent after Pvfork(), with Pexec(4) and (104), and if its
+  code lies there; what is for all; what SpriNT does not manage (ROM, TOS)
+- kernel/tests/protest.c: each kind of access, with what is expected
+- result: the system, 28 of our programs and 9 demos start and draw without a fault (not used for longer yet).  One was found in all programs made
+  with SpIDE: shel_envrn() gave them a pointer into the AES's own memory.  That is readable now
+To do: programs from other people; buffers in system calls; then the maps for the JIT (3), and faults for real (6).

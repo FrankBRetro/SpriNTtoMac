@@ -68,6 +68,7 @@
 #define TURN     20             /* ticks, if others are waiting for a processor */
 
 #define NF_RUNNING 37
+#define NF_GUARD  80             /* (table) mem_guard(): where the pieces of memory are.  1: somebody looks at them */
 #define NF_WORKED 98            /* (0...) ticks that this processor has drawn for programs, on the Mac */
 #define NF_ON    99             /* (bits) those that are on: only they draw */
 #define NF_HIGH  49              /* (0 or 1) memory beyond 2 GB, that the ROM does not know: where, how much */
@@ -156,6 +157,7 @@ void smp_init(void)
     cookie_set(0x5F5F4E46UL /* __NF */, (ulong)&natfeats);
     /* who is running? For the windows that are layers there (host/layer.c) */
     nf(NF_RUNNING, (long)&curproc, (long)&((struct proc *)0)->tgid);
+    nf(NF_GUARD, (long)mem_guard(), 0);
     sysconf_maxproc = MACPROC;
     if (nf(NF_HIGH, 0, 0))
         m_addalt(nf(NF_HIGH, 0, 0), nf(NF_HIGH, 1, 0));

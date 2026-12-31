@@ -484,6 +484,9 @@ long p_exec(short mode, const char *name, const char *cmd, const char *env)
                   name ? name : curproc->name);
         if (!c)
             return ENSMEM;
+        /* or it runs code of ours, as the AES does it with a basepage from mode 5 or 7 */
+        if (share || (ulong)bp->p_tbase - tpa->base >= tpa->len)
+            c->tk->kin = curproc->tgid;
         if (!share) {
             /* ownership moves to the child */
             mem_detach(curproc, tpa);
@@ -521,6 +524,7 @@ long p_exec(short mode, const char *name, const char *cmd, const char *env)
             }
         }
         curproc->vfork_parent = NULL;
+        curproc->tk->kin = 0;
         spl(sr);
         close_all_fds(curproc, 1);
         sig_newprog(curproc);

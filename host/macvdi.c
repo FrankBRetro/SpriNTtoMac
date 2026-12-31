@@ -27,6 +27,7 @@
 #include "audio.h"
 #include "layer.h"
 #include "live.h"
+#include "guard.h"
 #include "gpu.h"
 #include "gl.h"
 #include "robot.h"
@@ -1286,7 +1287,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	OP o;
 
 	*ret = 0;
-	if (smp_native(what, arg, STMemory_ReadLong(stack + 4), ret))
+	if (smp_native(what, arg, STMemory_ReadLong(stack + 4), ret) || guard_native(what, arg, ret))
 		return true;
 	if (what == 98)                 /* (processor) how long it has drawn for programs, in ticks: crew.h */
 	{
