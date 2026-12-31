@@ -33,6 +33,7 @@
 #include "spread.h"
 #include "usage.h"
 #include "clip.h"
+#include "files.h"
 #include "host.h"
 #include "wall.h"
 
@@ -1209,7 +1210,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	}
 	if (usage_native(what, stack, ret))
 		return true;
-	if (clip_native(what, arg, ret) || robot_native(what, stack, ret))
+	if (files_native(what, stack, ret) || clip_native(what, arg, ret) || robot_native(what, stack, ret))
 		return true;
 	if (what == MV_HIGH)
 	{

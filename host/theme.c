@@ -332,88 +332,275 @@ static void bar_win95(const FRAME *f)
 	}
 }
 
+/*
+ * The Amiga: all of it is made of whole dots, as it was in 640 x 200, where a line was two dots
+ * high.  Its title bars had 19 of them for us; ours are a little higher
+ */
+int theme_wide(int theme, int cell, int gadget)
+{
+	if (theme == T_AMIGA1)                  /* at the left the frame is beside it; the depth has two */
+		return gadget == G_CLOSE ? cell + 4 : gadget == G_DEPTH ? 2 * cell + 5 : cell;
+	if (theme == T_AMIGA3 && gadget == G_CLOSE)
+		return cell * 3 / 4;
+	return cell;
+}
+
+static void dots(double x, double y, double w, double h, uint32_t c)
+{
+	box(x, y, w, h, 0, flat(c));
+}
+
+/* Workbench 1.3: white, blue, nearly black, orange */
+#define A1_WHITE 0xffffff
+#define A1_BLUE  0x0055aa
+#define A1_BLACK 0x000022
+#define A1_ORANGE 0xff8800
+
 static void bar_amiga1(const FRAME *f)
 {
-	uint32_t blue = f->tint && f->active ? f->tint & 0xffffff : 0x0055aa;
-	double x, y, r = f->bar / 2.0 - 4;
-	int i, from, to;
+	uint32_t blue = f->tint && f->active ? f->tint & 0xffffff : A1_BLUE;
+	double h = f->bar, up = floor((h - 17) / 2), x, y;
+	int i, k, from = 4, to = f->tab - 4;
 
-	ground(f, 0, flat(0xffffff));
-	between(f, &from, &to);
-	from = f->to ? f->to + 4 : from + 4;
+	ground(f, 0, flat(A1_WHITE));
+	for (i = 0; i < G_GADGETS; i++)
+	{
+		if (f->x[i] < 0)
+			continue;
+		if (i == G_CLOSE && f->x[i] + theme_wide(f->theme, f->cell, i) + 2 > from)
+			from = f->x[i] + theme_wide(f->theme, f->cell, i) + 2;
+		if (i != G_CLOSE && f->x[i] - 3 < to)
+			to = f->x[i] - 3;
+	}
+	if (f->to && f->to + 4 > from)
+		from = f->to + 4;
 	for (i = 0; i < 2; i++)                 /* it can be dragged by these */
 	{
-		double k, h = f->bar / 8.0;
-
-		y = f->bar * (i ? .60 : .27);
-		if (f->active)
-			box(from, y, to - from - 4, h, 0, flat(blue));
-		for (k = from; !f->active && k < to - 5; k += 2)        /* a ghost */
-			box(k, y, 1, h, 0, flat(blue));
+		y = up + 3 + i * 7;
+		if (f->active && to > from)
+			dots(from, y, to - from, 4, blue);
+		for (k = from; !f->active && k + 2 < to; k += 4)        /* a ghost: every fourth dot is missing */
+		{
+			dots(k, y, 3, 2, blue);
+			dots(k - (k > from ? 2 : 0), y + 2, k > from ? 3 : 1, 2, blue);
+		}
 	}
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		if (!middle(f, i, &x, &y))
+		if (f->x[i] < 0)
 			continue;
-		if (f->down[i])
-			box(f->x[i], 0, f->cell, f->bar, 0, flat(0xff8800));
-		box(f->x[i], 0, 1.5, f->bar, 0, flat(blue));
-		box(f->x[i] + f->cell - 1.5, 0, 1.5, f->bar, 0, flat(blue));
-		if (i == G_DEPTH)
+		x = f->x[i];
+		for (k = 0; k < (i == G_DEPTH ? 2 : 1); k++, x += f->cell)
 		{
-			double a = r * 1.3;
+			/* a gadget that is pressed has all colours the other way round */
+			bool d = k ? f->front : f->down[i];
+			uint32_t w = d ? A1_BLACK : A1_WHITE, b = d ? A1_ORANGE : blue, s = d ? A1_WHITE : A1_BLACK;
+			double q = x + (i == G_CLOSE ? 4 : 0);
 
-			box(x - r, y - r, a, a, 0, flat(0x000022));
-			box(x + r - a, y + r - a, a, a, 0, flat(0xffffff));
-			line(x + r - a, y + r - a, a, a, 0, blue, 1.5);
-			continue;
+			if (d)
+				dots(q, 0, f->cell, h, w);
+			dots(q, 0, 2, h, blue);
+			if (i == G_CLOSE)
+				dots(q + f->cell - 2, 0, 2, h, blue);
+			if (i != G_DEPTH)
+			{
+				line(q + 4, up, 18, 17, 0, b, 2);
+				if (i == G_CLOSE)
+					dots(q + 11, up + 7, 4, 3, s);
+				if (i == G_FULL)
+					dots(q + 4, up, 10, 9, s);
+				if (i == G_ICON)
+					dots(q + 8, up + 10, 8, 3, s);
+			}
+			else if (!k)                    /* to the back: the dark one is in front of it */
+			{
+				line(q + 4, up, 15, 12, 0, b, 2);
+				dots(q + 8, up + 5, 15, 12, s);
+			}
+			else                            /* to the front */
+			{
+				dots(q + 4, up, 15, 12, s);
+				dots(q + 8, up + 3, 15, 14, w);
+				line(q + 8, up + 3, 15, 14, 0, b, 2);
+			}
 		}
-		line(x - r, y - r, 2 * r, 2 * r, 0, blue, 1.5);
-		if (i == G_CLOSE)
-			box(x - 1.75, y - 1.75, 3.5, 3.5, 0, flat(0x000022));
-		if (i == G_FULL)
-			box(x - r, y - r, r + .75, r + .75, 0, flat(0x000022));
-		if (i == G_ICON)
-			box(x - r + 3, y + r - 6, r, 3, 0, flat(0x000022));
+		if (i == G_DEPTH)
+			dots(x, 0, 2, h, blue);
 	}
-	box(0, f->bar - 1, f->tab, 1.5, 0, flat(blue));
 }
 
+/* Workbench 3.1: what is raised is light at the left and at the top, and black at the others */
 static void bar_amiga3(const FRAME *f)
 {
-	uint32_t t = tinted(f, 0x6688bb, 0xaaaaaa);
-	double x, y, r = f->bar / 2.0 - 4.5;
+	uint32_t t = tinted(f, 0x6688bb, 0xaaaaaa), white = f->active ? 0xffffff : t;
+	double h = f->bar, x, y = floor((h - 12) / 2);
 	int i;
 
 	ground(f, 0, flat(t));
-	raised(0, 0, f->tab, f->bar, 0xffffff, 0, 1);
+	dots(0, 0, f->tab, 1, 0xffffff);
+	dots(0, 0, 1, h, 0xffffff);
+	dots(f->tab - 1, 0, 1, h, 0);
+	if (f->part[P_INFO].w || !f->part[P_BODY].w)     /* else the edge of what is below is black */
+		dots(0, h - 1, f->tab, 1, 0);
+	else
+		dots(0, h, f->tab, 1, 0);
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		if (!middle(f, i, &x, &y))
+		double w = theme_wide(f->theme, f->cell, i);
+
+		if (f->x[i] < 0)
 			continue;
+		x = f->x[i];
 		if (f->down[i])
-			box(f->x[i], 1, f->cell, f->bar - 2, 0, flat(mix(t, 0, .35)));
-		raised(f->x[i], 0, f->cell, f->bar, f->down[i] ? 0 : 0xffffff, f->down[i] ? 0xffffff : 0, 1);
+			dots(x, 1, w, h - 2, f->active ? mix(t, 0, .3) : mix(t, 0, .15));
+		if (x > 0)
+		{
+			dots(x - 1, 1, 1, h - 1, 0);
+			dots(x, 1, 1, h - 2, f->down[i] ? 0 : 0xffffff);
+		}
+		if (x + w < f->tab)
+		{
+			dots(x + w - 1, 1, 1, h - 1, f->down[i] ? 0xffffff : 0);
+			dots(x + w, 1, 1, h - 2, 0xffffff);
+		}
 		if (i == G_CLOSE)
 		{
-			box(x - 2.5, y - r + .5, 5, 2 * r - 1, 0, flat(0xffffff));
-			line(x - 2.5, y - r + .5, 5, 2 * r - 1, 0, 0, 1);
+			x += floor((w - 6) / 2);
+			dots(x, y + 1, 6, 10, 0);
+			dots(x + 1.5, y + 2.5, 3, 7, white);
+			continue;
 		}
+		x += floor((w - 14) / 2);
 		if (i == G_FULL)
 		{
-			line(x - r, y - r, 2 * r, 2 * r, 0, 0, 1);
-			box(x - r, y - r, r + .5, r + .5, 0, flat(0xffffff));
-			line(x - r, y - r, r + .5, r + .5, 0, 0, 1);
+			line(x, y, 14, 12, 0, 0, 2);
+			dots(x, y, 8, 7, 0);
+			dots(x + 2, y + 2, 4, 3, white);
 		}
 		if (i == G_ICON)
 		{
-			line(x - r, y - r, 2 * r, 2 * r, 0, 0, 1);
-			box(x - r + 1.5, y + r - 6, r + 1, 4.5, 0, flat(0xffffff));
-			line(x - r + 1.5, y + r - 6, r + 1, 4.5, 0, 0, 1);
+			line(x, y, 14, 12, 0, 0, 2);
+			dots(x + 3, y + 6, 6, 3, white);
 		}
-		if (i == G_DEPTH)
-			two(x, y, r, 0, t, 0xffffff, 1, 0);
+		if (i == G_DEPTH)                       /* the one behind is grey, the one in front white */
+		{
+			dots(x - 1, y, 12, 8, 0);
+			dots(x + .5, y + 1.5, 9, 5, 0xaaaaaa);
+			dots(x + 3, y + 4, 12, 8, 0);
+			dots(x + 4.5, y + 5.5, 9, 5, white);
+		}
 	}
+}
+
+/* what is around the work area: strips that are raised, and the bars are in them */
+static void around_amiga(const FRAME *f, uint32_t t)
+{
+	const PLACE *b = &f->part[P_BODY], *v = &f->part[P_VBAR], *u = &f->part[P_HBAR];
+	double w = f->w, h = f->h, x2 = v->w ? v->x : b->x + b->w - 1, y2 = u->w ? u->y : b->y + b->h - 1;
+
+	dots(0, f->bar, w, h - f->bar, t);
+	if (f->theme == T_AMIGA1)               /* white all over; the line is only seen where a program is white, too */
+	{
+		line(b->x, b->y, x2 + 1 - b->x, y2 + 1 - b->y, 0, A1_BLUE, 1);
+		return;
+	}
+	dots(0, f->bar, 1, h - f->bar, 0xffffff);
+	dots(b->x, b->y, 1, y2 - b->y, 0);
+	dots(b->x, b->y, b->w, 1, 0);
+	dots(x2, b->y + 1, 1, h - b->y - 1, 0xffffff);
+	dots(b->x, y2, w - b->x, 1, 0xffffff);
+	dots(w - 1, f->bar, 1, h - f->bar, 0);
+	dots(0, h - 1, w, 1, 0);
+	if (!f->bar)
+		dots(0, 0, w, 1, 0xffffff);
+}
+
+/* the arrows of 1.3: x, y, w, h of what each one is made of, from the corner of 14 x 11 or 11 x 13 */
+static void arrow_amiga1(double x, double y, int way, uint32_t c)
+{
+	static const signed char up[6][4] = { { 6, 0, 2, 11 }, { 4, 0, 6, 2 }, { 2, 2, 2, 2 }, { 10, 2, 2, 2 }, { 0, 4, 2, 1 }, { 12, 4, 2, 1 } };
+	static const signed char left[6][4] = { { 0, 5, 11, 2 }, { 0, 3, 2, 6 }, { 1, 2, 3, 1 }, { 1, 9, 3, 2 }, { 3, 0, 3, 2 }, { 3, 11, 3, 2 } };
+	int i;
+
+	for (i = 0; i < 6; i++)
+	{
+		const signed char *p = way < 2 ? up[i] : left[i];
+
+		dots(way == 3 ? x + 11 - p[0] - p[2] : x + p[0], way == 1 ? y + 11 - p[1] - p[3] : y + p[1], p[2], p[3], c);
+	}
+}
+
+/* a bar, first: as in the parts */
+static void scroll_amiga(const FRAME *f, int first, bool across)
+{
+	const PLACE *b = &f->part[first], *t = &f->part[first + 3];
+	uint32_t c = f->theme == T_AMIGA1 ? A1_WHITE : tinted(f, 0x6688bb, 0xaaaaaa);
+	double wide = across ? b->h : b->w, x, y, w, h;
+	int i;
+
+	if (!b->w)
+		return;
+	for (i = 0; i < 2; i++)
+	{
+		const PLACE *a = &f->part[first + 1 + i];
+		int way = (across ? 2 : 0) + i;
+
+		if (!a->w)
+			continue;
+		/* the AES leaves room around each */
+		x = across ? a->x - 2 : b->x;
+		y = across ? b->y : a->y - 2;
+		w = across ? a->w + 4 : b->w;
+		h = across ? b->h : a->h + 4;
+		if (f->theme == T_AMIGA1)
+		{
+			if (f->arrow[way])
+				dots(x, y, w, h, A1_BLACK);
+			if (across)
+				arrow_amiga1(x + floor((w - 11) / 2), y + floor((h - 13) / 2), way, f->arrow[way] ? A1_ORANGE : A1_BLUE);
+			else
+				arrow_amiga1(x + floor((w - 14) / 2), y + floor((h - 11) / 2), way, f->arrow[way] ? A1_ORANGE : A1_BLUE);
+			continue;
+		}
+		dots(x, y, w, h, f->arrow[way] ? mix(c, 0, .3) : c);
+		raised(x, y, w, h, f->arrow[way] ? 0 : 0xffffff, f->arrow[way] ? 0xffffff : 0, 1);
+		x += w / 2;
+		y += h / 2;
+		stroke(0, 2.6, false, way == 0 ? "M%.2f %.2fl4.5 -7.5 4.5 7.5" : way == 1 ? "M%.2f %.2fl4.5 7.5 4.5 -7.5" : way == 2 ? "M%.2f %.2fl-7.5 4.5 7.5 4.5" : "M%.2f %.2fl7.5 4.5 -7.5 4.5",
+		       way < 2 ? x - 4.5 : way == 2 ? x + 3.5 : x - 3.5, way == 0 ? y + 4.5 : way == 1 ? y - 4 : y - 4.5);
+	}
+	if (!t->w)
+		return;
+	x = across ? t->x - 1 : b->x + 2;
+	y = across ? b->y + 2 : t->y - 1;
+	w = across ? t->w + 2 : wide - 4;
+	h = across ? wide - 4 : t->h + 2;
+	if (f->theme == T_AMIGA1)
+	{
+		line(x, y, w, h, 0, A1_BLUE, 2);
+		return;
+	}
+	raised(x + 1, y + 1, w - 2, h - 2, 0xffffff, 0, 1);
+}
+
+static void sizer_amiga(const FRAME *f)
+{
+	const PLACE *s = &f->part[P_SIZER], *v = &f->part[P_VBAR], *u = &f->part[P_HBAR];
+	double x = v->w ? v->x : s->x - 2, y = u->w ? u->y : s->y - 2, w = f->w - x, h = f->h - y;
+
+	if (!s->w)
+		return;
+	if (f->theme == T_AMIGA1)
+	{
+		line(x + 2, y + 2, 6, 5, 0, A1_BLUE, 2);
+		dots(x + 6, y + 5, 9, 10, A1_WHITE);
+		line(x + 6, y + 5, 9, 10, 0, A1_BLUE, 2);
+		return;
+	}
+	dots(x, y, w, h, tinted(f, 0x6688bb, 0xaaaaaa));
+	raised(x, y, w, h, 0xffffff, 0, 1);
+	fill(0, "M%.2f %.2fV%.2fH%.2fz", x + w - 4, y + 3.5, y + h - 4, x + 3.5);
+	fill(f->active ? 0xffffff : 0xaaaaaa, "M%.2f %.2fV%.2fH%.2fz", x + w - 5.5, y + 7, y + h - 5.5, x + 7);
 }
 
 static void bar_classic(const FRAME *f)
@@ -648,9 +835,9 @@ static const LOOK looks[THEMES] =
 	  0xf4f4f4, 0xd0d0d0, 0xffffff, 0x8a8a8a, 0x707070, FLAT, 0, 3, 0x000000, 0x505050 },
 	{ bar_win95, 0, 0, 0x202020, 0x606060, 1, .26, 0xc0c0c0, 0xc0c0c0, 0x000000, 0xdfdfdf, 0xdfdfdf, 0xc0c0c0, 0xc0c0c0,
 	  0xc0c0c0, 0xc0c0c0, 0xffffff, 0x404040, 0x000000, DOUBLE, 0, 0, 0xffffff, 0xd0d0d0 },
-	{ bar_amiga1, 0, 0, 0x0055aa, 0x0055aa, 1, .22, 0xffffff, 0xffffff, 0x0055aa, 0x0055aa, 0x0055aa, 0xffffff, 0xffffff,
+	{ bar_amiga1, 0, 0, 0x0055aa, 0x0055aa, 0, 0, 0x0055aa, 0x0055aa, 0xffffff, 0x0055aa, 0x0055aa, 0xffffff, 0xffffff,
 	  0xffffff, 0xffffff, 0x0055aa, 0x0055aa, 0x0055aa, FLAT, 0, 0, 0x0055aa, 0x0055aa },
-	{ bar_amiga3, 0, 0, 0x000000, 0x303030, 1, .24, 0xaaaaaa, 0xaaaaaa, 0x000000, 0x8c8c8c, 0x9c9c9c, 0xaaaaaa, 0xaaaaaa,
+	{ bar_amiga3, 0, 0, 0x000000, 0x000000, 0, 0, 0xaaaaaa, 0xaaaaaa, 0x000000, 0x8c8c8c, 0x9c9c9c, 0xaaaaaa, 0xaaaaaa,
 	  0x6688bb, 0x6688bb, 0xffffff, 0x000000, 0x000000, RAISED, 0, 0, 0x000000, 0x000000 },
 	{ bar_classic, 0, 0, 0x000000, 0x707070, 1, .2, 0xffffff, 0xffffff, 0x000000, 0xc8c8c8, 0xc8c8c8, 0xffffff, 0xffffff,
 	  0xffffff, 0xffffff, 0x000000, 0x000000, 0x000000, FLAT, 0, 0, 0x000000, 0x888888 },
@@ -690,15 +877,21 @@ static void arrow(double cx, double cy, double r, int way, uint32_t c)
 	fill(c, "M%.2f %.2fL%.2f %.2fL%.2f %.2fz", cx + t[0] * u, cy + t[1] * v, cx + t[2] * u, cy + t[3] * v, cx + t[4] * u, cy + t[5] * v);
 }
 
-static void scroll(const FRAME *f, const LOOK *l, int first, bool across, uint32_t edge)
+static void scroll(const FRAME *f, const LOOK *normal, int first, bool across, uint32_t edge)
 {
+	const LOOK *l = normal;
+	LOOK in = *l;                   /* an arrow that is pressed */
 	const PLACE *b = &f->part[first], *t = &f->part[first + 3], *a;
-	bool on = f->active || f->theme == T_AMIGA1;
+	bool on = f->active;
 	uint32_t sign = f->active ? l->sign : mix(l->sign, l->button2, .6), c1 = l->thumb, c2 = l->thumb2;
 	/* side by side with the outline of the window */
 	double x = b->x, y = b->y, w = b->w, h = b->h, d, cx, cy;
 	int i;
 
+	in.light = l->shadow;
+	in.shadow = l->light;
+	in.button = mix(l->button, 0, .28);
+	in.button2 = mix(l->button2, 0, .16);
 	if (!b->w)
 		return;
 	/* the slider runs across: light and shade go the other way */
@@ -711,6 +904,7 @@ static void scroll(const FRAME *f, const LOOK *l, int first, bool across, uint32
 		a = &f->part[first + i];
 		if (!a->w)
 			continue;
+		l = f->arrow[(across ? 2 : 0) + i - 1] ? &in : normal;
 		x = across ? a->x - 1 : b->x;
 		y = across ? b->y : a->y - 1;
 		w = across ? a->w + 2 : b->w;
@@ -734,7 +928,7 @@ static void scroll(const FRAME *f, const LOOK *l, int first, bool across, uint32
 		cy = y + h / 2;
 		if (l->made == PILL)
 		{
-			box(x, y, w, h, 0, shade3(0xffffff, 0xececec, 50, 0xffffff, !across));
+			box(x, y, w, h, 0, l == &in ? flat(0xc8d8f0) : shade3(0xffffff, 0xececec, 50, 0xffffff, !across));
 			box(across ? i == 1 ? x + w - .7 : x : x, across ? y : i == 1 ? y + h - .7 : y, across ? .7 : w, across ? h : .7, 0, flat(0xb4b4b4));
 		}
 		else
@@ -742,16 +936,6 @@ static void scroll(const FRAME *f, const LOOK *l, int first, bool across, uint32
 		if (f->theme == T_CLASSIC)
 			stroke(sign, 1, false, across ? i == 1 ? "M%.2f %.2fl5 -5v3h4v4h-4v3z" : "M%.2f %.2fl-5 -5v3h-4v4h4v3z" : i == 1 ? "M%.2f %.2fl5 5h-3v4h-4v-4h-3z" : "M%.2f %.2fl5 -5h-3v-4h-4v4h-3z",
 			       across ? i == 1 ? cx - 4.5 : cx + 4.5 : cx, across ? cy : i == 1 ? cy - 4.5 : cy + 4.5);
-		else if (f->theme == T_AMIGA3)  /* thin ones */
-			stroke(0, 1.3, false, across ? i == 1 ? "M%.2f %.2fl-4 4 4 4" : "M%.2f %.2fl4 4-4 4" : i == 1 ? "M%.2f %.2fl4-4 4 4" : "M%.2f %.2fl4 4 4-4",
-			       across ? i == 1 ? cx + 2 : cx - 2 : cx - 4, across ? cy - 4 : i == 1 ? cy + 2 : cy - 2);
-		else if (f->theme == T_AMIGA1)  /* with a stem */
-		{
-			double u = across ? i == 1 ? -4.5 : 4.5 : 0, q = across ? 0 : i == 1 ? -4.5 : 4.5, m = across ? i == 1 ? 4 : -4 : 0, n = across ? 0 : i == 1 ? 4 : -4;
-
-			stroke(sign, 1.4, false, "M%.2f %.2fL%.2f %.2fL%.2f %.2fM%.2f %.2fL%.2f %.2f", cx + u + (across ? m : -4), cy + q + (across ? -4 : n), cx + u, cy + q,
-			       cx + u + (across ? m : 4), cy + q + (across ? 4 : n), cx + u, cy + q, cx - u, cy - q);
-		}
 		else if (f->theme == T_RISCOS)  /* they stand out */
 		{
 			arrow(cx + .8, cy + .8, 5.4, (across ? 2 : 0) + i - 1, 0x808080);
@@ -761,6 +945,7 @@ static void scroll(const FRAME *f, const LOOK *l, int first, bool across, uint32
 		else
 			arrow(cx, cy, (across ? h : w) < 18 ? 3.2 : 3.7, (across ? 2 : 0) + i - 1, sign);
 	}
+	l = normal;
 	if (t->w)
 	{
 		x = across ? t->x - 1 : b->x;
@@ -787,10 +972,7 @@ static void scroll(const FRAME *f, const LOOK *l, int first, bool across, uint32
 			part(x + (across ? 4 : 2), y + (across ? 2 : 4), across ? w - 8 : w * .28, across ? h * .28 : h - 8, 2, 0xffffff, .7);
 			return;
 		}
-		if (f->theme == T_AMIGA1)
-			made(l, x + 3, y + 3, w - 6, h - 6, 0, c1, c2, !across, edge);
-		else
-			made(l, x, y, w, h, l->thumb_round, c1, c2, !across, edge);
+		made(l, x, y, w, h, l->thumb_round, c1, c2, !across, edge);
 		cx = x + w / 2;
 		cy = y + h / 2;
 		if (l->grip == 1 && f->active && (across ? w : h) > 24)
@@ -834,7 +1016,7 @@ static void sizer(const FRAME *f, const LOOK *l, uint32_t edge)
 		box(x, y, w, h, 0, flat(0xf4f4f4));
 	else
 		made(l, x, y, w, h, 0, mix(l->button, l->button2, .5), l->button2, false, edge);
-	if (f->theme == T_CLASSIC || f->theme == T_AMIGA1)
+	if (f->theme == T_CLASSIC)
 	{
 		line(x + 3, y + 3, w * .35, h * .35, 0, c, 1);
 		line(x + 6, y + 6, w - 9, h - 9, 0, c, 1);
@@ -905,13 +1087,10 @@ void theme_frame(const FRAME *f, int x, int y, SHAPE_OUT *o)
 	const LOOK *l = &look;
 	const PLACE *i = &f->part[P_INFO], *b = &f->part[P_BODY];
 	uint32_t edge = f->active ? l->edge : l->edge_off, inner = mix(edge, l->button2, f->theme == T_AQUA ? .5 : .25);
+	bool amiga = f->theme == T_AMIGA1 || f->theme == T_AMIGA3;
 
 	if (f->theme == T_AMIGA3)               /* all of its frame is blue while it is the active one */
-	{
-		look.button = look.button2 = look.thumb = look.thumb2 = tinted(f, 0x6688bb, 0xaaaaaa);
-		look.way = look.way2 = mix(look.button, 0, .3);
-		look.info = look.info2 = look.button;
-	}
+		look.info = look.info2 = tinted(f, 0x6688bb, 0xaaaaaa);
 	if (l->dark > 0)
 		shadow(f, l, x, y, o);
 	used = 0;
@@ -925,10 +1104,8 @@ void theme_frame(const FRAME *f, int x, int y, SHAPE_OUT *o)
 			around(f, f->active ? 0xd8d8d8 : 0xe4e4e4, 0xffffff, 0x9c9c9c, mix(edge, 0xd8d8d8, .2));
 		if (f->theme == T_WIN95)
 			around(f, 0xc0c0c0, 0xffffff, 0x808080, 0x303030);
-		if (f->theme == T_AMIGA1)
-			around(f, 0xffffff, 0xffffff, 0xffffff, 0x0055aa);
-		if (f->theme == T_AMIGA3)
-			around(f, tinted(f, 0x6688bb, 0xaaaaaa), 0xffffff, tinted(f, 0x6688bb, 0xaaaaaa), 0x000000);
+		if (amiga)
+			around_amiga(f, f->theme == T_AMIGA1 ? A1_WHITE : tinted(f, 0x6688bb, 0xaaaaaa));
 		if (f->theme == T_PLATINUM)
 			around(f, f->active ? 0xcccccc : 0xdddddd, 0xffffff, f->active ? 0x999999 : 0xbbbbbb, edge);
 	}
@@ -937,6 +1114,21 @@ void theme_frame(const FRAME *f, int x, int y, SHAPE_OUT *o)
 		box(i->x, i->y, i->w, i->h + 1, 0, l->info == l->info2 ? flat(l->info) : shade(l->info, l->info2, false));
 		if (f->theme == T_AQUA)
 			pins(1, i->y, f->w - 2, i->h);
+	}
+	if (amiga)
+	{
+		scroll_amiga(f, P_VBAR, false);
+		scroll_amiga(f, P_HBAR, true);
+		sizer_amiga(f);
+		if (i->w && b->w)               /* around the line for information */
+		{
+			if (f->theme == T_AMIGA1)       /* blue as the inside, and its frame goes on */
+				dots(f->w - 4, i->y, 4, i->h + 1, A1_WHITE);
+			else
+				dots(f->w - 1, i->y, 1, i->h + 1, 0);
+			dots(b->x, b->y, f->theme == T_AMIGA1 ? (f->part[P_VBAR].w ? f->part[P_VBAR].x : f->w - 4) - b->x : b->w, 1, f->theme == T_AMIGA1 ? A1_BLUE : 0);
+		}
+		goto done;
 	}
 	/* a line between that and the work area */
 	if (b->w)
@@ -950,6 +1142,7 @@ void theme_frame(const FRAME *f, int x, int y, SHAPE_OUT *o)
 		box(b->x, f->part[P_HBAR].y, b->w, 1, 0, flat(inner));
 	sizer(f, l, inner);
 	outline(f, l->round, l->below, edge, l->thick);
+done:
 	add("</svg>");
 	shape_tint(0, 0);
 	shape_svg(text, used, x, y, f->w, f->h, 0, 1, o);
@@ -960,7 +1153,7 @@ void theme_ink(const FRAME *f, uint32_t *name, uint32_t *info)
 	const LOOK *l = &looks[f->theme > 0 && f->theme < THEMES ? f->theme : T_HAIKU];
 
 	*name = f->active ? l->ink : l->ink_off;
-	*info = f->active ? l->info_ink : mix(l->info_ink, l->info, .4);
+	*info = f->active || f->theme == T_AMIGA1 || f->theme == T_AMIGA3 ? l->info_ink : mix(l->info_ink, l->info, .4);
 }
 
 bool theme_ghost(const FRAME *f, int x, int y)

@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include "../host/clip.h"
+#include "../host/files.h"
 #include "../host/host.h"
 #include "../host/atari.h"
 #include "../host/smp.h"
@@ -159,6 +160,9 @@ static void *speaker(void *none)
 	return NULL;
 }
 
+static const char *on_mac;              /* step f: the Mac's clipboard */
+static bool ours;
+
 static void run(int n)
 {
 	static int16_t s[2048 * 2];
@@ -173,6 +177,13 @@ static void run(int n)
 			exit(0);
 		}
 		host_frame();
+		if (files_wanted())
+		{
+			if (ours)
+				files_still_ours();
+			else
+				files_from_mac((char *const *)&on_mac, on_mac != NULL);
+		}
 		r = (int)(host_sound_rate() / host_rate());
 		host_sound(s, r < 2048 ? r : 2048);
 		through(s, r < 2048 ? r : 2048);
@@ -421,6 +432,17 @@ int main(int argc, char **argv)
 			}
 			break;
 		case 'y': clip_type(a + 1); break;
+		case 'f':                       /* a file on the Mac's clipboard; f alone: none; f+: what the desktop has put there */
+		{
+			char **l = files_to_mac();
+			int n;
+
+			for (n = 0; l && l[n]; n++)
+				printf("to the Mac: %s\n", l[n]);
+			on_mac = a[1] && a[1] != '+' ? a + 1 : NULL;
+			ours = a[1] == '+';
+			break;
+		}
 		case 'Y': clip_put(host_setting("drive"), a + 1); break;
 		case 'q': { char *c; clip_changed(host_setting("drive")); c = clip_changed(host_setting("drive")); printf("clipboard: %s\n", c ? c : "-"); free(c); break; }
 		case 'W': host_small_toggle(); run(2); break;

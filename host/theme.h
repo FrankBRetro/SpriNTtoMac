@@ -33,6 +33,8 @@ typedef struct
 	int cell;                       /* how wide a gadget's place is */
 	int x[G_GADGETS];               /* where each one is, -1: there is none */
 	bool down[G_GADGETS];           /* pressed */
+	bool front;                     /* the Amiga's 1.3: the other half of the depth is */
+	bool arrow[4];                  /* up, down, left, right: they are */
 	int from, to;                   /* where its name is; to 0: there is none */
 	PLACE part[P_PARTS];
 } FRAME;
@@ -41,6 +43,9 @@ typedef struct
 #define THEME_LEFT  14
 #define THEME_ABOVE 8
 #define THEME_BELOW 20
+
+/* how wide the place of one is: as in the AES, title_wide() */
+int theme_wide(int theme, int cell, int gadget);
 
 /* paints it; x, y: where the corner of the window is for o.  The names are not in it */
 void theme_frame(const FRAME *f, int x, int y, SHAPE_OUT *o);

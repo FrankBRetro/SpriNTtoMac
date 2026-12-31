@@ -387,19 +387,12 @@ static void name_83(const char *host, char *to)
 	strcpy(to + n, dot ? dot : "");
 }
 
-/* for Dreaddir(): at most GEMDOS_LONGEST bytes.  8.3 names are in capitals, as ever, if they are not Mixed */
+/* for Dreaddir(): at most GEMDOS_LONGEST bytes; as the Mac has it, so that a copy has the same name */
 static void name_long(const char *host, char *to)
 {
 	char atari[FILENAME_MAX], s[FILENAME_MAX];
-	int i, kind = name_kind(host, atari, s);
-	bool small = false, capital = false;
 
-	for (i = 0; atari[i]; i++)
-	{
-		small |= islower((unsigned char)atari[i]) != 0;
-		capital |= isupper((unsigned char)atari[i]) != 0;
-	}
-	if (kind == 1 || (kind == 2 && small && capital))
+	if (name_kind(host, atari, s))
 		strcpy(to, atari);
 	else
 		name_83(host, to);
@@ -1958,6 +1951,16 @@ static uint32_t errno2gemdos(const int error, const etype_t etype)
 	}
 }
 
+/* SpriNTtoMac: is that in C:\\CLIPBRD\\FILES?  The Mac's files that are being pasted are there as links
+ * (host/files.c), so nothing may be deleted or changed there.  Reading is all */
+static bool GemDOS_Guarded(const char *host)
+{
+	const char *root = emudrives && emudrives[0] ? emudrives[0]->hd_emulation_dir : NULL;
+	size_t n = root ? strlen(root) : 0;
+
+	return n && !strncmp(host, root, n) && !strncasecmp(host + n + (host[n] == PATHSEP), "CLIPBRD/FILES/", 14);
+}
+
 /*-----------------------------------------------------------------------*/
 /**
  * GEMDOS MkDir
@@ -2007,6 +2010,12 @@ static bool GemDOS_MkDir(uint32_t Params)
 	/* Copy old directory, as if calls fails keep this one */
 	GemDOS_CreateHardDriveFileName(Drive, pDirName, psDirPath, FILENAME_MAX);
 	
+	if (GemDOS_Guarded(psDirPath))
+	{
+		free(psDirPath);
+		Regs[REG_D0] = GEMDOS_EACCDN;
+		return true;
+	}
 	/* Attempt to make directory */
 	if (mkdir(psDirPath, 0755) == 0)
 		Regs[REG_D0] = GEMDOS_EOK;
@@ -2065,6 +2074,12 @@ static bool GemDOS_RmDir(uint32_t Params)
 	/* Copy old directory, as if calls fails keep this one */
 	GemDOS_CreateHardDriveFileName(Drive, pDirName, psDirPath, FILENAME_MAX);
 
+	if (GemDOS_Guarded(psDirPath))
+	{
+		free(psDirPath);
+		Regs[REG_D0] = GEMDOS_EACCDN;
+		return true;
+	}
 	/* Attempt to remove directory */
 	if (rmdir(psDirPath) == 0)
 		Regs[REG_D0] = GEMDOS_EOK;
@@ -2237,6 +2252,12 @@ static bool GemDOS_Create(uint32_t Params)
 	GemDOS_CreateHardDriveFileName(Drive, pszFileName,
 	                            szActualFileName, sizeof(szActualFileName));
 
+	if (GemDOS_Guarded(szActualFileName))
+	{
+		Regs[REG_D0] = GEMDOS_EACCDN;
+		return true;
+	}
+
 	/* Find slot to store file handle, as need to return WORD handle for ST */
 	Index = GemDOS_FindFreeFileHandle();
 	if (Index == -1)
@@ -2407,7 +2428,7 @@ static bool GemDOS_Open(uint32_t Params)
 		 * needlessly requests write access, but file is
 		 * on read-only media (like CD/DVD).
 		 */
-		if (ConfigureParams.HardDisk.nWriteProtection == WRITEPROT_ON ||
+		if (ConfigureParams.HardDisk.nWriteProtection == WRITEPROT_ON || GemDOS_Guarded(szActualFileName) ||
 		    (access(szActualFileName, F_OK) == 0 &&
 		     access(szActualFileName, W_OK) != 0))
 		{
@@ -2808,6 +2829,12 @@ static bool GemDOS_FDelete(uint32_t Params)
 	/* And convert to hard drive filename */
 	GemDOS_CreateHardDriveFileName(Drive, pszFileName, psActualFileName, FILENAME_MAX);
 
+	if (GemDOS_Guarded(psActualFileName))
+	{
+		free(psActualFileName);
+		Regs[REG_D0] = GEMDOS_EACCDN;
+		return true;
+	}
 	/* Now delete file?? */
 	if (unlink(psActualFileName) == 0)
 		Regs[REG_D0] = GEMDOS_EOK;          /* OK */
@@ -2996,7 +3023,7 @@ static bool GemDOS_Fattrib(uint32_t Params)
 	}
 
 	/* prevent modifying access rights both on write & auto-protected devices */
-	if (ConfigureParams.HardDisk.nWriteProtection != WRITEPROT_OFF)
+	if (ConfigureParams.HardDisk.nWriteProtection != WRITEPROT_OFF || GemDOS_Guarded(sActualFileName))
 	{
 		Log_Printf(LOG_WARN, "PREVENTED: GEMDOS Fattrib(\"%s\",...)\n", psFileName);
 		Regs[REG_D0] = GEMDOS_EWRPRO;
@@ -3837,6 +3864,11 @@ static bool GemDOS_Rename(uint32_t Params)
 	GemDOS_CreateHardDriveFileName(OldDrive, pszOldFileName,
 		              szOldActualFileName, sizeof(szOldActualFileName));
 
+	if (GemDOS_Guarded(szOldActualFileName) || GemDOS_Guarded(szNewActualFileName))
+	{
+		Regs[REG_D0] = GEMDOS_EACCDN;
+		return true;
+	}
 	/* SpriNTtoMac: only other capitals? Then that is what is wanted */
 	if (GemDOS_LongNames && !strcmp(szOldActualFileName, szNewActualFileName))
 	{

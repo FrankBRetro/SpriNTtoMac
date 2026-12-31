@@ -2723,7 +2723,8 @@ static void strip_done(LAYER *t)
 static FRAMED *frame_of(const SCREEN *s, const LAYER *l)
 {
 	FRAMED *f = framed_of(s->base, l->id, false);
-	int i, k, x, y, n, skip, base, info, w = l->w - 2, h = l->h - 2;      /* without the AES's shadow */
+	int i, k, x, y, wide, skip, pressed = l->theme >> 11 & 15, base, info, w = l->w - 2, h = l->h - 2;   /* without the AES's shadow */
+	bool left;
 	const PLACE *v, *u, *line, *body;
 	FRAME b;
 	uint64_t key = 14695981039346656037u;
@@ -2741,6 +2742,9 @@ static FRAMED *frame_of(const SCREEN *s, const LAYER *l)
 	b.tab = l->tw > 0 && l->tw < w ? l->tw : w;
 	b.tint = l->tint;
 	b.cell = l->cell;
+	b.front = pressed == 5;
+	for (i = 0; i < 4; i++)
+		b.arrow[i] = pressed == 6 + i;
 	memcpy(b.part, f->part, sizeof(b.part));
 	v = &b.part[P_VBAR];
 	u = &b.part[P_HBAR];
@@ -2750,26 +2754,21 @@ static FRAMED *frame_of(const SCREEN *s, const LAYER *l)
 	if (!body->w || body->x + body->w > w + 2 || body->y + body->h > h + 2 || body->x + body->w < w - 12 || (v->w && v->x + v->w > w + 2) || (u->w && u->y + u->h > h + 2) || (v->w && v->x < 8) || (u->w && u->y < 8))
 		return NULL;
 	base = ground_light(l, 2, b.bar - 2, b.tab);
-	skip = b.theme == T_WIN95 || b.theme == T_AMIGA1 || b.theme == T_AMIGA3 ? 6 : 3;   /* behind the edge of the AES's own bar */
+	skip = b.theme == T_AMIGA3 ? 10 : b.theme == T_WIN95 || b.theme == T_AMIGA1 ? 6 : 3;   /* behind the edge of the AES's own bar */
 	b.from = skip;
 	x = b.tab - 3;
 	for (i = 0; i < G_GADGETS; i++)
 	{
-		b.x[i] = b.bar && l->at[i] >= 0 && l->at[i] + l->cell <= b.tab ? l->at[i] : -1;
+		b.x[i] = b.bar && l->at[i] >= 0 && l->at[i] + theme_wide(b.theme, l->cell, i) <= b.tab ? l->at[i] : -1;
 		if (b.x[i] < 0)
 			continue;
-		if (b.x[i] < b.tab / 2 && b.x[i] + l->cell + skip > b.from)
-			b.from = b.x[i] + l->cell + skip;
-		if (b.x[i] >= b.tab / 2 && b.x[i] - 3 < x)
+		wide = theme_wide(b.theme, l->cell, i);
+		left = b.theme == T_AMIGA1 || b.theme == T_AMIGA3 ? i == G_CLOSE : b.x[i] < b.tab / 2;
+		if (left && b.x[i] + wide + skip > b.from)
+			b.from = b.x[i] + wide + skip;
+		if (!left && b.x[i] - 3 < x)
 			x = b.x[i] - 3;
-		n = 0;                          /* when it is pressed the AES draws it in black */
-		for (y = 5; y < b.bar - 5; y++)
-			for (k = 5; k < l->cell - 5; k++)
-			{
-				p = layer_pixel(l, l->x + b.x[i] + k, l->y + y);
-				n += light((uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]) < base * 3 / 4;
-			}
-		b.down[i] = n * 5 > (b.bar - 10) * (l->cell - 10) * 3;
+		b.down[i] = pressed == i + 1;
 	}
 	b.to = x;
 	/* only where there is a name */

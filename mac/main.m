@@ -15,6 +15,7 @@
 #include <IOKit/ps/IOPowerSources.h>
 #include "host.h"
 #include "clip.h"
+#include "files.h"
 #include "smp.h"
 #include "guest.h"
 #import "settings.h"
@@ -576,6 +577,8 @@ static bool key_is_down(int st)
 	NSTimer *timer;
 	int ticks;
 	NSInteger fastram;              /* MB, from the next start */
+	NSInteger files_own, files_read;        /* the clipboard, when our desktop has put files there; when we have looked */
+	NSArray<NSURL *> *files_there;
 	NSInteger cpus;                 /* the same */
 	NSString *screen;               /* 1024x768x32, from the next start */
 	NSMenu *screens;
@@ -827,6 +830,7 @@ static NSString *files_in(NSString *p)
 	/* what programs copy is on the Mac's clipboard at once; the other way the user has to
 	 * say so, or macOS asks each time whether we may look */
 	m = [[NSMenu alloc] initWithTitle:@"Edit"];
+	[self add:m title:@"Cut" action:@selector(cutText:) key:@"x"];
 	[self add:m title:@"Copy" action:@selector(copyText:) key:@"c"];
 	[self add:m title:@"Paste" action:@selector(pasteText:) key:@"v"];
 	i = [self add:m title:@"Paste as Keys" action:@selector(pasteKeys:) key:@"v"];
@@ -950,6 +954,7 @@ static NSString *files_in(NSString *p)
 	[self startMachine];
 	mac_sound_start();
 	mac_midi_start();
+	files_own = files_read = -1;
 	timer = [NSTimer timerWithTimeInterval:1.0 / 120 target:self selector:@selector(tick:)
 	         userInfo:nil repeats:YES];
 	[NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
@@ -967,6 +972,12 @@ static NSString *files_in(NSString *p)
 	[view checkKeys];
 	if (ticks % 60 == 30)
 		[self watchClipboard];
+	if (ticks % 12 == 0)
+	{
+		[self writeFiles];
+		if (files_wanted())
+			[self readFiles];
+	}
 	if (ticks % 1200 == 0)
 	{
 		/* on battery the live picture of the desktop moves more slowly */
@@ -1043,13 +1054,84 @@ static NSString *files_in(NSString *p)
 	host_key(0x1d, false);
 }
 
+/* Control-X */
+- (void)cutText:(id)s
+{
+	(void)s;
+	host_keys_up();
+	host_key(0x1d, true);
+	host_key(0x2d, true);
+	host_key(0x2d, false);
+	host_key(0x1d, false);
+}
+
+/* ---- files, for the desktop: host/files.c ---- */
+
+/* the files on the Mac's clipboard; only when the user wants to paste, or macOS asks why we look */
+- (void)readFiles
+{
+	NSPasteboard *b = NSPasteboard.generalPasteboard;
+	NSArray<NSURL *> *u;
+	char **path;
+	int n = 0;
+
+	if (b.changeCount == files_own)
+	{
+		files_still_ours();
+		return;
+	}
+	if (b.changeCount == files_read)        /* it was read for this one: Command-V */
+		u = files_there;
+	else
+		u = [b readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+	files_there = u;
+	files_read = b.changeCount;
+	path = calloc(u.count + 1, sizeof(char *));
+	for (NSURL *one in u)
+		if (path && one.path.length)
+			path[n++] = strdup(one.path.fileSystemRepresentation);
+	files_from_mac(path, n);
+	while (n)
+		free(path[--n]);
+	free(path);
+}
+
+/* what the desktop has cut or copied: for the Finder */
+- (void)writeFiles
+{
+	char **list = files_to_mac();
+	NSMutableArray<NSURL *> *u = [NSMutableArray new];
+	NSPasteboard *b = NSPasteboard.generalPasteboard;
+	int i;
+
+	if (!list)
+		return;
+	for (i = 0; list[i]; i++)
+	{
+		NSString *p = [NSFileManager.defaultManager stringWithFileSystemRepresentation:list[i] length:strlen(list[i])];
+
+		if (p)
+			[u addObject:[NSURL fileURLWithPath:p]];
+		free(list[i]);
+	}
+	free(list);
+	[b clearContents];
+	[b writeObjects:u];
+	files_own = b.changeCount;
+}
+
 /* the Mac's text to GEM's clipboard, and Control-V for the program */
 - (void)pasteText:(id)s
 {
 	NSString *t = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
 
+	BOOL files = NSPasteboard.generalPasteboard.changeCount == files_own
+		|| [NSPasteboard.generalPasteboard canReadObjectForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+
 	(void)s;
-	if (!t.length || !clip_put([self driveFolder].fileSystemRepresentation, t.UTF8String))
+	if (files)                              /* the desktop will ask for them; other programs get their names */
+		[self readFiles];
+	if ((!t.length || !clip_put([self driveFolder].fileSystemRepresentation, t.UTF8String)) && !files)
 	{
 		NSBeep();
 		return;
