@@ -519,6 +519,16 @@ static void live_job(void *arg, int part)
 	}
 }
 
+/* for the desktop behind the views (macvdi.c): scene n where its marks are in the memory at from */
+void spread_live(uint32_t *d, const uint8_t *from, int w, int h, int n)
+{
+	LIVEJOB j = { from, NULL, d, w, h, 0, 0, 0xe0 + n };
+
+	j.live = live_background(n, w, h, &j.lw, &j.lh);
+	if (j.live)
+		crew_for((h + ROWS - 1) / ROWS, live_job, &j);
+}
+
 static bool goes_on(TILE *t)
 {
 	LIVEJOB j = { NULL, NULL, t->p, t->w, t->h, 0, 0, 0xe0 + t->live - 1 };
@@ -608,7 +618,10 @@ static void fresh(TILE *t)
 	}
 	t->good = t->p != NULL;
 	if (t->id == -1)
+	{
 		find_live(t);
+		goes_on(t);     /* at once: what is in the memory there is the still picture, which would flash */
+	}
 }
 
 /* from the place of a card to that of tile t in it: all of it, or one of up to four */

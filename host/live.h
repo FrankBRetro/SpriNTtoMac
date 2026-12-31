@@ -37,6 +37,7 @@ void live_soft(int n, const LIVEPIC *s, uint32_t *to);
  * one if it is time for that.  NULL: there is none (yet)
  */
 const uint32_t *live_background(int n, int w, int h, int *pw, int *ph);
+#define LIVE_BEGINS 40                  /* at this time each scene begins: the still picture shows it, too */
 extern bool live_slow;                  /* on battery: fewer pictures */
 
 /*

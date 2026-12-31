@@ -1475,7 +1475,7 @@ static uint32_t *bottom(void)
 	static uint32_t *b;
 	static size_t size;
 	size_t i, n = (size_t)show.width * show.height;
-	const uint8_t *s = show.planes >= 16 ? memory(show.base, (int64_t)n * show.planes / 8) : NULL;
+	const uint8_t *s = show.planes >= 16 ? memory(show.base, (int64_t)n * show.planes / 8) : NULL, *from;
 
 	if (!s || !n)
 		return NULL;
@@ -1487,8 +1487,16 @@ static uint32_t *bottom(void)
 		if (!b)
 			return NULL;
 	}
+	from = s;
 	for (i = 0; i < n; i++, s += show.planes / 8)
 		b[i] = show.planes == 32 ? 0xff000000u | get32(s) : rgb(get16(s), 16);
+	/* a live picture as it was just now, not the still one, which is of another time */
+	for (i = 0; show.planes == 32 && i < n; i += 7)
+		if (LIVE_MARK(from[i * 4]))
+		{
+			spread_live(b, from, show.width, show.height, from[i * 4] & 15);
+			break;
+		}
 	return b;
 }
 

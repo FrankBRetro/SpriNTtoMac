@@ -96,10 +96,11 @@ typedef struct
 	void *ticket;                   /* the GPU is at the other one */
 	int scene;
 	double begun;
-	double took, asked;             /* a background: how long the GPU needs for it; when somebody wanted it last */
+	double took;                    /* a background: how long the GPU needs for it, */
+	double clock;                   /* and its own time, which stands still while nobody sees it: then it goes on where it was */
 } PAIR;
 
-static const PAIR none = { { NULL, NULL }, { 0, 0 }, { 0, 0 }, { 0, 0 }, -1, NULL, -1, 0, 0, 0 };
+static const PAIR none = { { NULL, NULL }, { 0, 0 }, { 0, 0 }, { 0, 0 }, -1, NULL, -1, 0, 0, LIVE_BEGINS };
 /* each scene has its own: workspaces can have different ones, and in the views several are seen at once */
 static PAIR background[sizeof(known) / sizeof(*known)];
 #define USERS LIVE_DECK
@@ -164,16 +165,9 @@ const uint32_t *live_background(int n, int w, int h, int *pw, int *ph)
 		p = &background[i];
 		if (!begun)
 			*p = none;
-		else if (i != n && p->pic[0] && !p->ticket && t - p->asked > 20)
-		{
-			gpu_drop(p->pic[0]);            /* nobody sees it any more */
-			gpu_drop(p->pic[1]);
-			*p = none;
-		}
 	}
 	begun = true;
 	p = &background[n];
-	p->asked = t;
 	was = p->ticket != NULL;
 	look(p);
 	if (was && !p->ticket)
@@ -190,8 +184,11 @@ const uint32_t *live_background(int n, int w, int h, int *pw, int *ph)
 		pause = pause < p->took * 2 ? p->took * 2 : pause;
 		if (p->shown < 0 || t - p->begun > (pause > 0.25 ? 0.25 : pause))
 		{
-			LIVEPIC s = { (int)(w * known[n].size), (int)(h * known[n].size), (float)t + 40, -1, 1, 0, 0 };
+			LIVEPIC s = { (int)(w * known[n].size), (int)(h * known[n].size), 0, -1, 1, 0, 0 };
 
+			if (p->shown >= 0)
+				p->clock += t - p->begun < 0.3 ? t - p->begun : 0.03;
+			s.time = (float)p->clock;
 			begin(p, n, &s);
 			look(p);                /* (for the tests: that is complete at once) */
 		}
@@ -273,25 +270,39 @@ void live_ready(int n)
 		return;
 	one = (uint32_t *)gpu_room(4);
 	t = one ? gpu->scene(n, &s, one) : NULL;
-	while (t && !gpu->scene_state(t))       /* (it was there already: one pixel) */
+	/* (it was there already: one pixel, and its memory stays.)  Nobody waits long for the GPU */
+	for (int i = 0; t && i < 100 && !gpu->scene_state(t); i++)
 		std::this_thread::sleep_for(std::chrono::microseconds(200));
 }
+
+static std::vector<PAIR *> late;               /* no longer wanted, but the GPU is still at them */
 
 void live_forget(int u)
 {
 	PAIR *p = u > 0 && u <= USERS ? user[u] : NULL;
 	int i;
 
+	for (size_t k = late.size(); k-- > 0; )
+	{
+		look(late[k]);
+		if (late[k]->ticket)
+			continue;
+		for (i = 0; i < 2; i++)
+			gpu_drop(late[k]->pic[i]);
+		delete late[k];
+		late.erase(late.begin() + k);
+	}
+
 	if (!p)
 		return;
-	while (p->ticket)                       /* it still writes there */
+	user[u] = NULL;
+	look(p);
+	if (p->ticket)                          /* it still writes there: later, as this is the machine's own thread */
 	{
-		look(p);
-		if (p->ticket)
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		late.push_back(p);
+		return;
 	}
 	for (i = 0; i < 2; i++)
 		gpu_drop(p->pic[i]);
 	delete p;
-	user[u] = NULL;
 }

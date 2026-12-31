@@ -208,7 +208,7 @@ static int picture(int n, uint32_t addr, int w, int h, int planes, int how)
 	if (n >= names && n < names + live_scenes() && w > 0 && h > 0 && w <= 8192 && h <= 8192 && (planes == 16 || planes == 32))
 	{
 		/* a still one, in half the size; the marks say where the live one is seen */
-		LIVEPIC s = { (w + 1) / 2, (h + 1) / 2, 40, 0.35f, 1, 0, 0 };
+		LIVEPIC s = { (w + 1) / 2, (h + 1) / 2, LIVE_BEGINS, -1, 1, 0, 0 };
 		uint32_t *half = malloc((size_t)s.w * s.h * 4);
 
 		d = memory(addr, (int64_t)w * h * bytes);

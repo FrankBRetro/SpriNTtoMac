@@ -108,14 +108,17 @@ static bool soft_finish(void)
 	return true;
 }
 
+/* a real one needs its time: with SLOW_GPU=ms in the environment this one does, too */
 static void *soft_scene(int n, const LIVEPIC *s, uint32_t *to)
 {
-	static int ticket;
-	uint64_t t = now();
+	uint64_t t = now(), *until = malloc(sizeof(uint64_t));
+	const char *slow = getenv("SLOW_GPU");
 
 	live_soft(n, s, to);
 	spent[FOR_LIVE] += now() - t;
-	return &ticket;
+	if (until)
+		*until = slow ? now() + (uint64_t)atoi(slow) * 1000000 : 0;
+	return until;
 }
 
 static bool soft_no_scene(int n)
@@ -132,7 +135,9 @@ static void soft_use(GPUUSE *u)
 
 static int soft_state(void *ticket)
 {
-	(void)ticket;
+	if (now() < *(uint64_t *)ticket)
+		return 0;
+	free(ticket);
 	return 1;
 }
 
