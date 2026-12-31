@@ -796,16 +796,35 @@ SYM(thread_end):
 	trap	#1
 
 | Trap #2 of a program in user mode, when somebody else shall have the processor: soon() in sched.c
+| One for each old vector: 4 bytes each, and which one it was is in the return address.
 	.globl	SYM(soon_entry)
 SYM(soon_entry):
-	btst	#5,(sp)
+	.rept	32
+	bsr.w	soon_all
+	.endr
+soon_all:
+	btst	#5,4(sp)
 	bne	1f
+	move.l	a0,-(sp)
+	move.l	4(sp),a0
+	subq.l	#4,a0
+	cmp.l	0x88.w,a0
+	move.l	(sp)+,a0
+	bne	1f			| somebody who has hooked it calls us as his old vector
+	addq.l	#4,sp
 	movem.l	d0-d7/a0-a6,-(sp)
 	ENTER
 	jsr	SYM(soon_now)
 	LEAVE
 	movem.l	(sp)+,d0-d7/a0-a6
-1:	move.l	SYM(soon_old),-(sp)
+	move.l	0x88.w,-(sp)		| the old one again
+	rts
+1:	move.l	a0,-(sp)
+	move.l	4(sp),a0
+	sub.l	#SYM(soon_entry)+4,a0
+	add.l	#SYM(soon_old),a0
+	move.l	(a0),4(sp)
+	move.l	(sp)+,a0
 	rts
 
 | Trap #2 while a real-time thread has interrupted somebody (rt_hold()): it has to wait until

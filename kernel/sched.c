@@ -292,24 +292,50 @@ short tick_gone(void)
  * always when the clock ticks, so the others missed one tick after the other: Lines waited 16 ms
  * for each of its system calls beside Fbench.  So its next trap #2 from user mode lets them in.
  * That is as if it had been interrupted just before it.  The vector is only changed until then,
- * or until the next schedule().  At spl7.
+ * or until the next schedule().
  */
-extern void soon_entry(void);
-void (*soon_old)(void);
+#define SOONS 32
 #define TRAP2 (*(void (**)(void))0x88)
+extern char soon_entry[];               /* SOONS small ones of 4 bytes, entry.S */
+void (*soon_old[SOONS])(void);          /* where each of them goes on: this never changes.  A program that hooks trap #2
+                                         * now keeps one of ours as the old vector.  With only one entry, which goes on
+                                         * to that program from then on, the two would call each other for ever */
+
+/* which one of them is the vector, or -1 */
+static short soon_on(void)
+{
+    ulong n = (ulong)TRAP2 - (ulong)soon_entry;
+
+    return n < 4 * SOONS ? n / 4 : -1;
+}
 
 static void soon(void)
 {
-    if (!kernel_ready || idling || !curproc || curproc->tosvs || curproc->state != S_RUN || TRAP2 == soon_entry)
-        return;
-    soon_old = TRAP2;
-    TRAP2 = soon_entry;
+    static short used;
+    void (*old)(void);
+    ushort sr = spl7();                 /* the clock is not at spl7 */
+    short i;
+
+    if (kernel_ready && !idling && curproc && !curproc->tosvs && curproc->state == S_RUN && soon_on() < 0) {
+        old = TRAP2;
+        for (i = 0; i < used && soon_old[i] != old; i++)
+            ;
+        if (i < SOONS) {                /* otherwise he waits for the clock */
+            if (i == used)
+                soon_old[used++] = old;
+            TRAP2 = (void (*)(void))(soon_entry + 4 * i);
+        }
+    }
+    spl(sr);
 }
 
+/* at spl7 */
 static void soon_off(void)
 {
-    if (TRAP2 == soon_entry)
-        TRAP2 = soon_old;
+    short i = soon_on();
+
+    if (i >= 0)
+        TRAP2 = soon_old[i];
 }
 
 /* from soon_entry */
@@ -1632,6 +1658,7 @@ void rt_hold(struct tframe *tf)
     void (**vec)(void) = (void (**)(void))0x88;
     struct proc *p = curproc;
     short depth = rom_depth;
+    ushort sr;
 
     if (idling || !kernel_ready || rt_held || !rq_real() || (tf->sr & SR_IPLMASK) > 0x0300 || p->tosvs || rank(p) == RANK_REAL)
         return;
@@ -1641,15 +1668,21 @@ void rt_hold(struct tframe *tf)
     if ((ulong)tf != p->systop - TF_FULL && !(p->in_rom && depth)
         && !(kernel_preempt && p->kpreempt && p->tf && !depth))
         return;
+    sr = spl7();
+    soon_off();                         /* or each of the two would have the other one as the old vector */
     rt_held = p;
     rom_depth = 0;
     old_trap2 = *vec;                   /* the AES, XGDOS, the VDI: they may be in the middle, too */
     *vec = trap2_entry;
+    spl(sr);
     schedule();                         /* back when they all sleep */
+    sr = spl7();
+    soon_off();                         /* it may have come on top meanwhile */
     if (*vec == trap2_entry)
         *vec = old_trap2;
     rom_depth = depth;
     rt_held = NULL;
+    spl(sr);
 }
 
 /* A real-time thread wants to go into the ROM: not while somebody is in the middle of it.  He
