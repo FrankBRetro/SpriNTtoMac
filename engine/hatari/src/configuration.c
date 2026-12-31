@@ -652,7 +652,7 @@ void Configuration_SetDefault(void)
 
 	/* Set defaults for hard disks */
 	ConfigureParams.HardDisk.bBootFromHardDisk = false;
-	ConfigureParams.HardDisk.bFilenameConversion = false;
+	ConfigureParams.HardDisk.bFilenameConversion = true;           /* SpriNTtoMac: the ST has its own letters above 127 */
 	ConfigureParams.HardDisk.bGemdosHostTime = false;
 	ConfigureParams.HardDisk.nGemdosCase = GEMDOS_NOP;
 	ConfigureParams.HardDisk.nWriteProtection = WRITEPROT_OFF;

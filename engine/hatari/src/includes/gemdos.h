@@ -40,5 +40,6 @@ extern const char *GemDOS_Folder(int drive);
 extern bool GemDOS_Look(const char *abs, uint8_t *dta);
 extern int GemDOS_Search(const char *abs, char *to, int size);
 extern bool GemDOS_Found(const char *dir, const char *file, int wanted, uint8_t *dta);
-extern int GemDOS_Names(const char *abs, char *to, int size);
+extern int GemDOS_Names(const char *abs, char *to, int size, bool plain);
+extern bool GemDOS_LongNames;                                   /* the setting longnames= */
 #endif /* HATARI_GEMDOS_H */

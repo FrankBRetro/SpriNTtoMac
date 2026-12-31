@@ -69,7 +69,7 @@ const char Gemdos_fileid[] = "Hatari gemdos.c";
 #include "symbols.h"
 
 /* Maximum supported length of a GEMDOS path: */
-#define MAX_GEMDOS_PATH 256
+#define MAX_GEMDOS_PATH 1024    /* SpriNTtoMac: the Mac's path, with long names */
 
 #define BASEPAGE_SIZE (0x80+0x80)  /* info + command line */
 #define BASEPAGE_OFFSET_DTA 0x20
@@ -322,6 +322,114 @@ static uint8_t GemDOS_ConvertAttribute(mode_t mode, const char *path)
  * Populate the DTA buffer with file info.
  * @return   DTA_OK if entry is ok, DTA_SKIP if it should be skipped, DTA_ERR on errors
  */
+#define GEMDOS_LONGEST 124
+/* ---- SpriNTtoMac: long names ----
+ *
+ * A name of the Mac that is not 8.3 has two forms here: itself, for programs that read a folder with
+ * Dopendir(name, 0), and an 8.3 name with a "~" for all others (Fsfirst).  That one is made of the
+ * name alone, so it is always the same, and two files hardly ever have the same one.  Both are
+ * found when a file is opened.  Nothing is guessed: a name that is not there is not there.
+ */
+bool GemDOS_LongNames;
+
+/* the name in the ST's letters.  Returns: 0 it cannot be written so, 1 a long one, 2 an 8.3 name */
+static int name_kind(const char *host, char *atari, char *short_name)
+{
+	char mac[FILENAME_MAX], again[FILENAME_MAX], upper[FILENAME_MAX];
+	int i;
+
+	Str_Copy(mac, host, sizeof(mac));
+	Str_DecomposedToPrecomposedUtf8(mac, mac);
+	if (ConfigureParams.HardDisk.bFilenameConversion)
+		Str_HostToAtari(mac, atari, INVALID_CHAR);
+	else
+		strcpy(atari, mac);
+	Str_Filename_Host2Atari(mac, short_name);
+	for (i = 0; atari[i]; i++)
+		upper[i] = (unsigned char)atari[i] < 128 ? toupper((unsigned char)atari[i]) : atari[i];
+	upper[i] = 0;
+	Str_Filename_Atari2Host(atari, again, sizeof(again), INVALID_CHAR);
+	if (strcmp(again, mac) || strpbrk(atari, "\\:*?/") || i > GEMDOS_LONGEST)
+		return 0;
+	for (i = 0; atari[i]; i++)
+		if ((unsigned char)atari[i] < 32 || atari[i] == 127)
+			return 0;
+	return strcmp(upper, short_name) ? 1 : 2;
+}
+
+/* 8.3, for Fsfirst(): at most 13 bytes */
+static void name_83(const char *host, char *to)
+{
+	static const char digit[] = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+	char atari[FILENAME_MAX], s[FILENAME_MAX], mac[FILENAME_MAX], *dot;
+	unsigned h = 5381;
+	int i, n;
+
+	if (!GemDOS_LongNames || !strcmp(host, ".") || !strcmp(host, "..")
+	    || name_kind(host, atari, s) == 2)
+	{
+		Str_Filename_Host2Atari(host, to);
+		return;
+	}
+	Str_Copy(mac, host, sizeof(mac));
+	Str_DecomposedToPrecomposedUtf8(mac, mac);
+	for (i = 0; mac[i]; i++)                /* the Mac makes no difference between a and A */
+		h = h * 33 + (unsigned char)toupper((unsigned char)mac[i]);
+	h ^= h >> 15;
+	dot = strrchr(s, '.');
+	for (i = n = 0; s[i] && s + i != dot && n < 4; i++)
+		if (s[i] != ' ' && s[i] != '.' && s[i] != '~' && s[i] != INVALID_CHAR)
+			to[n++] = s[i];
+	to[n++] = '~';
+	to[n++] = digit[h >> 10 & 31];
+	to[n++] = digit[h >> 5 & 31];
+	to[n++] = digit[h & 31];
+	strcpy(to + n, dot ? dot : "");
+}
+
+/* for Dreaddir(): at most GEMDOS_LONGEST bytes.  8.3 names are in capitals, as ever, if they are not Mixed */
+static void name_long(const char *host, char *to)
+{
+	char atari[FILENAME_MAX], s[FILENAME_MAX];
+	int i, kind = name_kind(host, atari, s);
+	bool small = false, capital = false;
+
+	for (i = 0; atari[i]; i++)
+	{
+		small |= islower((unsigned char)atari[i]) != 0;
+		capital |= isupper((unsigned char)atari[i]) != 0;
+	}
+	if (kind == 1 || (kind == 2 && small && capital))
+		strcpy(to, atari);
+	else
+		name_83(host, to);
+}
+
+/* The file in this folder of the Mac that has this 8.3 name.  To be freed, or NULL */
+static char *match_83(const char *path, const char *name)
+{
+	struct dirent *e;
+	char s[FILENAME_MAX], *match = NULL;
+	DIR *dir;
+
+	if (!strchr(name, '~') || !(dir = opendir(path)))
+		return NULL;
+	while (!match && (e = readdir(dir)))
+	{
+		if (e->d_name[0] == '.')
+			continue;
+		name_83(e->d_name, s);
+		if (!strcasecmp(s, name))
+		{
+			Str_DecomposedToPrecomposedUtf8(e->d_name, e->d_name);
+			match = strdup(e->d_name);
+		}
+	}
+	closedir(dir);
+	return match;
+}
+
+
 static dta_ret_t PopulateDTA(INTERNAL_DTA *iDTA, struct dirent *file, DTA *pDTA, uint32_t DTA_Gemdos)
 {
 	/* TODO: host file path can be longer than MAX_GEMDOS_PATH */
@@ -360,7 +468,7 @@ static dta_ret_t PopulateDTA(INTERNAL_DTA *iDTA, struct dirent *file, DTA *pDTA,
 	M68000_Flush_Data_Cache(DTA_Gemdos, sizeof(DTA));
 
 	/* convert to atari-style uppercase */
-	Str_Filename_Host2Atari(file->d_name, pDTA->dta_name);
+	name_83(file->d_name, pDTA->dta_name);
 #if DEBUG_PATTERN_MATCH
 	fprintf(stderr, "DEBUG: GEMDOS: host: %s -> GEMDOS: %s\n",
 		file->d_name, pDTA->dta_name);
@@ -1190,7 +1298,7 @@ static int GemDOS_FileName2HardDriveID(char *pszFileName)
 static char* match_host_dir_entry(const char *path, const char *name,
 				  bool pattern, bool only_invalid)
 {
-#define MAX_UTF8_NAME_LEN (3*(8+1+3)+1) /* UTF-8 can have up to 3 bytes per character */
+#define MAX_UTF8_NAME_LEN (3*GEMDOS_LONGEST+1) /* UTF-8 can have up to 3 bytes per character */
 	struct dirent *entry;
 	char *match = NULL;
 	DIR *dir;
@@ -1315,7 +1423,12 @@ static bool add_path_component(char *path, int maxlen, const char *origname, boo
 
 	/* TOS clips names to 8+3 length */
 	strcpy(name, origname);
-	namelen = clip_to_83(name);
+	namelen = GemDOS_LongNames ? (int)strlen(name) : clip_to_83(name);
+	if (GemDOS_LongNames && namelen > GEMDOS_LONGEST)
+	{
+		Str_Copy(path + pathlen, name, maxlen - pathlen);
+		return false;
+	}
 
 	/* SpriNTtoMac: it was asked for before, and is still there? Then nobody has to
 	 * read the folder. */
@@ -1336,6 +1449,8 @@ static bool add_path_component(char *path, int maxlen, const char *origname, boo
 
 	/* first try exact (case insensitive) match */
 	match = match_host_dir_entry(path, name, use_pattern, only_invalid);
+	if (!match && GemDOS_LongNames)
+		match = match_83(path, name);
 	if (match)
 	{
 		free(k->path);
@@ -1379,6 +1494,8 @@ static bool add_path_component(char *path, int maxlen, const char *origname, boo
 	 * such host files and try again...
 	 */
 
+	if (GemDOS_LongNames)
+		goto as_it_is;
 	/* catch potentially too long extension */
 	for (dot = 0; name[dot] && name[dot] != '.'; dot++);
 	if (namelen - dot > 3)
@@ -1444,6 +1561,7 @@ static bool add_path_component(char *path, int maxlen, const char *origname, boo
 		}
 	}
 
+as_it_is:
 	/* not found, copy file/dirname as is */
 	switch (ConfigureParams.HardDisk.nGemdosCase) {
 	case GEMDOS_UPPER:
@@ -3335,8 +3453,21 @@ bool GemDOS_Look(const char *abs, uint8_t *dta)
 	do_put_mem_word(d->dta_time, t.timeword);
 	do_put_mem_word(d->dta_date, t.dateword);
 	do_put_mem_long(d->dta_size, s.st_size);
-	Str_Filename_Host2Atari(FileName_Basename(name), d->dta_name);
+	name_83(FileName_Basename(name), d->dta_name);
 	return true;
+}
+
+/* does the mask fit the name, or the 8.3 one of a long name? */
+static bool dir_match(const char *mask, const char *file, bool sub)
+{
+	char s[FILENAME_MAX];
+
+	if (fsfirst_match(mask, file, sub, false))
+		return true;
+	if (!GemDOS_LongNames || file[0] == '.')
+		return false;
+	name_83(file, s);
+	return fsfirst_match(mask, s, sub, false);
 }
 
 /*
@@ -3345,7 +3476,7 @@ bool GemDOS_Look(const char *abs, uint8_t *dta)
  */
 int GemDOS_Search(const char *abs, char *to, int size)
 {
-	char dir[MAX_GEMDOS_PATH], mask[32], *p;
+	char dir[MAX_GEMDOS_PATH], mask[GEMDOS_LONGEST + 1], *p;
 	struct dirent **f;
 	int i, n, k = 0, used, l;
 	bool room = true, sub;
@@ -3374,7 +3505,7 @@ int GemDOS_Search(const char *abs, char *to, int size)
 		l = strlen(p) + 1;
 		if (room && used + l > size)
 			room = false;
-		if (room && fsfirst_match(mask, p, sub, false))
+		if (room && dir_match(mask, p, sub))
 		{
 			memcpy(to + used, p, l);
 			used += l;
@@ -3406,12 +3537,12 @@ bool GemDOS_Found(const char *dir, const char *file, int wanted, uint8_t *dta)
 	do_put_mem_word(d->dta_date, t.dateword);
 	do_put_mem_long(d->dta_size, s.st_size);
 	memset(d->dta_name, 0, TOS_NAMELEN);
-	Str_Filename_Host2Atari(file, d->dta_name);
+	name_83(file, d->dta_name);
 	return true;
 }
 
-/* All names in a folder, one 0 behind each.  Returns how many, or -1: ask Fsfirst() */
-int GemDOS_Names(const char *abs, char *to, int size)
+/* All names in a folder, one 0 behind each; plain: 8.3.  Returns how many, or -1: ask Fsfirst() */
+int GemDOS_Names(const char *abs, char *to, int size, bool plain)
 {
 	char name[MAX_GEMDOS_PATH + 300], *file;
 	struct dirent **f;
@@ -3429,14 +3560,17 @@ int GemDOS_Names(const char *abs, char *to, int size)
 	for (i = 0; i < n; i++)
 	{
 		file = f[i]->d_name;
-		if (room && used + 16 > size)
+		if (room && used + GEMDOS_LONGEST + 1 > size)
 			room = false;
 		Str_Copy(name + l, file, sizeof(name) - l);
 		Str_DecomposedToPrecomposedUtf8(file, file);   /* for OSX */
 		if (room && fsfirst_match("*.*", file, abs[3] != 0, false)
 		    && ((f[i]->d_type != DT_LNK && f[i]->d_type != DT_UNKNOWN) || !stat(name, &s)))
 		{
-			Str_Filename_Host2Atari(file, to + used);
+			if (GemDOS_LongNames && !plain)
+				name_long(file, to + used);
+			else
+				name_83(file, to + used);
 			used += strlen(to + used) + 1;
 			k++;
 		}
@@ -3588,7 +3722,7 @@ static bool GemDOS_SFirst(uint32_t Params)
 		char *d_name = files[i]->d_name;
 
 		Str_DecomposedToPrecomposedUtf8(d_name, d_name);   /* for OSX */
-		if (fsfirst_match(dirmask, d_name, subdir, only_invalid))
+		if (dir_match(dirmask, d_name, subdir) || (only_invalid && fsfirst_match(dirmask, d_name, subdir, true)))
 		{
 			InternalDTAs[useidx].found[j] = files[i];
 			j++;
@@ -3702,6 +3836,20 @@ static bool GemDOS_Rename(uint32_t Params)
 		              szNewActualFileName, sizeof(szNewActualFileName));
 	GemDOS_CreateHardDriveFileName(OldDrive, pszOldFileName,
 		              szOldActualFileName, sizeof(szOldActualFileName));
+
+	/* SpriNTtoMac: only other capitals? Then that is what is wanted */
+	if (GemDOS_LongNames && !strcmp(szOldActualFileName, szNewActualFileName))
+	{
+		const char *last = strrchr(pszNewFileName, '\\');
+		char *slash = strrchr(szNewActualFileName, PATHSEP), host[3 * GEMDOS_LONGEST + 1];
+
+		last = last ? last + 1 : pszNewFileName[1] == ':' ? pszNewFileName + 2 : pszNewFileName;
+		Str_Filename_Atari2Host(last, host, sizeof(host), INVALID_CHAR);
+		if (slash && !strcasecmp(slash + 1, host))
+			strcpy(slash + 1, host);
+		Regs[REG_D0] = rename(szOldActualFileName, szNewActualFileName) ? errno2gemdos(errno, ERROR_FILE) : GEMDOS_EOK;
+		return true;
+	}
 
 	/* TOS allows renaming only when target does not exist */
 	if (access(szOldActualFileName, F_OK) == 0 && access(szNewActualFileName, F_OK) == 0)

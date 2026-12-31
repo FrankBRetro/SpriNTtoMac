@@ -89,6 +89,8 @@ static double now(void)
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+extern bool GemDOS_LongNames;           /* gemdos.c */
+
 static const char *get_setting(const char *name)
 {
 	size_t n = strlen(name);
@@ -613,6 +615,8 @@ bool host_init(const char *const *list)
 		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 3072) + 32);
 		setting[settings++] = strdup(ram);
 	}
+	s = get_setting("longnames");
+	GemDOS_LongNames = !s || atoi(s);
 	s = get_setting("network");
 	net_init(!s || atoi(s));
 	s = get_setting("cpus");

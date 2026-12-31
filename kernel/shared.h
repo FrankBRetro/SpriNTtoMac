@@ -21,7 +21,7 @@ enum {
 };
 
 /* what files() wants from the Mac (smp.c) */
-enum { FILES_LOOK, FILES_OPEN, FILES_READ, FILES_REWIND, FILES_CLOSE, FILES_END, FILES_FIRST, FILES_NEXT };
+enum { FILES_LOOK, FILES_OPEN, FILES_READ, FILES_REWIND, FILES_CLOSE, FILES_END, FILES_FIRST, FILES_NEXT, FILES_LONG };
 #define SEARCH_MAGIC 0x5350524eL        /* in a DTA, at 2 */
 /* Dopendir gives these numbers for a folder that the Mac has read: all processors can go on with it */
 #define FOLDERS     1024

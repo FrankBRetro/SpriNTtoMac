@@ -24,6 +24,7 @@ sh run.sh</pre>
 <p><code>build.sh</code> makes <code>SpriNTtoMac.app</code>. <code>run.sh</code> brings the folder <code>drive</code> up to date, which is drive C of the machine, and starts it. Later a double click on the app is enough.</p>
 <h2>Drive C</h2>
 <p>Drive C is an ordinary folder of the Mac. Put a file into it with the Finder, and the desktop shows it. <b>Machine &gt; Show Drive C in Finder</b> (<kbd>&#8984; D</kbd>) opens it, <b>Machine &gt; Choose Drive C&hellip;</b> takes another folder. Names can be long.</p>
+<p>Long names, as on the Mac, can be used on drive C and on other folders of the Mac: the desktop, the file selector and all programs that read folders the MiNT way show and make them. Older programs see a short name with a <code>~</code> in it instead, such as <code>MYLO~7DS.TXT</code>, which is always the same for one file. A path can have up to 127 characters. A name with letters that the ST does not have is shown as a short one. Floppy disks keep to 8.3. <code>longnames=0</code> in <code>machine.cnf</code> gives 8.3 names only.</p>
 <p>The program and its drive C are two things. The drive is in <code>Library/Application Support/SpriNTtoMac/C</code> in your home folder, and a new <code>SpriNTtoMac.app</code> does not touch it: put the new one in the place of the old one, whenever you like.</p>
 <h2>Updating</h2>
 <ul><li>If a new SpriNTtoMac brings newer programs for drive C, it asks once whether it should update that, too.</li>

@@ -23,6 +23,8 @@ hatari_memory_size=14336
 fastram=3072
 # the Mac's network for programs in the machine: 0 is none
 network=1
+# long names in the folders of the Mac: 0 gives 8.3 names, as before
+longnames=1
 # the screen: width x height x 16 or 32 bits, or "falcon" to start with the Falcon's
 # own (the menu Machine > Screen has the last word)
 screen=1024x768x32

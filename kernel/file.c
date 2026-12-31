@@ -226,6 +226,22 @@ static void clip83(char *path)
     *d = 0;
 }
 
+/* A folder of the Mac: long names are possible (its setting longnames=).  A TOS drive: 8.3 */
+static short long_names(short drv)
+{
+    static ulong asked, yes;
+    ulong bit = 1UL << drv;
+
+    if (!smp_shares)
+        return 0;
+    if (!(asked & bit)) {
+        if (files(FILES_LONG, drv, 0, 0))
+            yes |= bit;
+        asked |= bit;
+    }
+    return (yes & bit) != 0;
+}
+
 static long make_abs1(const char *in, char *out, short follow, short depth)
 {
     char np[PATH_MAX * 2];
@@ -241,7 +257,7 @@ static long make_abs1(const char *in, char *out, short follow, short depth)
         return make_abs1(np, out, follow, depth + 1);
     }
     if (drv != U_DRV) {
-        if (!xfs_drive((short)drv))
+        if (!xfs_drive((short)drv) && !long_names((short)drv))
             clip83(out + 2);
         return drv;
     }
@@ -2167,6 +2183,8 @@ long d_pathconf(const char *name, short n)
         kunlock();
         return r;
     }
+    if (drv != U_DRV && long_names((short)drv) && (n == 3 || n == 5 || n == 6))
+        return n == 3 ? 124 : n == 5 ? 0 : 2;   /* as ext2: refused if too long, case kept */
     switch (n) {
     case -1: return 6;
     case 0:  return 0x7fffffffL;    /* open files: unlimited       */

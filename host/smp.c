@@ -652,7 +652,7 @@ static uint32_t folder_open(const char *abs, bool plain, uint32_t task)
 		return 0;
 	f->plain = plain;
 	f->i = f->at = 0;
-	f->n = GemDOS_Names(abs, f->name, sizeof(f->name));
+	f->n = GemDOS_Names(abs, f->name, sizeof(f->name), plain);
 	if (f->n >= 0)
 		return FOLDER_1 + 2 * k;
 	atomic_store(&f->of, 0);
@@ -793,6 +793,8 @@ static uint32_t files(uint32_t what, uint32_t a, uint32_t b, uint32_t c)
 		return text(a, AT(PATHMAX)) ? search_first(text(a, AT(PATHMAX)), (int)b, c, get4(get4(AT(CURPROC)) + AT(TK))) : 0;
 	case FILES_NEXT:
 		return search_next(a);
+	case FILES_LONG:
+		return GemDOS_LongNames && a < 32 && shared->drive[a][0];
 	case FILES_END:                         /* a program ends */
 		for (i = 0; i < FOLDERS; i++)
 			if (atomic_load_explicit(&shared->folder[i].of, memory_order_relaxed) == a)
@@ -1335,7 +1337,9 @@ static bool full_name(uint32_t tk, uint32_t in, char *out)
 			return false;
 		*o++ = '\\';
 		for (most = 8, n = 0; part < next; part++)      /* 8.3 */
-			if (*part == '.' && most == 8)
+			if (GemDOS_LongNames)
+				*o++ = *part;
+			else if (*part == '.' && most == 8)
 				*o++ = '.', n = 0, most = 3;
 			else if (*part == '.')
 				most = 0;
@@ -1387,6 +1391,8 @@ static bool name_call(uint32_t tk, int call, uint32_t a, uint32_t *ret)
 		if (n < -1 || n > 6)
 			return false;
 		*ret = n == 2 ? AT(PATHMAX) : (uint32_t)conf[n + 1];
+		if (GemDOS_LongNames && (n == 3 || n > 4))      /* as file.c, d_pathconf() */
+			*ret = n == 3 ? 124 : n == 5 ? 0 : 2;
 		return true;
 	case 0x128:                             /* Dopendir */
 		*ret = folder_open(abs, get2(a + 6) != 0, tk);
