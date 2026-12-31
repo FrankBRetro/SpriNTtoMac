@@ -31,6 +31,9 @@
 #include "robot.h"
 #include "small.h"
 #include "spread.h"
+#include "slide.h"
+
+static bool in_window;                  /* a small screen is seen in a window */
 #include "usage.h"
 #include "clip.h"
 #include "files.h"
@@ -42,6 +45,7 @@
 
 enum
 {
+	MV_SLIDE = 109,                 /* see slide.c */
 	MV_INFO = 1, MV_SHOW,
 	MV_RECT = 16, MV_LINE, MV_GET, MV_PUT, MV_ENDS, MV_MONO, MV_TEXT,
 	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF, MV_POLY, MV_SHAPE,
@@ -75,6 +79,7 @@ static int out_size;
 static struct
 {
 	bool on;
+	bool mac;               /* the Mac shows it */
 	int off;                /* pictures since it was switched off */
 	int x, y;
 	uint32_t fg, bg, screen;
@@ -963,16 +968,16 @@ static struct
 
 enum { BAR_HIGH = 20 };
 
-static struct { uint32_t base; int by; } kept[16];     /* how far down each of them is */
+static struct { uint32_t base; int by; } kept[32];     /* how far down each of them is */
 
 static void keep(uint32_t base, int by)
 {
 	int i, free = -1;
 
-	for (i = 0; i < 16 && kept[i].base != base; i++)
+	for (i = 0; i < 32 && kept[i].base != base; i++)
 		if (!kept[i].by)
 			free = i;
-	if (i == 16)
+	if (i == 32)
 		i = by ? free : -1;
 	if (i < 0)
 		return;
@@ -1041,7 +1046,7 @@ static uint32_t drag_native(uint32_t stack)
 	case 3:                         /* another one is shown now, and that would be behind it */
 		if (!show.planes || drag.by || drag.over || drag.moving)
 			return 0;
-		for (i = 0; i < 16; i++)
+		for (i = 0; i < 32; i++)
 			if (kept[i].by && kept[i].base == show.base && behind_it(stack))
 				drag.by = kept[i].by < show.height - BAR_HIGH ? kept[i].by : show.height - BAR_HIGH;
 		return 0;
@@ -1222,6 +1227,14 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		*ret = drag_native(stack);
 		return true;
 	}
+	if (what == MV_SLIDE)           /* base, that of the one beside it, above or below it, dx, dy, w << 16 | h */
+	{
+		uint32_t b[3] = { arg, STMemory_ReadLong(stack + 4), STMemory_ReadLong(stack + 8) }, size = STMemory_ReadLong(stack + 20);
+
+		if (show.planes == 32 && !drag.by && !drag.over && !in_window)
+			slide_from(b, (int32_t)STMemory_ReadLong(stack + 12), (int32_t)STMemory_ReadLong(stack + 16), size >> 16, size & 0xffff);
+		return true;
+	}
 	if (what == MV_SHOW)
 	{
 		drag_shown(arg, (int)STMemory_ReadLong(stack + 4), (int)STMemory_ReadLong(stack + 8), (int)STMemory_ReadLong(stack + 12));
@@ -1288,6 +1301,27 @@ void macvdi_init(int width, int height, int planes)
 }
 
 static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse);
+
+/* a screen as it is in memory, done by several cores; marks: a live picture's are kept */
+typedef struct { const uint8_t *p; uint32_t *d; int w, h, planes; bool marks; } OTHERJOB;
+
+static void other_job(void *arg, int part)
+{
+	const OTHERJOB *j = arg;
+	size_t i = (size_t)part * 32 * j->w, end = (size_t)(part * 32 + 32 < j->h ? part * 32 + 32 : j->h) * j->w;
+	const uint8_t *p = j->p + i * (j->planes / 8);
+
+	if (j->planes != 32)
+		for (; i < end; i++, p += 2)
+			j->d[i] = rgb(get16(p), 16);
+	else if (j->marks)
+		for (; i < end; i++, p += 4)
+			j->d[i] = (LIVE_MARK(p[0]) ? (uint32_t)p[0] << 24 : 0xff000000u) | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+	else
+		for (; i < end; i++, p += 4)
+			j->d[i] = 0xff000000u | get32(p);
+}
+
 
 static int dots = 2;            /* the Mac's pixels for one of ours */
 static bool colour = true;      /* its red, green and blue are used on their own */
@@ -1368,32 +1402,37 @@ static uint32_t *bottom(void)
 
 static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale);
 
+bool macvdi_same;                       /* the last picture is as the one before it was */
+
 bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
 {
 	/*
 	 * Where the windows are put together without graphics hardware, this is the thread of a
 	 * processor.  One picture that takes long is shown for as long again, so that at least
-	 * half of the time is left for the programs.  With all windows side by side, or a panel, there is work for
-	 * this thread also with the GPU: then they get three quarters, or music stops.
+	 * half of the time is left for the programs.
 	 */
-	bool own = !gpu || gpu_stop, much = !own && (spread_on() || spread_panel());
+	bool own = !gpu || gpu_stop;
 	static struct { uint32_t *pixels, base; int w, h, scale, planes, sw, sh; int64_t took, end; } last;
 	struct timespec ts;
 	int64_t t;
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	t = ts.tv_sec * 1000000000LL + ts.tv_nsec;
-	if ((own || much) && last.pixels && last.took > (much ? 4000000 : 10000000) && last.sw == show.width && last.sh == show.height && t - last.end < (much ? 3 : 1) * last.took && last.base == show.base && last.planes == show.planes)
+	if (own && last.pixels && last.took > 10000000 && last.sw == show.width && last.sh == show.height && t - last.end < last.took && last.base == show.base && last.planes == show.planes)
 	{
 		*pixels = last.pixels;
 		*width = last.w;
 		*height = last.h;
 		*scale = last.scale;
+		macvdi_same = true;
 		return true;
 	}
 	last.pixels = NULL;
+	macvdi_same = false;
+	slide_begin();
 	if (!all_of_it(pixels, width, height, scale))
 		return false;
+	*pixels = slide_over(*pixels, *width, *height, *scale);
 	usage_add(USE_PICTURES, 1);
 	*pixels = spread_over(*pixels, *width, *height, *scale);
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1417,8 +1456,8 @@ static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale)
 	*scale = 1;
 	if (spread_on() && !spread_panel())
 	{
-		p = bottom();
-		p = p ? spread_picture(p, show.width, show.height, dots) : NULL;
+		p = spread_desk() ? bottom() : NULL;
+		p = p || !spread_desk() ? spread_picture(p, show.width, show.height, dots, &macvdi_same) : NULL;
 		if (p)
 		{
 			*pixels = p;
@@ -1430,7 +1469,7 @@ static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale)
 		}
 	}
 	small_fresh();                  /* (this uses what picture() makes) */
-	if (!picture(pixels, width, height, true))
+	if (!picture(pixels, width, height, !spread_on()))      /* (a panel has the pointer) */
 		return false;
 	p = small_picture(*pixels, *width, *height, *width * 4, show.base, width, height, scale);
 	in_window = p != NULL;
@@ -1458,7 +1497,7 @@ static bool other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
 	static uint32_t *behind;
 	static size_t size;
 	const uint8_t *p;
-	size_t i, n = (size_t)w * h;
+	size_t n = (size_t)w * h;
 
 	p = memory(base, (int64_t)n * planes / 8);
 	if (!p)
@@ -1471,8 +1510,11 @@ static bool other(uint32_t base, int w, int h, int planes, uint32_t **pixels)
 		if (!behind)
 			return false;
 	}
-	for (i = 0; i < n; i++, p += planes / 8)
-		behind[i] = planes == 32 ? 0xff000000u | get32(p) : rgb(get16(p), 16);
+	{
+		OTHERJOB j = { p, behind, w, h, planes, false };
+
+		crew_for((h + 31) / 32, other_job, &j);
+	}
 	if (planes == 32)
 		layer_compose(base, behind, w, h);
 	else
@@ -1520,6 +1562,27 @@ void macvdi_arrow(uint32_t *d, int width, int height, int scale, int mx, int my)
 			else if (mouse.back[y / scale] & bit)
 				d[(size_t)py * width + px] = mouse.bg;
 		}
+}
+
+/*
+ * The pointer for the Mac to show, so that it goes with the mouse however long a picture takes: 1, or
+ * 0 if it is hidden (longer than for a moment: programs do that while they draw), or -1: not now
+ */
+int macvdi_shape(HOSTPOINTER *p)
+{
+	if (show.planes != 32 || in_window || drag.by || drag.over || drag.moving || drag.behind || spread_on() || spread_panel()
+	    || mouse.screen != show.base)
+		return -1;
+	memcpy(p->back, mouse.back, sizeof(p->back));
+	memcpy(p->front, mouse.front, sizeof(p->front));
+	p->bg = mouse.bg | 0xff000000u;
+	p->fg = mouse.fg | 0xff000000u;
+	return mouse.off < 180;         /* some hide it for a second */
+}
+
+void macvdi_mac_shows(bool it)
+{
+	mouse.mac = it;
 }
 
 /* what one sees of that screen, for a program */
@@ -1644,15 +1707,10 @@ static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
 			return false;
 	}
 	d = out;
-	if (show.planes == 32)
 	{
-		for (x = 0; x < n; x++, s += 4)
-			d[x] = (LIVE_MARK(s[0]) ? (uint32_t)s[0] << 24 : 0xff000000u) | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 8 | s[3];
-	}
-	else
-	{
-		for (x = 0; x < n; x++, s += 2)
-			d[x] = rgb(get16(s), 16);
+		OTHERJOB j = { s, d, show.width, show.height, show.planes, true };
+
+		crew_for((show.height + 31) / 32, other_job, &j);
 	}
 	if (show.planes == 32)
 		layer_compose(base, out, show.width, show.height);
@@ -1679,7 +1737,7 @@ static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
 	rear.arrow = mouse.off < 3 && mouse.screen == show.base && my < drag.by;
 	rear.mx = mx;
 	rear.my = my;
-	if (mouse.off < 3 && mouse.screen == show.base)
+	if (mouse.off < 3 && mouse.screen == show.base && !mouse.mac)
 	{
 		for (y = 0; y < 16; y++)
 		{

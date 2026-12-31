@@ -21,6 +21,7 @@
  *   (STOP.REQ there: "End the program that hangs")
  *   (setting midi=<file>: what is sent to the MIDI port, as text)
  *   X           "End the program that hangs"
+ *   o           from now on the pointer is not in the picture where a front end can show it: which one?
  *   R           reset                 v<dx>,<dy>  move the captured mouse
  */
 #include <stdio.h>
@@ -380,6 +381,17 @@ int main(int argc, char **argv)
 		case 'd': host_button(0, true); run(4); break;
 		case 'u': host_button(0, false); run(4); break;
 		case 'L': host_ask_key(never); host_key((int)strtol(a + 1, NULL, 16), true); break;
+		case 'o':
+		{
+			HOSTPOINTER p;
+			int y, how = host_pointer(true, &p), k;
+
+			printf("pointer %d, %d,%d, %08x on %08x\n", how, p.hx, p.hy, p.fg, p.bg);
+			for (y = 0; y < 16; y++, putchar('\n'))
+				for (k = 0x8000; k; k >>= 1)
+					putchar(p.front[y] & k ? '#' : p.back[y] & k ? '.' : ' ');
+			break;
+		}
 		case 'k':
 		case 'K':
 		case 'U':
@@ -445,6 +457,9 @@ int main(int argc, char **argv)
 		}
 		case 'Y': clip_put(host_setting("drive"), a + 1); break;
 		case 'q': { char *c; clip_changed(host_setting("drive")); c = clip_changed(host_setting("drive")); printf("clipboard: %s\n", c ? c : "-"); free(c); break; }
+		case 'i': host_disk(a[1] - '0', a + 2); run(2); break;      /* i0/tmp/a.st: into drive A; i0: out again */
+		case 'J': host_stick(1, (unsigned)atoi(a + 1)); run(2); break;      /* a joystick: 1 left 2 right 4 up 8 down 16 fire */
+		case 'I': printf("new disk: %d\n", host_disk_new(a + 1, 9, 2)); break;
 		case 'W': host_small_toggle(); run(2); break;
 		case 'N': host_stop_program(); run(2); break;
 		case 'D':       /* the ST RAM into a file */

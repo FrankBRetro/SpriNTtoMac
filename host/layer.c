@@ -2053,14 +2053,14 @@ static uint32_t note(const LAYER *l, int x, int y, int at, uint32_t fg, uint32_t
 			rb += v & 0xff00ff;
 			g += v >> 8 & 255;
 		}
-		v = 0xff000000u | (rb >> 18 & 255) << 16 | (g >> 2) << 8 | (rb >> 2 & 255);
+		v = NOTED | (rb >> 18 & 255) << 16 | (g >> 2) << 8 | (rb >> 2 & 255);
 	}
 	else
 	{
 		for (i = 0; i < FINE_X; i++)
 			sum += f->c[0][i] + f->c[1][i];
 		sum = (sum + FINE_X) / (2 * FINE_X);
-		v = 0xff000000u | blend(bg, fg, sum, sum, sum);
+		v = NOTED | blend(bg, fg, sum, sum, sum);
 	}
 	if (letters == letter_room)
 	{
@@ -4133,19 +4133,100 @@ static uint32_t strip_pixel(const LAYER *t, int x, int y)
 	return 0xff000000u | (uint32_t)(c[0] / sum) << 16 | (uint32_t)(c[1] / sum) << 8 | (uint32_t)(c[2] / sum);
 }
 
+static bool near(uint32_t v, const uint8_t *key)
+{
+	return abs((int)(v >> 16 & 255) - key[0]) < 3 && abs((int)(v >> 8 & 255) - key[1]) < 3 && abs((int)(v & 255) - key[2]) < 3;
+}
+
+/* a pixel of a window that is glass, for a small picture of it: the highest byte is how solid it is there */
+static uint32_t glass_pixel(const LAYER *l, const uint8_t *p, size_t at, const PART *t)
+{
+	uint32_t v = (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3], r = 0;
+	int part = t->opaque * 255 / 100, a, i;
+
+	if (t->flags & GLASS_ALL && !L_SEE(p[0]))
+		return (uint32_t)(part ? part : 1) << 24 | v;
+	if (p[0] == L_FINE)             /* a letter, or none: so much of it is ink */
+	{
+		const CELL *f = &l->f[at];
+		int ink = 0;
+
+		if (f->fg >> 24 == 1 || NOTHING(f->bg) || !near(f->bg, t->key))
+			return 0xff000000u | v;
+		for (i = 0; i < 12; i++)
+			ink += f->c[i / 6][i % 6];
+		ink = ink / 3 > 255 ? 255 : ink / 3;
+		a = part + (255 - part) * ink / 255;
+		return (uint32_t)(a ? a : 1) << 24 | mix(f->bg & 0xffffff, f->fg & 0xffffff, a ? ink * 255 / a > 256 ? 256 : ink * 255 / a : 0);
+	}
+	if (L_SEE(p[0]))                /* 3D: its colour is there as much as it covers */
+	{
+		int left = 250 - (p[0] - 2);
+
+		a = part * left / 250 + 255 * (250 - left) / 250;
+		a = a ? a : 1;
+		for (i = 0; i < 3; i++)
+		{
+			int c = (p[1 + i] * 255 + t->key[i] * left * part / 250) / a;
+
+			r = r << 8 | (uint32_t)(c > 255 ? 255 : c);
+		}
+		return (uint32_t)a << 24 | r;
+	}
+	return (uint32_t)(near(v, t->key) ? part ? part : 1 : 255) << 24 | v;
+}
+
+/* a window alone, as one sees it: the highest byte is how solid it is, 0 where it is not */
 void layer_seen(uint32_t base, const LAYER *l, uint32_t *d)
 {
+	const LIST *list = l->id > 0 && l->id < DIALOG ? parts_of(base, l->id) : NULL;
+	bool see = l->opaque < 100;
+	PART own;
 	const SCREEN *s = find(base);
 	FRAMED *f = s && l->th && (l->theme & 0xff) ? frame_of(s, l) : NULL;
 	int i, x, y;
 
+	own.opaque = l->opaque;
+	own.flags = l->flags;
+	memcpy(own.key, l->key, 3);
+	if (l->flags & GLASS_MOST)
+		most(l, own.key);
+	for (i = 0; list && i < list->n; i++)
+		see = see || list->p[i].opaque < 100;
 	for (y = 0; y < l->h; y++)
 	{
 		const uint8_t *p = l->p + (size_t)y * l->bw * 4;
 
 		for (x = 0; x < l->w; x++, p += 4)
-			d[(size_t)y * l->w + x] = p[0] >= L_INVERT || (y < l->th && l->tw > 0 && x >= l->tw) ? 0
-				: 0xff000000u | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+		{
+			const PART *t = &own;
+
+			if (p[0] >= L_INVERT || (y < l->th && l->tw > 0 && x >= l->tw))
+			{
+				d[(size_t)y * l->w + x] = 0;
+				continue;
+			}
+			/* only inside: the frame is solid */
+			if (see && x >= l->gx - l->x && x < l->gx - l->x + l->gw && y >= l->gy - l->y && y < l->gy - l->y + l->gh)
+			{
+				for (i = list ? list->n - 1 : -1; i >= 0; i--)
+				{
+					const PART *q = &list->p[i];
+					int qx = l->gx - l->x + q->x, qy = l->gy - l->y + q->y;
+
+					if (x >= qx && x < qx + q->w && y >= qy && y < qy + q->h)
+						break;
+				}
+				if (i >= 0)
+					t = &list->p[i];
+				if (t->opaque < 100)
+				{
+					d[(size_t)y * l->w + x] = glass_pixel(l, p, (size_t)y * l->bw + x, t);
+					continue;
+				}
+			}
+			d[(size_t)y * l->w + x] = 0xff000000u | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+		}
 	}
 	for (i = 0; f && i < STRIPS; i++)
 	{

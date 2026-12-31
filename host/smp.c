@@ -181,6 +181,8 @@ uint8_t *SprintHost_Memory(void)
 
 /* ---- the first processor's side ------------------------------------------ */
 
+int smp_cpus(void) { return others < 0 ? 1 : others + 1; }
+
 void smp_calls(uint64_t *did, uint64_t *sent)
 {
 	int i;

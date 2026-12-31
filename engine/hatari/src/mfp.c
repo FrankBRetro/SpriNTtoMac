@@ -1976,8 +1976,9 @@ static uint8_t	MFP_Main_Compute_GPIP5_FDC_HDC ( void )
 
 	Bit = FDC_Get_Line_IRQ_MFP() & HDC_Get_Line_IRQ_MFP();
 
-	/* On Falcon, take SCSI's IRQ in account */
-	if (Config_IsMachineFalcon())
+	/* On Falcon, take SCSI's IRQ in account.  SpriNTtoMac: only if there is something on that bus,
+	 * or its reset would keep the line low and each command of the FDC would seem to be ready at once */
+	if (Config_IsMachineFalcon() && bScsiEmuOn)
 		Bit &= MGP_GPIP_NOT_State ( Ncr5380_Get_Line_IRQ_MFP() );
 
 	return Bit;

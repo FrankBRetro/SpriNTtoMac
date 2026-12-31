@@ -226,7 +226,7 @@ const uint32_t *live_program(int u, int n, const LIVEPIC *s, bool soft, int *pw,
 		live_soft(n, s, p->pic[k]);
 		p->shown = k;
 	}
-	else if (!p->ticket)
+	else if (!p->ticket && (p->shown < 0 || now() - p->begun > 1 / 61.0))
 	{
 		begin(p, n, s);
 		look(p);

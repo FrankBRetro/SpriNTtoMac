@@ -1,0 +1,3 @@
+DREAMCND.XM is "Dream Candy" (2015), a module for FastTracker 2 with 24 channels, by Drozerix.
+He has put it into the public domain: https://modarchive.org/module.php?178565
+MD5 8576c1526e7af534e09e01766f038aff. Thank you, Drozerix!

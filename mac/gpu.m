@@ -189,10 +189,21 @@ static id<MTLCommandQueue> scene_queue;
 static __strong id<MTLComputePipelineState> scene_program[SCENES];
 static _Atomic int scene_ready[SCENES];                 /* 0: not asked for, 1: being translated, 2: there, -1: it failed */
 
+/*
+ * A picture is made in strips of a few ms, one after the other.  The GPU does not leave what it
+ * has begun, so while one of 30 ms is made the windows, and the mouse, would stand still.
+ */
+#define STRIP 0.003                                     /* seconds */
+static _Atomic int scene_rows[SCENES];                  /* so many lines take that long */
+
 @interface Ticket : NSObject
 {
 @public
-	id<MTLCommandBuffer> order;
+	int scene, next;                                /* the line that comes next */
+	LIVEPIC pic;
+	id<MTLBuffer> to;
+	size_t at;
+	_Atomic int state;                              /* 0: it is being made, 1: complete, -1: it failed */
 }
 @end
 
@@ -205,8 +216,10 @@ static void translate(int n)
 	NSString *a = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:@"scene.h"] encoding:NSUTF8StringEncoding error:nil];
 	NSString *b = [NSString stringWithContentsOfFile:[folder stringByAppendingPathComponent:[file stringByAppendingString:@".h"]]
 	               encoding:NSUTF8StringEncoding error:nil];
-	NSString *all = @"\nkernel void picture(uint2 g [[thread_position_in_grid]], constant live::LIVE &s [[buffer(0)]], device uint *to [[buffer(1)]])\n"
+	NSString *all = @"\nkernel void picture(uint2 at [[thread_position_in_grid]], constant live::LIVE &s [[buffer(0)]], device uint *to [[buffer(1)]],\n"
+	                 "                    constant uint &from [[buffer(2)]])\n"
 	                 "{\n"
+	                 "	uint2 g = uint2(at.x, at.y + from);\n"
 	                 "	float2 p = float2((float(g.x) * 2.0f + 1.0f - float(s.w)) / float(s.h), 1.0f - (float(g.y) * 2.0f + 1.0f) / float(s.h));\n"
 	                 "	float3 c = clamp(live::scene(p, s), 0.0f, 1.0f) * 255.0f + 0.5f;\n"
 	                 "	to[g.y * uint(s.w) + g.x] = 0xff000000u | uint(c.x) << 16 | uint(c.y) << 8 | uint(c.z);\n"
@@ -229,6 +242,53 @@ static void translate(int n)
 	});
 }
 
+static void strip(Ticket *t)
+{
+	@autoreleasepool
+	{
+		id<MTLComputePipelineState> p = scene_program[t->scene];
+		id<MTLCommandBuffer> order = [scene_queue commandBuffer];
+		id<MTLComputeCommandEncoder> e = [order computeCommandEncoder];
+		NSUInteger w = p.threadExecutionWidth;
+		uint32_t from = (uint32_t)t->next;
+		int rows = scene_rows[t->scene];
+
+		rows = rows < 8 ? 32 : rows;
+		rows = rows > t->pic.h - t->next ? t->pic.h - t->next : rows;
+		t->next += rows;
+		[e setComputePipelineState:p];
+		[e setBytes:&t->pic length:sizeof(t->pic) atIndex:0];
+		[e setBuffer:t->to offset:t->at atIndex:1];
+		[e setBytes:&from length:sizeof(from) atIndex:2];
+		[e dispatchThreads:MTLSizeMake(t->pic.w, rows, 1) threadsPerThreadgroup:MTLSizeMake(w, p.maxTotalThreadsPerThreadgroup / w, 1)];
+		[e endEncoding];
+		[order addCompletedHandler:^(id<MTLCommandBuffer> x)
+		{
+			double took = x.GPUEndTime - x.GPUStartTime;
+
+			metal_spent(FOR_LIVE, x);
+			if (x.status != MTLCommandBufferStatusCompleted)
+			{
+				NSLog(@"GPU: live picture: %@", x.error);
+				t->state = -1;
+				return;
+			}
+			if (took > 0 && took < 1 && rows >= 8)
+			{
+				double now = rows * STRIP / took, was = scene_rows[t->scene] < 8 ? 32 : scene_rows[t->scene];
+
+				now = now > was * 2 ? was * 2 : now;    /* the sky is quicker than the sea */
+				scene_rows[t->scene] = now < 8 ? 8 : now > 4096 ? 4096 : (int)now;
+			}
+			if (t->next < t->pic.h)
+				strip(t);
+			else
+				t->state = 1;
+		}];
+		[order commit];
+	}
+}
+
 static void *new_scene(int n, const LIVEPIC *s, uint32_t *to)
 {
 	Ticket *t;
@@ -244,27 +304,13 @@ static void *new_scene(int n, const LIVEPIC *s, uint32_t *to)
 					translate(i);
 		return NULL;
 	}
-	@autoreleasepool
-	{
-		id<MTLComputePipelineState> p = scene_program[n];
-		id<MTLComputeCommandEncoder> e;
-		NSUInteger w = p.threadExecutionWidth;
-		size_t at = 0;
-		id<MTLBuffer> b = metal_find(to, &at);
-
-		if (!b)
-			return NULL;
-		t = [Ticket new];
-		t->order = [scene_queue commandBuffer];
-		e = [t->order computeCommandEncoder];
-		[e setComputePipelineState:p];
-		[e setBytes:s length:sizeof(*s) atIndex:0];
-		[e setBuffer:b offset:at atIndex:1];
-		[e dispatchThreads:MTLSizeMake(s->w, s->h, 1) threadsPerThreadgroup:MTLSizeMake(w, p.maxTotalThreadsPerThreadgroup / w, 1)];
-		[e endEncoding];
-		[t->order addCompletedHandler:^(id<MTLCommandBuffer> x) { metal_spent(FOR_LIVE, x); }];
-		[t->order commit];
-	}
+	t = [Ticket new];
+	t->to = metal_find(to, &t->at);
+	if (!t->to || s->w < 1 || s->h < 1)
+		return NULL;
+	t->scene = n;
+	t->pic = *s;
+	strip(t);
 	return (void *)CFBridgingRetain(t);
 }
 
@@ -275,15 +321,11 @@ static bool no_scene(int n)
 
 static int state_of_scene(void *ticket)
 {
-	Ticket *t = (__bridge Ticket *)ticket;
-	MTLCommandBufferStatus s = t->order.status;
+	int state = ((__bridge Ticket *)ticket)->state;
 
-	if (s != MTLCommandBufferStatusCompleted && s != MTLCommandBufferStatusError)
-		return 0;
-	if (s == MTLCommandBufferStatusError)
-		NSLog(@"GPU: live picture: %@", t->order.error);
-	CFBridgingRelease(ticket);
-	return s == MTLCommandBufferStatusCompleted ? 1 : -1;
+	if (state)
+		CFBridgingRelease(ticket);
+	return state;
 }
 
 static const GPU metal = { new_room, no_room, begin, step, finish, new_scene, no_scene, use, state_of_scene };

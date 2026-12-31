@@ -7,6 +7,7 @@
 #ifndef MACVDI_H
 #define MACVDI_H
 
+#include "host.h"
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -39,5 +40,9 @@ bool macvdi_behind(uint32_t base, int w, int h, int planes, uint32_t **pixels, i
 void macvdi_arrow(uint32_t *d, int width, int height, int scale, int mx, int my);
 
 bool macvdi_size(uint32_t base, int *width, int *height);
+
+int macvdi_shape(HOSTPOINTER *p);
+void macvdi_mac_shows(bool it);
+extern bool macvdi_same;
 
 #endif

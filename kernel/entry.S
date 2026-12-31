@@ -795,6 +795,19 @@ SYM(thread_end):
 	move.w	#0x1f9,-(sp)
 	trap	#1
 
+| Trap #2 of a program in user mode, when somebody else shall have the processor: soon() in sched.c
+	.globl	SYM(soon_entry)
+SYM(soon_entry):
+	btst	#5,(sp)
+	bne	1f
+	movem.l	d0-d7/a0-a6,-(sp)
+	ENTER
+	jsr	SYM(soon_now)
+	LEAVE
+	movem.l	(sp)+,d0-d7/a0-a6
+1:	move.l	SYM(soon_old),-(sp)
+	rts
+
 | Trap #2 while a real-time thread has interrupted somebody (rt_hold()): it has to wait until
 | he is out of the AES or the VDI.
 	.globl	SYM(trap2_entry)

@@ -61,7 +61,7 @@ extern char **environ;
 enum { GST_OPEN = 80, GST_CLOSE, GST_INFO, GST_DRAW, GST_FOCUS, GST_MOUSE, GST_TELL };
 enum { T_RESET, T_PAUSE, T_DISK_A, T_DISK_B, T_JOYSTICK };
 enum { E_NOT_HERE = -1, E_TOO_MANY = -2, E_FOLDER = -3, E_TOS = -4, E_DISK = -5, E_START = -6 };
-enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_MIDI };
+enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_MIDI, EV_STICK };
 
 typedef struct
 {
@@ -323,6 +323,7 @@ static int start(uint32_t settings)
 	arg[a++] = "screen=st";
 	arg[a++] = "cpus=1";
 	arg[a++] = "fastram=-32";
+	arg[a++] = "hatari_joystick_port0=real";
 	for (l = lines; l && *l && a < 78; l = next)
 	{
 		next = strpbrk(l, "\r\n");
@@ -738,6 +739,19 @@ bool guest_keys_up(void)
 	return false;
 }
 
+void guest_stick(int port, unsigned state)
+{
+	int i;
+
+	if (is_guest)
+		return;
+	pthread_mutex_lock(&lock);
+	for (i = 0; i < MOST; i++)
+		if (slot[i].g)
+			event(&slot[i], EV_STICK, port, (int)state);
+	pthread_mutex_unlock(&lock);
+}
+
 /*
  * GEM only tells its programs of a click when it knows whether it was a double one.
  * So the buttons come from here; without capturing the mouse the machine has them, too.
@@ -838,6 +852,7 @@ static void take(GUEST *g)
 		case EV_RESET:    host_reset(); break;
 		case EV_DISK:     host_disk(a, g->disk[a & 1]); break;
 		case EV_JOYSTICK: host_joystick_keys(a); break;
+		case EV_STICK:    host_stick(a, (unsigned)b); break;
 		case EV_MIDI:
 		{
 			uint8_t m = (uint8_t)a;

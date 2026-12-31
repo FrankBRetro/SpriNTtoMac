@@ -116,6 +116,9 @@ typedef struct
 	int rings;                      /* px_glass(): so many, behind the 'parts' */
 } STEP;
 
+/* the top byte of a pixel in the picture that has finer parts.  All others have ff: so one of the same colour that
+ * covers it later is not taken for it, or the edges of the letters below would shine through */
+#define NOTED 0xfe000000u
 /* what is kept for the finer letters, for each pixel: stamp, the pixel, and its four parts */
 #define NOTE 6
 
@@ -202,7 +205,7 @@ FN uint px_note(int x, int y, FIX STEP *o, DEV const uint *p, DEV const FINECELL
 			g += v >> 8 & 0xffu;
 			n[2 + k] = 0xff000000u | v;
 		}
-		v = 0xff000000u | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
+		v = NOTED | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
 		n[0] = o->stamp;
 		n[1] = v;
 		if (o->dots < 2)
@@ -213,7 +216,7 @@ FN uint px_note(int x, int y, FIX STEP *o, DEV const uint *p, DEV const FINECELL
 	for (i = 0; i < 6; i++)
 		sum += f[at].c[0][i] + f[at].c[1][i];
 	sum = (sum + 6) / 12;
-	v = 0xff000000u | px_blend(bg, fg, sum, sum, sum);
+	v = NOTED | px_blend(bg, fg, sum, sum, sum);
 	for (k = 0; k < 2; k++)
 		for (j = 0; j < 6; j++)
 		{
@@ -587,7 +590,7 @@ FN void px_live(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DEV
 		if (!o->base)
 			n[2 + k] = 0xff000000u | v;
 	}
-	v = 0xff000000u | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
+	v = NOTED | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
 	*d = v;
 	if (o->base)
 		return;
@@ -946,7 +949,7 @@ FN void px_lens(int x, int y, FIX STEP *o, DEV uint *out, DEV const uint *p, DEV
 		if (!o->base)
 			n[2 + k] = 0xff000000u | v;
 	}
-	v = 0xff000000u | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
+	v = NOTED | (rb >> 18 & 0xffu) << 16 | (g >> 2) << 8 | (rb >> 2 & 0xffu);
 	*d = v;
 	if (o->base)
 		return;

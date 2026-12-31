@@ -29,6 +29,7 @@ static JOB job[MOST];
 static int first, jobs;
 static double at, from_x, from_y, x = 0.5, y = 0.5;     /* ms since this one began; where it began; now */
 static bool began, moving;
+static _Atomic bool last_one;           /* it has moved the mouse, not the user */
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char *text;
@@ -37,11 +38,17 @@ static bool stop;
 
 void robot_saw(double nx, double ny)
 {
+	last_one = moving;
 	if (!moving)
 	{
 		x = nx;
 		y = ny;
 	}
+}
+
+bool robot_hand(void)
+{
+	return last_one;
 }
 
 void robot_step(double rate)

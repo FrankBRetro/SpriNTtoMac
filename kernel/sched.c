@@ -286,6 +286,44 @@ short tick_gone(void)
     return due ? gone + TICK_PARTS : gone;
 }
 
+/*
+ * Somebody more urgent waits, but the running program is in the VDI or the AES, where nobody
+ * can go on instead (can_preempt()).  A program that does nothing but draw is there nearly
+ * always when the clock ticks, so the others missed one tick after the other: Lines waited 16 ms
+ * for each of its system calls beside Fbench.  So its next trap #2 from user mode lets them in.
+ * That is as if it had been interrupted just before it.  The vector is only changed until then,
+ * or until the next schedule().  At spl7.
+ */
+extern void soon_entry(void);
+void (*soon_old)(void);
+#define TRAP2 (*(void (**)(void))0x88)
+
+static void soon(void)
+{
+    if (!kernel_ready || idling || !curproc || curproc->tosvs || curproc->state != S_RUN || TRAP2 == soon_entry)
+        return;
+    soon_old = TRAP2;
+    TRAP2 = soon_entry;
+}
+
+static void soon_off(void)
+{
+    if (TRAP2 == soon_entry)
+        TRAP2 = soon_old;
+}
+
+/* from soon_entry */
+void soon_now(void)
+{
+    ushort sr = spl7();
+
+    soon_off();
+    spl(sr);
+    if (need_resched && kernel_ready && !idling && !rt_held && !curproc->in_rom && !rom_depth && !curproc->tosvs
+        && curproc->state == S_RUN)
+        schedule();
+}
+
 void make_ready(struct proc *p)
 {
     ushort sr = spl7();
@@ -309,6 +347,7 @@ void make_ready(struct proc *p)
             if (first > 0 && (!p->timed_out || p->nice < 0)) {
                 rq_push(p);
                 need_resched = 1;
+                soon();
             } else {
                 rq_append(p);
             }
@@ -327,8 +366,10 @@ void make_ready(struct proc *p)
          * running one's slice short either: with a few programs polling
          * the AES every 10 ms, one that had work to do got half the
          * processor (MiNT lets it finish its slice, too). */
-        if (p != curproc && !p->timed_out && (!is_hidden(p) || idling || is_hidden(curproc)))
+        if (p != curproc && !p->timed_out && (!is_hidden(p) || idling || is_hidden(curproc))) {
             need_resched = 1;
+            soon();
+        }
     }
     spl(sr);
 }
@@ -350,6 +391,7 @@ void schedule(void)
 
     kbd_window();
     need_resched = 0;
+    soon_off();
     if (old->state == S_RUN) {
         if (old->slice <= 0)
             old->hog = 1;               /* all of its slice, and it wants more */
@@ -679,7 +721,9 @@ struct vscreen *vs_vbl_in(void)
     if (v == vs_front || !vs_table)
         return NULL;
     vs_vblraw = 1;
-    if (!*vs_table->curflag)
+    /* and what the TOS copies there: the colours that wait at colorptr.  Those of ST modes are in the Falcon's
+     * variables that are exchanged: with those of another screen all became black */
+    if (!*vs_table->curflag && !*(volatile ulong *)0x45a)
         return NULL;
     vs_vblraw = 0;
     sr = spl7();
@@ -1725,6 +1769,8 @@ void timer_tick(struct tframe *tf)
     preempt_check(tf);
     if (need_resched && (tf->sr & SR_SUPER) && !rt_held)
         rt_hold(tf);
+    if (need_resched && (tf->sr & SR_SUPER))
+        soon();
 
     /* a signal may be waiting for a CPU bound user process */
     if (curproc->sigpending && sig_deliverable(curproc) &&

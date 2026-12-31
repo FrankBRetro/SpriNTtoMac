@@ -33,6 +33,18 @@ bool host_off(void);                    /* has it switched itself off? */
 /* the picture: copies it if it is newer than *serial. 0xffRRGGBB */
 /* scale: 1, or 2 with finer letters: then it has twice as many pixels both ways */
 bool host_picture(uint32_t **buf, int *cap, int *w, int *h, int *scale, uint32_t *serial);
+/*
+ * The pointer, if the front end shows it: it goes with the mouse then, however long a picture takes.
+ * can: it is able to do so now.  In the picture it is only where the front end has none to show
+ */
+enum { POINTER_IN_PICTURE, POINTER_ARROW, POINTER_SHAPE, POINTER_HIDDEN };
+typedef struct
+{
+	uint16_t back[16], front[16];   /* bit 15 is on the left */
+	uint32_t bg, fg;
+	int hx, hy;                     /* this pixel of it is where the mouse is */
+} HOSTPOINTER;
+int host_pointer(bool can, HOSTPOINTER *p);
 /* for those: pixels of the display for one of the machine (1 if it is not 2), and may its
  * red, green and blue be used on their own? Only if the picture is shown dot for dot */
 void host_dots(int n, bool colour);
@@ -52,8 +64,13 @@ void host_mouse_move(int dx, int dy);   /* captured mouse */
 
 /* a floppy disk for drive 0 or 1; "": none */
 void host_disk(int drive, const char *path);
+/* makes the file of an empty disk: with 9 or 10 sectors a track, or 18 for HD.  From any thread */
+bool host_disk_new(const char *path, int sectors, int sides);
 /* the arrow keys and Alternate are the joystick in port 1 */
 void host_joystick_keys(bool on);
+/* a real one: port 1, or 0 where the mouse is; left 1, right 2, up 4, down 8, fire 16. For the
+   machine and for the Ataris in its windows.  From any thread */
+void host_stick(int port, unsigned state);
 const char *host_setting(const char *name);
 
 /* sound: fills n stereo samples, silence where there is none */

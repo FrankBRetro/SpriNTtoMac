@@ -13,6 +13,7 @@
 #include "stMemory.h"
 #include "m68000.h"
 #include "floppy.h"
+#include "createBlankImage.h"
 #include "inffile.h"
 #include "atari.h"
 
@@ -74,6 +75,20 @@ void atari_disk(int drive, const char *path)
 		Floppy_InsertDiskIntoDrive(drive);
 }
 
+void atari_disks_keep(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_FLOPPYDRIVES; i++)
+		if (EmulationDrives[i].bDiskInserted && EmulationDrives[i].bContentsChanged)
+			Floppy_SaveChanges(i);
+}
+
+bool atari_disk_new(const char *path, int sectors, int sides)
+{
+	return CreateBlankImage_CreateFile(path, 80, sectors, sides, NULL);
+}
+
 uint32_t atari_long(uint32_t addr)
 {
 	return STMemory_ReadLong(addr);
@@ -87,6 +102,15 @@ void atari_own_picture(bool (*picture)(void))
 void atari_speed(int times)
 {
 	SprintHost_Speed = times < 0 ? 0 : times > 64 ? 64 : times;
+}
+
+extern bool SprintHost_FireApart;       /* ikbd.c */
+extern bool SprintHost_FloppyAtOnce;    /* fdc.c */
+
+void atari_desktop(void)
+{
+	SprintHost_FireApart = true;
+	SprintHost_FloppyAtOnce = true;
 }
 
 void atari_jit(int on)

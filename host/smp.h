@@ -13,6 +13,7 @@
 
 /* what the other processors need to know to be the same machine; count: with the first */
 void smp_init(char *const *settings, int n, int count);
+int smp_cpus(void);                      /* how many processors the machine has now */
 void smp_stop(void);                    /* all of them, now */
 void smp_hold(bool hold);               /* the machine pauses */
 /* a call from the machine: SMP_... */

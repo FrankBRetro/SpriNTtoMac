@@ -20,6 +20,7 @@ bool guest_key(int stcode, bool down);
 bool guest_keys_up(void);
 bool guest_button(int which, bool down);
 bool guest_move(int dx, int dy);
+void guest_stick(int port, unsigned state);      /* a joystick: for all of them */
 void guest_at(void);                    /* the mouse is not captured */
 bool guest_midi(void (*to)(const uint8_t *message, int n));     /* theirs */
 bool guest_midi_in(const uint8_t *m, int n);

@@ -33,6 +33,9 @@
 <p>Drive C is an ordinary folder of the Mac. Put a file into it with the Finder, and the desktop shows it. <b>Machine &gt; Show Drive C in Finder</b> (<kbd>&#8984; D</kbd>) opens it, <b>Machine &gt; Choose Drive C&hellip;</b> takes another folder. Names can be long.</p>
 <p>Long names, as on the Mac, can be used on drive C and on other folders of the Mac: the desktop, the file selector and all programs that read folders the MiNT way show and make them. Older programs see a short name with a <code>~</code> in it instead, such as <code>MYLO~7DS.TXT</code>, which is always the same for one file. A path can have up to 127 characters. A name with letters that the ST does not have is shown as a short one. Floppy disks keep to 8.3. <code>longnames=0</code> in <code>machine.cnf</code> gives 8.3 names only.</p>
 <p>The program and its drive C are two things. The drive is the folder <b>SpriNT Drive</b> in Documents, with your own files on it: copy it if you want a backup. A new SpriNTtoMac does not touch it: put the new program in the place of the old one, whenever you like. Somebody who has used SpriNTtoMac before 1.0 has the drive in <code>Library/Application Support/SpriNTtoMac/C</code>, and it stays there.</p>
+<h2>Floppy disks</h2>
+<p>Drives A and B take the image of a disk, a file that ends in <code>.st</code>, <code>.msa</code>, <code>.dim</code> or <code>.stx</code>: <b>Machine &gt; Floppy Disks &gt; Insert into Drive A&hellip;</b> (<kbd>&#8679;&#8984; A</kbd>, for B <kbd>&#8679;&#8984; B</kbd>). Open the drive on the desktop then; if its window is open already, press <kbd>Esc</kbd> in it to have the new disk read. What is written to a disk is in its file a second later. A file that is locked in the Finder is a disk that is write protected. <b>Eject</b> takes the disk out, and so does the end of SpriNTtoMac.</p>
+<p><b>New Disk&hellip;</b> (<kbd>&#8679;&#8984; N</kbd>) makes an empty one, already formatted: 720 KB, which every ST with a two-sided drive reads, 800 KB, 360 KB, or 1.44 MB.</p>
 <h2>Updating</h2>
 <ul><li>A new version comes with a new <b>SpriNT Drive.zip</b>. Do not unpack that one: <b>Machine &gt; Update Drive C&hellip;</b> takes it as it is, brings your drive up to date, and starts the machine again.</li>
 <li>Files that you have made are never touched. One that came with SpriNTtoMac and that you have changed stays as it is; the new one goes to <code>C:\SPRINT\NEW</code>. What you have deleted stays away.</li>
@@ -45,9 +48,9 @@ sh run.sh</pre>
 <h2>The machine&rsquo;s settings</h2>
 <p><b>SpriNTtoMac &gt; Settings&hellip;</b> (<kbd>&#8984; ,</kbd>) has them: any amount of memory, any number of processors, any size of the screen. The menu <b>Machine</b> has the usual ones. They count from the next start; <b>Save and Restart</b> does that at once.</p>
 <table><tr><th>Setting</th><th>What it means</th></tr>
-<tr><td>Fast RAM</td><td>Up to 3072 MB, which is 3 GB. The Mac only gives what is really used.</td></tr>
+<tr><td>Fast RAM</td><td>Any number of MB from 16 to 4096, or none. 4096 MB, or 4 GB, is all that a 68030 can address: 64 MB of it are for the screens, the ROM and the hardware. The Mac only gives what is really used.</td></tr>
 <tr><td>Processors</td><td>How many 68030s there are, at most as many as the Mac has cores, and 32.</td></tr>
-<tr><td>Screen</td><td>The size of the first workspace, from 320 &times; 200 to 4096 &times; 2160, with 16 or 32 bits a pixel.</td></tr>
+<tr><td>Screen</td><td>The size of the first workspace: a usual one from the list, or any other, from 320 &times; 200 to 4096 &times; 2160, with 16 or 32 bits a pixel.</td></tr>
 <tr><td>MIDI</td><td>What happens to notes: chapter 13.</td></tr></table>
 
 <h1>3. The desktop</h1>
@@ -55,7 +58,7 @@ sh run.sh</pre>
 <p>Double-click a drive or a folder to look into it, and a program to start it. The desktop goes on working while programs run. Drag icons to copy them; hold <b>Control</b> to move them instead.</p>
 <h2>A picture behind it</h2>
 <p><b>View &gt; Set background&hellip;</b> chooses a picture, or a new one each time and for each workspace. JPEG, PNG and BMP files in the folder <code>WALLPAPER</code> beside the app are offered. <i>Fill the screen</i> covers all of it, <i>Fit to width</i> and <i>Tile</i> are the others. <i>Windows solid</i> says how much one sees through the desktop&rsquo;s own windows. <b>Options &gt; Save desktop</b> keeps all of this.</p>
-<p>Each workspace gets another picture by itself, so that you see where you are. At the end of the list there are pictures that move: the wreck in the sea, a Highland glen, northern lights, the planets and rain on the window. The Mac&rsquo;s GPU draws them, and slows down on battery.</p>
+<p>Each workspace gets another picture by itself, so that you see where you are. At the end of the list there are pictures that move: the wreck in the sea, a Highland glen, northern lights, the planets and rain on the window. The Mac&rsquo;s GPU draws them, and slows down on battery. The demo <b>Scenes</b> shows them in a window, and <b>Draw &gt; Use as wallpaper</b> there puts one behind the workspace. <b>Options &gt; Save desktop</b> keeps it.</p>
 <h2>The dock</h2>
 <figure><img src="mac/dock.png" alt="The dock with the panel of workspaces"><figcaption>The dock at the right, and the panel that comes out of <i>Workspaces</i>. What draws in the other workspaces goes on drawing in the panel.</figcaption></figure>
 <p>The dock at the right edge has your programs in groups, the documents that were used last, and four more icons. Click on a group, and its programs come up in a window. Drag the dock by any free place; the small button at its top folds it into the menu bar, and a click there brings it back. A program gets into a group with <b>Install application</b>, or if you drop it on the group&rsquo;s window.</p>
@@ -69,7 +72,7 @@ sh run.sh</pre>
 <figure class="half"><img src="mac/wsmenu.png" alt="The workspace menu"><figcaption>The workspace menu, with the free memory in its last line.</figcaption></figure>
 <table><tr><th>Line</th><th>What it does</th></tr>
 <tr><td>Workspace 1, 2&hellip;</td><td>Goes there. <i>In a window</i> below a small one shows it on top of this workspace.</td></tr>
-<tr><td>New workspace&hellip;</td><td>Another screen, also with another size or number of colours.</td></tr>
+<tr><td>New workspace&hellip;</td><td>Another screen, also with another size or number of colours: up to 20 of them.</td></tr>
 <tr><td>Close workspace</td><td>Ends this one and its programs.</td></tr>
 <tr><td>Windows as layers</td><td>On or off, for this workspace.</td></tr>
 <tr><td>All windows, This program&rsquo;s, All workspaces</td><td>Shows them side by side; click on the one you want.</td></tr>
@@ -116,7 +119,7 @@ sh run.sh</pre>
 <p>A workspace is a screen of its own, with its own desktop, programs, menu bar, resolution and colours. The gadget at the very right of the menu bar goes to the next one.</p>
 <figure><img src="mac/spaces.png" alt="Two workspaces"><figcaption>Workspace 2 has been pulled down by its menu bar. Workspace 1 goes on behind it.</figcaption></figure>
 <ul><li>Pull a workspace down by a free place in its menu bar, and you see the next one behind it. Click there and it comes to the front.</li>
-<li><kbd>Control Alternate 1</kbd>, <kbd>2</kbd>&hellip; go to a workspace directly. In a map of four screens 1 to 4 are its screens.</li>
+<li><kbd>Control Alternate 1</kbd>, <kbd>2</kbd>&hellip; go to a workspace directly. In a map of four screens 1 to 4 are its screens, and the picture glides from one to the other.</li>
 <li><kbd>Control Alternate</kbd> with an arrow key goes to the screen on that side. The menu <b>View</b> has the same with <kbd>&#8997; &#8984;</kbd> and an arrow, and <kbd>&#8984; 0</kbd> for the next workspace.</li>
 <li>The programs of the workspace in front get more of the processors. How much more: panel <b>Screens</b>, <i>Shown first</i>.</li></ul>
 
@@ -131,12 +134,14 @@ sh run.sh</pre>
 <p>Games, demos and everything that writes to the hardware run in <code>ATARI.PRG</code>: a complete ST, STE, TT or Falcon with its own processor and chips, by Hatari. If a program crashes there, nothing else notices.</p>
 <ul><li>A double click on a floppy disk image (<code>.ST</code>, <code>.MSA</code>, <code>.STX</code>, <code>.DIM</code>) starts an STE with that disk. Disk 2 is put into drive B if its name says so.</li>
 <li>A program with <i>Runs in: Hatari</i> starts there with its folder as drive C.</li>
-<li>The arrow keys are the joystick and <b>Option</b> is its button; <kbd>&#8984; M</kbd> captures the mouse.</li>
+<li>A joystick of the Mac is in port 1. Without one, the arrow keys can be it, and <b>Option</b> its button; <kbd>&#8984; M</kbd> captures the mouse.</li>
 <li><b>Machine &gt; Settings&hellip;</b> in its menu has the kind of Atari, memory, monitor and TOS. Some old games only run with the TOS of their time; you need an image of it, as none comes with SpriNTtoMac.</li></ul>
 
 <h2>An Amiga in a window</h2>
-<p>A-UAE, if you have put it into <code>C:\APPS\A-UAE</code>, does the same for the Amiga. <code>AMIGA.PRG</code> lists your Amigas; a double click starts one. It needs a Kickstart file, which is not part of SpriNTtoMac. <b>Settings&hellip;</b> has the processor, memory, disks, and how often the picture is drawn and how fine the sound is, if a demo asks for more than there is.</p>
+<p>A-UAE, in <code>C:\APPS\A-UAE</code>, does the same for the Amiga. Its sources are at <code>github.com/FrankBRetro/a-uae</code>. <code>AMIGA.PRG</code> lists your Amigas; a double click starts one. It needs a Kickstart file, which is not part of SpriNTtoMac. <b>Settings&hellip;</b> has the processor, memory, disks, and how often the picture is drawn and how fine the sound is, if a demo asks for more than there is.</p>
 
+<h2>Joysticks</h2>
+<p>Plug a joystick or a game controller into the Mac, or pair it, at any time: the first one is in port 1, a second one in port 0. That holds for all emulators, in a window and with the whole screen: an Atari in a window, the Amiga, SPECS (<i>Options</i> has Kempston, Sinclair or cursor) and GEORGE. Every direction pad and stick moves it, and every button fires. <b>SpriNTtoMac &gt; Settings&hellip;</b> shows which ones there are, and can switch them off. They only count while SpriNTtoMac&rsquo;s window is in front.</p>
 <h1>8. Installing an application</h1>
 <p>Click once on a program, then <b>Options &gt; Install application&hellip;</b> The desktop remembers what you say here after <b>Save desktop</b>.</p>
 <figure><img src="mac/install.png" alt="Install application"><figcaption>How a program starts, where, and for which documents.</figcaption></figure>
@@ -224,7 +229,7 @@ sh run.sh</pre>
 <h1 style="break-before:page">13. Sound and MIDI</h1>
 <div class="two"><figure><img src="mac/mixer.png" alt="Mixer"><figcaption>The mixer: a slider for each program.</figcaption></figure><figure><img src="mac/midi.png" alt="MIDI player"><figcaption>The MIDI player.</figcaption></figure></div>
 <p>Up to 64 programs can be heard at the same time. <b>Machine &gt; Sound</b> has the loudspeaker and the microphone. <code>C:\APPS\MIXER\MIXER.APP</code> has a slider for each of them, and one for all, also for MIDI; a click on the loudspeaker in the menu bar, beside the meters, opens it. They go to eleven. In MShell, <code>cp SONG.WAV /dev/audio</code> plays a file.</p>
-<p>What a program sends to the MIDI port the Mac plays with its own instruments. <b>Machine &gt; MIDI</b> also has the instruments and keyboards that the Mac knows, a setting for programs from before General MIDI, and <i>Silence</i> for a note that stays. Other music programs on the Mac see a port called &ldquo;SpriNTtoMac&rdquo;.</p>
+<p><b>fMIDI</b>, under Music, records and arranges pieces of several tracks. What a program sends to the MIDI port the Mac plays with its own instruments. <b>Machine &gt; MIDI</b> also has the instruments and keyboards that the Mac knows, a setting for programs from before General MIDI, and <i>Silence</i> for a note that stays. Other music programs on the Mac see a port called &ldquo;SpriNTtoMac&rdquo;.</p>
 
 <h1>14. The Mac around it</h1>
 <h2>Copy and paste</h2>
@@ -239,12 +244,13 @@ sh run.sh</pre>
 <h2>The demos</h2>
 <p><code>C:\DEMOS</code> has small programs in windows of any size: a teapot, many teapots, a galaxy, a planet, a flight over mountains, shapes, plasma, fire, water and lines, the running programs as a city in 3D, the moving pictures of the desktop, and the Loupe. Their <b>Draw</b> menu says who draws: the Mac&rsquo;s GPU, the Mac&rsquo;s processor, or a 68030, each single pixel of it.</p>
 <h2>The tour</h2>
-<p><code>C:\TOUR\TOUR.PRG</code> shows most of what is in this manual by itself, in 24 chapters, with Stapley&rsquo;s remarks. Tick what you want to see, then <b>Start</b>. It moves the mouse, so let it. The chapter with the Amiga needs a disk of your own, and is left out if there is none. At the end all is as it was.</p>
+<p><code>C:\TOUR\TOUR.PRG</code> shows most of what is in this manual by itself, in 24 chapters, with Stapley&rsquo;s remarks. Tick what you want to see, then <b>Start</b>. It moves the mouse, so let it. The chapters with the games and the Amiga need files of your own, which are listed at the beginning of <code>TOUR.REX</code>; they are left out without them. At the end all is as it was.</p>
 <h2>Stapley</h2>
 <figure class="half"><img src="mac/stapley.png" alt="Stapley"><figcaption>He has noticed something.</figcaption></figure>
 <p>The office assistant nobody asked for. A double click on <b>Help</b> on the desktop starts him. He watches what you do, makes remarks and, unlike others of his kind, can do some of it for you. He only does harmless things, and nothing that he sees leaves the machine. The right button on him has <i>Please go away</i>, and <i>Detonate</i>.</p>
 <h2>And a PC</h2>
 <figure><img src="mac/doze.png" alt="Doze"><figcaption>Doze, a 386 with FreeDOS, which compiles its programs for the 68030, which are compiled for the Mac.</figcaption></figure>
+<p><code>C:\APPS\DOZE\DOZE.PRG</code> is a PC with a 286 or 386, FreeDOS and OpenGEM. Type <code>gem</code> for GEM, or <code>ew</code>, <code>fv</code> and <code>fb</code> for EdWord, FView and Fbench as programs for the PC. <code>README.TXT</code> in its folder has the keys, and where the sources of what is on its disk are.</p>
 
 <h1>16. Scripts</h1>
 <p>With STREX, a REXX for the Atari, scripts drive programs. The AES has a port of its own, <code>AES.1</code>, so a script can use any GEM program, also one that knows nothing of scripts:</p>
@@ -273,7 +279,7 @@ sh run.sh</pre>
 <tr><td>Even that does not help</td><td><b>Machine &gt; Restart</b> (<kbd>&#8984; R</kbd>). It takes a few seconds.</td></tr>
 <tr><td>A program draws over other windows or shows a wrong picture</td><td>It writes to the screen itself. Install it with <i>Runs in</i> low, medium or high, or TOS mode, or Hatari.</td></tr>
 <tr><td>A program goes wrong only sometimes</td><td>Set the panel <b>SpriNT</b> to one processor and see whether it still does.</td></tr>
-<tr><td>Something else</td><td><code>C:\SPRINT\trace.log</code> and <code>build/run.log</code> have the last messages.</td></tr></table>
+<tr><td>Something else</td><td><code>C:\SPRINT\trace.log</code> has the last messages of the machine, and SpriNTtoMac&rsquo;s own log (<b>Help &gt; Show Log in Finder</b>) what the Mac is, the settings, and how much memory and how many processors the machine got. Send both with a report.</td></tr></table>
 
 <h1>18. Keys</h1>
 <table><tr><th>On the Mac</th><th>In the machine</th></tr>

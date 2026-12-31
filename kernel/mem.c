@@ -452,7 +452,9 @@ long mem_largest(short mode)
     if (hi_arena) {
         long c = arena_largest(hi_arena);
 
-        if (c > b)
+        /* with 4 GB it is the largest piece at first, but a program loaded there, or that asks
+         * for the largest one, has a "negative" address: not while there is enough below */
+        if (c > b && b < 64L * 1024 * 1024)
             b = c;
     }
     spl(sr);

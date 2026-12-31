@@ -456,7 +456,16 @@ int FDC_StepRate_ms[] = { 6 , 12 , 2 , 3 };			/* Controlled by bits 1 and 0 (r1/
 
 
 
-#define	FDC_FAST_FDC_FACTOR			10		/* Divide all delays by this value when --fastfdc is used */
+#if SPRINT_HOST
+/* The desktop's machine reads its floppies through the BIOS only, and as fast as it can be done.  Games in a machine
+ * of their own have loaders that count on some time for a sector: there it is as in Hatari */
+bool SprintHost_FloppyAtOnce;
+#define	FDC_AT_ONCE		( SprintHost_FloppyAtOnce && ConfigureParams.DiskImage.FastFloppy )
+#else
+#define	FDC_AT_ONCE		false
+#endif
+#define	FDC_FAST_FDC_FACTOR			( FDC_AT_ONCE ? 400 : 10 )	/* Divide all delays by this value when --fastfdc is used */
+#define	FDC_FAST_FDC_BYTES			256		/* at once: a byte takes no time.  Waiting for an index pulse takes longer: that is not shortened, it only asks */
 
 /* Standard ST floppies are double density ; to simulate HD or ED floppies, we use */
 /* a density factor to have x2 or x4 more bytes during 1 FDC cycle */
@@ -1099,7 +1108,7 @@ static void	FDC_StartTimer_FdcCycles ( int FdcCycles , int InternalCycleOffset )
 {
 //fprintf ( stderr , "fdc start timer %d cycles\n" , FdcCycles );
 
-	if ( ( ConfigureParams.DiskImage.FastFloppy ) && ( FdcCycles > FDC_FAST_FDC_FACTOR ) )
+	if ( ( ConfigureParams.DiskImage.FastFloppy ) && ( FdcCycles > FDC_FAST_FDC_FACTOR ) && !( FDC_AT_ONCE && ( FdcCycles == FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE ) ) )
 		FdcCycles /= FDC_FAST_FDC_FACTOR;
 
 	CycInt_AddRelativeInterruptWithOffset ( FDC_FdcCyclesToCpuCycles ( FdcCycles ) , INT_CPU_CYCLE , INTERRUPT_FDC , InternalCycleOffset );
@@ -2391,6 +2400,7 @@ void FDC_InterruptHandler_Update ( void )
 {
 	int	FdcCycles = 0;
 	int	PendingCyclesOver;
+	int	AtOnce = 0;
 
 	/* Number of internal cycles we went over for this timer ( <= 0 ) */
 	/* Used to restart the next timer and keep a constant rate (important for DMA transfers) */
@@ -2446,7 +2456,10 @@ void FDC_InterruptHandler_Update ( void )
 			}
 		}
 	}
-	while ( ( FDC.Command != FDCEMU_CMD_NULL ) && ( FdcCycles == 0 ) );
+	/* SpriNTtoMac: with a fast floppy the bytes of a sector come all at once, too.  Each would wait for
+	 * the end of a piece of compiled code */
+	while ( ( FDC.Command != FDCEMU_CMD_NULL ) && ( ( FdcCycles == 0 )
+	  || ( FDC_AT_ONCE && ( FdcCycles <= FDC_FAST_FDC_BYTES ) && ( ++AtOnce < 16384 ) ) ) );
 
 	if ( FDC.Command != FDCEMU_CMD_NULL )
 	{
@@ -2703,7 +2716,7 @@ static int FDC_UpdateRestoreCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_RESTORE_SEEKTOTRACKZERO_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -2872,7 +2885,7 @@ static int FDC_UpdateSeekCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_SEEK_TOTRACK_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -3048,7 +3061,7 @@ static int FDC_UpdateStepCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_STEP_ONCE_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -3211,7 +3224,7 @@ static int FDC_UpdateReadSectorsCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_READSECTORS_READDATA_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -3472,7 +3485,7 @@ static int FDC_UpdateWriteSectorsCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_WRITESECTORS_WRITEDATA_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -3700,7 +3713,7 @@ static int FDC_UpdateReadAddressCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_READADDRESS_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -3857,7 +3870,7 @@ static int FDC_UpdateReadTrackCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_READTRACK_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -3994,7 +4007,7 @@ static int FDC_UpdateWriteTrackCmd ( void )
 		}
 		break;
 	 case FDCEMU_RUN_WRITETRACK_SPIN_UP:
-		if ( FDC.IndexPulse_Counter < FDC_DELAY_IP_SPIN_UP )
+		if ( FDC.IndexPulse_Counter < ( FDC_AT_ONCE ? 0 : FDC_DELAY_IP_SPIN_UP ) )
 		{
 			FdcCycles = FDC_DELAY_CYCLE_REFRESH_INDEX_PULSE;	/* Wait for the correct number of IP */
 			break;
@@ -5280,7 +5293,14 @@ static int	FDC_NextSectorID_FdcCycles_ST ( uint8_t Drive , uint8_t NumberOfHeads
 		NextSector = i+1;
 	}
 
-//fprintf ( stderr , "fdc bytes next sector pos=%d trpos=%d nbbytes=%d maxsr=%d nextsr=%d\n" , CurrentPos, TrackPos, NbBytes, MaxSector, NextSector );
+	/* SpriNTtoMac: a fast floppy does not turn round for it, the sector that is wanted is the next one */
+	if ( FDC_AT_ONCE && ( FDC.SR >= 1 ) && ( FDC.SR <= MaxSector )
+	  && ( ( FDC.Command == FDCEMU_CMD_READSECTORS ) || ( FDC.Command == FDCEMU_CMD_WRITESECTORS ) ) )
+	{
+		NextSector = FDC.SR;
+		NbBytes = 1;
+	}
+
 	FDC.NextSector_ID_Field_TR = Track;
 	FDC.NextSector_ID_Field_SR = NextSector;
 	FDC.NextSector_ID_Field_LEN = FDC_SECTOR_SIZE_512;		/* ST/MSA have 512 bytes per sector */

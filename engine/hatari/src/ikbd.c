@@ -1354,8 +1354,15 @@ static bool IKBD_ButtonsEqual(int Button1,int Button2)
  * If both mouse and joystick are enabled, report it as a mouse button
  * (needed by the game Big Run for example).
  */
+#if SPRINT_HOST
+bool SprintHost_FireApart;	/* the desktop's machine: the fire button is not the right one of the mouse, too */
+#endif
 static void IKBD_DuplicateMouseFireButtons(void)
 {
+#if SPRINT_HOST
+	if (SprintHost_FireApart)
+		return;
+#endif
 	/* If mouse is off then joystick fire button goes to joystick */
 	if (KeyboardProcessor.MouseMode == AUTOMODE_OFF)
 	{

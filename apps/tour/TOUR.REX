@@ -5,6 +5,10 @@
  *                           AMIGA WATER BUILD STAPLEY
  *   TOUR -chapter ...       all but these
  *
+ * GAMES and AMIGA need files that are not part of SpriNTtoMac, and are left out without them:
+ * C:\TOUR\GAME1.ST to GAME4.ST, SPECS's 48.ROM and MANIC.TAP, A-UAE's KICK\KICK13.ROM and DISKS\LOTUS.ADF.
+ * C:\TOUR\TUNE.MOD is played instead of DREAMCND.XM.
+ *
  * It uses the AES's port, AES.1, and MShell's, MSHELL.1.  The mouse is moved by the
  * script: leave it alone meanwhile.  Everything that the tour starts it ends again,
  * and the settings are put back.
@@ -527,12 +531,22 @@ number_:                                /* the last line that is only a number *
   end
   return n_
 
+much:                                   /* enough for gzip to be busy with: $big, and it is short to type */
+  big = '/c/apps/doze/c.img'
+  if ~exists('C:\APPS\DOZE\C.IMG') then big = copies('/c/apps/edword/spide/*.prg /c/apps/edword/*.prg /c/apps/fview/*.prg ', 3)
+  address 'MSHELL.1' 'SEND' tab '"big=''"'
+  address 'MSHELL.1' 'SEND' tab '"'big'"'
+  address 'MSHELL.1' 'SEND' tab '"''; clear"'
+  address 'MSHELL.1' 'SENDKEY' tab 'RETURN'
+  call delay 20
+  big = '$big'
+  return
+
 JOBS_:
   call say_ 'Jobs', 'Control-Z stops a program where it stands,', 'and bg lets it go on behind your back.'
   call mshell
   call place id, SW * .15, SH * .16, SW * .6, SH * .6
-  big = '/c/apps/doze/c.img'
-  if ~exists('C:\APPS\DOZE\C.IMG') then big = '/c/apps/spide/*.prg /c/apps/edword/*.prg /c/apps/*/*.prg'
+  call much
   call sh 'gzip -9 -c' big '> /dev/null &'
   call sh 'gzip -9 -c' big '> /dev/null &'
   call delay 40
@@ -595,15 +609,16 @@ CPUS_:
     'BUTTON DOWN'; call delay 5; 'BUTTON UP'
     call delay 20
   end
+  step_ = max(25 * 8 % max(n, 8), 6)     /* many of them: faster, or it takes all day */
   do t = n to 2 by -1
     call pulse_button t
-    call delay 25
+    call delay step_
   end
   call delay 120
   call say_ 'Processors', 'Somebody has complained.', 'All back to work!'
   do t = 2 to n
     call pulse_button t
-    call delay 25
+    call delay step_
   end
   call delay 60
   call threads
@@ -662,10 +677,12 @@ cpus: procedure                         /* how many there are */
 
 pulse_button:                           /* the button of processor arg(1): see pulse.c */
   call window p
-  rows = n * 22
+  col = n; if n > 16 then col = (n + 1) % 2                     /* two columns with more than 16 */
+  rows = col * 22
   y0 = 8; if rows < 84 then y0 = 8 + (84 - rows) % 2
-  inner = max(rows, 84) + 16            /* its work area is at the bottom of the window */
-  x = wx + 112; y = wy + wh - inner + y0 + (arg(1) - 1) * 22 + 8
+  inner = max(rows - 5, 84) + 16        /* its work area is at the bottom of the window */
+  x = wx + 112 + ((arg(1) - 1) % col) * 194
+  y = wy + wh - inner + y0 + ((arg(1) - 1) // col) * 22 + 8
   'MOUSE' x y 200
   'BUTTON DOWN'; call delay 5; 'BUTTON UP'
   return
@@ -676,8 +693,7 @@ LOAD_:
   p = start('C:\PULSE.APP')
   call mshell
   call place id, SW * .03, SH * .1, SW * .57, SH * .5
-  big = '/c/apps/doze/c.img'
-  if ~exists('C:\APPS\DOZE\C.IMG') then big = '/c/apps/spide/*.prg /c/apps/edword/*.prg /c/apps/*/*.prg'
+  call much
   do t = 1 to 40
     address 'MSHELL.1' 'SEND' tab '"gzip -9 -c' big '> /dev/null &"'
     address 'MSHELL.1' 'SENDKEY' tab 'RETURN'
@@ -996,7 +1012,7 @@ APPS_:                                  /* all of them, each with something to d
   return
 
 PC_:                                    /* PC GEM under DOS in Doze, and in it Fbench and EdWord for the PC */
-  if ~exists('C:\APPS\DOZE\C.IMG') then return
+  if ~exists('C:\APPS\DOZE\C.IMG') | ~exists('C:\APPS\DOZE\DOZE.PRG') then return
   call say_ 'A PC', 'This is a PC, inside an Atari, inside a Mac.', 'It looks rather cosy in there.'
   a = start('C:\APPS\DOZE\DOZE.PRG',, 15)
   call place a, SW * .1, SH * .08
@@ -1054,7 +1070,7 @@ pc_press:                               /* Doze looks at the button only now and
   return
 
 SOUND_:                                 /* a module, then Bach, then both, and the mixer between them */
-  tunes = 'C:\TOUR\TUNE.MOD C:\APPS\FMUSE\TUNEZ\FAVOURITES\MODULES\ELEKTRIK_FUNK.MOD C:\APPS\FMUSE\MODULES\RISEUP.MOD'
+  tunes = 'C:\TOUR\TUNE.MOD C:\TOUR\DREAMCND.XM C:\APPS\FTRACKER\MUSIC\ENTERTNR.MOD'     /* one of the user's own; the others are in the public domain */
   player = 'C:\APPS\FMUSE\FMUS030.PRG'
   if ~exists(player) then player = 'C:\APPS\FMUSE\FMUSE.PRG'
   tune = ''
@@ -1063,7 +1079,9 @@ SOUND_:                                 /* a module, then Bach, then both, and t
   end
   mod = 0
   if tune <> '' & exists(player) then do
-    call say_ 'Sound', 'FMUSE plays modules: the music of the', 'eighties, four voices and a lot of heart.'
+    if right(tune, 3) = '.XM' then call say_ 'Sound', 'FMUSE plays modules. Dream Candy, 24 voices,', 'by Drozerix, who gave it to everybody.'
+    else if right(tune, 8) = 'TUNE.MOD' then call say_ 'Sound', 'FMUSE plays modules, the music of the', 'Amiga: small files, large trousers.'
+    else call say_ 'Sound', 'FMUSE plays modules, the music of the', 'Amiga. This one is by Mr Joplin, of 1902.'
     mod = start(player, tune)
     call place mod, SW * .04, SH * .08
     call delay 100
@@ -1134,18 +1152,20 @@ slide_:                                 /* a slider of the mixer, from there to 
 GAMES_:                                 /* disks of the user's own: C:\TOUR\GAME1.ST to GAME4.ST, and what SPECS has */
   disks = 0
   do t = 1 to 4
-    if exists('C:\TOUR\GAME't'.ST') then disks = t
+    if ~exists('C:\TOUR\GAME't'.ST') then leave
+    disks = t
   end
+  if ~exists('C:\APPS\ATARI\ATARI.PRG') then disks = 0
   specs = 'C:\APPS\SPECS\'
-  if ~exists(specs'48.ROM') then specs = ''
-  if disks = 0 & specs = '' then return
+  if ~exists(specs'SPECS.PRG') | ~exists(specs'48.ROM') | ~exists(specs'MANIC.TAP') then specs = ''
+  if disks = 0 & specs = '' then return /* as in what is given away: no games in it */
   call say_ 'Games', 'Games. Purely for compatibility testing,', 'you understand.'
   do t = 1 to disks                     /* they need their time: disks are slow, also when they are not there */
     a.t = start('C:\APPS\ATARI\ATARI.PRG', 'C:\TOUR\GAME't'.ST')
     call place a.t, SW * (.02 + .24 * (t - 1)), SH * (.05 + .16 * (t - 1))
   end
   waited = time('E')
-  if specs <> '' & exists(specs'MANIC.TAP') then do
+  if specs <> '' then do
     call delay 100
     z = start(specs'SPECS.PRG', specs'MANIC.TAP'); call place z, SW * .33, SH * .24
     call say_ 'Games', 'A Spectrum, on an ST, on a Mac. Half of us', 'wrote our first program on one of these.'
@@ -1214,7 +1234,7 @@ play: procedure expose guide away       /* lines: HOLD as for the AES, WAIT in 1
 
 AMIGA_:                                 /* A-UAE: LOTUS.UAE, with a disk of the user's own, or else DEMO.UAE */
   uae = 'C:\APPS\A-UAE\'
-  if ~exists(uae'AMIGA.PRG') then return
+  if ~exists(uae'AMIGA.PRG') | ~exists(uae'KICK\KICK13.ROM') then return     /* the user's own, too */
   lotus = exists(uae'LOTUS.UAE') & exists(uae'DISKS\LOTUS.ADF')
   if lotus then demo = uae'LOTUS.UAE'
   else demo = uae'DEMO.UAE'

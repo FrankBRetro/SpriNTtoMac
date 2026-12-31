@@ -7,6 +7,15 @@
  * Only the Mac's side: the machine is behind host.h.
  */
 #import <Cocoa/Cocoa.h>
+#include <sys/sysctl.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+static NSString *log_file(void)
+{
+	return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/SpriNTtoMac.log"];
+}
 #import <AudioToolbox/AudioToolbox.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdatomic.h>
@@ -19,6 +28,7 @@
 #include "smp.h"
 #include "guest.h"
 #import "settings.h"
+#import "pad.h"
 #include "keys.h"
 #include "drive.h"
 #import "gpu.h"
@@ -55,6 +65,10 @@ static bool key_is_down(int st)
 	CGColorSpaceRef space;
 	CALayer *pic;
 	NSCursor *noCursor;
+	NSCursor *nowCursor;            /* the pointer, if the Mac shows it: see host_pointer() */
+	HOSTPOINTER nowPointer;
+	int nowHow;
+	double nowSize;
 	NSTrackingArea *area;
 	NSEventModifierFlags flags;
 	BOOL held[128], sure[128];      /* keys that are down; seen down by the Mac, too */
@@ -172,6 +186,7 @@ static bool key_is_down(int st)
 - (void)tick
 {
 	[self tell];
+	[self pointer];
 	[self paint];
 }
 
@@ -357,7 +372,56 @@ static bool key_is_down(int st)
 
 - (void)resetCursorRects
 {
-	[self addCursorRect:[self pictureRect] cursor:noCursor];
+	[self addCursorRect:[self pictureRect] cursor:nowCursor ? nowCursor : noCursor];
+}
+
+/* the machine's pointer for the Mac, as large as it is in the picture */
+- (NSCursor *)cursorOf:(const HOSTPOINTER *)p size:(double)z
+{
+	int k = MAX(1, MIN(8, (int)lrint(z * self.window.backingScaleFactor))), n = 16 * k, x, y;
+	NSBitmapImageRep *b = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:n pixelsHigh:n bitsPerSample:8 samplesPerPixel:4
+	                       hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:n * 4 bitsPerPixel:32];
+	NSSize size = NSMakeSize(16 * z, 16 * z);
+	NSImage *i = [[NSImage alloc] initWithSize:size];
+	unsigned char *d = b.bitmapData;
+
+	if (!d)
+		return nil;
+	for (y = 0; y < n; y++)
+		for (x = 0; x < n; x++, d += 4)
+		{
+			int bit = 0x8000 >> (x / k);
+			uint32_t c = p->front[y / k] & bit ? p->fg : p->back[y / k] & bit ? p->bg : 0;
+
+			d[0] = (unsigned char)(c >> 16);
+			d[1] = (unsigned char)(c >> 8);
+			d[2] = (unsigned char)c;
+			d[3] = (unsigned char)(c >> 24);
+		}
+	b.size = size;
+	[i addRepresentation:b];
+	return [[NSCursor alloc] initWithImage:i hotSpot:NSMakePoint((p->hx + 0.5) * z, (p->hy + 0.5) * z)];
+}
+
+- (void)pointer
+{
+	HOSTPOINTER p;
+	double z = width ? pic.frame.size.width / width : 1;
+	int how;
+
+	memset(&p, 0, sizeof(p));
+	how = host_pointer(!captured && self.window.isKeyWindow, &p);
+	if (how != POINTER_SHAPE)
+		memset(&p, 0, sizeof(p));
+	if (how == nowHow && z == nowSize && !memcmp(&p, &nowPointer, sizeof(p)))
+		return;
+	nowHow = how;
+	nowPointer = p;
+	nowSize = z;
+	nowCursor = how == POINTER_ARROW ? NSCursor.arrowCursor : how == POINTER_SHAPE ? [self cursorOf:&p size:z] : nil;
+	[self.window invalidateCursorRectsForView:self];
+	if (self.window.isKeyWindow && NSPointInRect([self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil], [self pictureRect]))
+		[nowCursor ? nowCursor : noCursor set];
 }
 
 - (void)updateTrackingAreas
@@ -580,6 +644,7 @@ static bool key_is_down(int st)
 	NSInteger files_own, files_read;        /* the clipboard, when our desktop has put files there; when we have looked */
 	NSArray<NSURL *> *files_there;
 	NSString *drive;                /* where drive C is */
+	NSString *disk[2];              /* the images in A and B, or nil */
 	NSInteger cpus;                 /* the same */
 	NSString *screen;               /* 1024x768x32, from the next start */
 	NSMenu *screens;
@@ -604,16 +669,16 @@ static bool key_is_down(int st)
 	return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"WALLPAPER"];
 }
 
-/* the user's own C:, outside the program, so that a new version of that does not touch it */
-- (NSString *)ownDrive
-{
-	return [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
-	        stringByAppendingPathComponent:@"SpriNTtoMac/C"];
-}
-
 static NSString *user_folder(NSSearchPathDirectory d)
 {
 	return NSSearchPathForDirectoriesInDomains(d, NSUserDomainMask, YES).firstObject;
+}
+
+/* the user's own C:, outside the program, so that a new version of that does not touch it.  It is
+ * used where it is, and there is no other one: nothing is ever copied into Library */
+- (NSString *)ownDrive
+{
+	return [user_folder(NSDocumentDirectory) stringByAppendingPathComponent:@DRIVE_NAME];
 }
 
 static NSString *find_in(NSString *folder, int (*how)(const char *, char *, int))
@@ -702,17 +767,14 @@ static BOOL unpack(NSString *zip, NSString *to)
 		if ([fm fileExistsAtPath:p isDirectory:&dir] && dir)
 			return p;
 	}
-	/* one from an older version, or that is made from what is in the program */
-	if ([fm fileExistsAtPath:own])
-		return own;
-	from = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"C"];
-	if ([fm fileExistsAtPath:from])
-	{
-		[fm createDirectoryAtPath:own.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
-		if ([fm copyItemAtPath:from toPath:own error:nil])
-			return own;
-	}
+	/* where it belongs */
 	p = find_in(docs, drive_find);
+	if (p)
+		return p;
+	/* one that somebody has built himself has a drive in it, to begin with */
+	from = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"C"];
+	if ([fm fileExistsAtPath:from] && ![fm fileExistsAtPath:own] && [fm copyItemAtPath:from toPath:own error:nil])
+		return own;
 	while (!p)
 	{
 		NSInteger n = say(@"Where is SpriNT’s drive?", help, @[ @"Set It Up", @"Choose…", @"Quit" ]);
@@ -850,6 +912,93 @@ static NSString *files_in(NSString *p)
 	[self startAgain];
 }
 
+/* ---- floppy disks ---- */
+
+static NSArray<NSString *> *disk_types(void)
+{
+	return @[ @"st", @"msa", @"dim", @"stx" ];
+}
+
+- (void)putDisk:(NSString *)path into:(int)n
+{
+	/* one disk is not in both drives */
+	if (path && [path isEqualToString:disk[!n]])
+		[self putDisk:nil into:!n];
+	disk[n] = path;
+	host_disk(n, path ? path.fileSystemRepresentation : "");
+}
+
+/* tag: 0 drive A, 1 drive B */
+- (void)insertDisk:(NSMenuItem *)i
+{
+	NSOpenPanel *p = [NSOpenPanel openPanel];
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	p.allowedFileTypes = disk_types();
+#pragma clang diagnostic pop
+	p.message = [NSString stringWithFormat:@"The image of a disk (ST, MSA, DIM or STX) for drive %c", 'A' + (int)i.tag];
+	p.prompt = @"Insert";
+	if ([p runModal] == NSModalResponseOK)
+		[self putDisk:p.URL.path into:(int)i.tag];
+}
+
+- (void)ejectDisk:(NSMenuItem *)i { [self putDisk:nil into:(int)i.tag]; }
+
+- (void)newDisk:(id)s
+{
+	static const struct { const char *name; int sectors, sides; } kind[] = {
+		{ "720 KB: two sides, for every ST", 9, 2 }, { "800 KB: two sides, 10 sectors", 10, 2 },
+		{ "360 KB: one side, for the first STs", 9, 1 }, { "1.44 MB: HD, for the Mega STE, TT and Falcon", 18, 2 } };
+	NSSavePanel *p = [NSSavePanel savePanel];
+	NSView *v = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 74)];
+	NSPopUpButton *size = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(72, 40, 320, 26) pullsDown:NO];
+	NSPopUpButton *into = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(72, 8, 320, 26) pullsDown:NO];
+	NSTextField *l;
+	NSInteger n;
+	size_t k;
+
+	(void)s;
+	for (k = 0; k < sizeof(kind) / sizeof(kind[0]); k++)
+		[size addItemWithTitle:[NSString stringWithUTF8String:kind[k].name]];
+	[into addItemsWithTitles:@[ @"Insert it into drive A", @"Insert it into drive B", @"Only make the file" ]];
+	l = [NSTextField labelWithString:@"Size:"];
+	l.frame = NSMakeRect(8, 44, 60, 18);
+	[v addSubview:l];
+	l = [NSTextField labelWithString:@"Then:"];
+	l.frame = NSMakeRect(8, 12, 60, 18);
+	[v addSubview:l];
+	[v addSubview:size];
+	[v addSubview:into];
+	p.accessoryView = v;
+	p.message = @"An empty disk, already formatted. With .msa at the end the file is smaller.";
+	p.nameFieldStringValue = @"New Disk.st";
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	p.allowedFileTypes = @[ @"st", @"msa" ];
+#pragma clang diagnostic pop
+	if ([p runModal] != NSModalResponseOK)
+		return;
+	/* it replaces one that is in a drive: that one is not written any more */
+	for (n = 0; n < 2; n++)
+		if ([p.URL.path isEqualToString:disk[n]])
+			[self putDisk:nil into:(int)n];
+	k = (size_t)size.indexOfSelectedItem;
+	if (!host_disk_new(p.URL.path.fileSystemRepresentation, kind[k].sectors, kind[k].sides))
+	{
+		say(@"The disk could not be made.", @"Is there room, and may you write there?", @[ @"OK" ]);
+		return;
+	}
+	if (into.indexOfSelectedItem < 2)
+		[self putDisk:p.URL.path into:(int)into.indexOfSelectedItem];
+}
+
+- (void)showLog:(id)s
+{
+	(void)s;
+	[NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:log_file()] ]];
+}
+
 - (void)showManual:(id)s
 {
 	(void)s;
@@ -877,6 +1026,9 @@ static NSString *files_in(NSString *p)
 	{
 		NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:k];
 
+		/* a test version took 3,072 for 3 and kept that: no machine can work with so little */
+		if ([k isEqualToString:@"fastram"] && v.integerValue > 0 && v.integerValue < LEAST_RAM)
+			v = nil;
 		if (v.length)
 			[s addObject:[NSString stringWithFormat:@"%@=%@", k, v]];
 	}
@@ -894,7 +1046,10 @@ static NSString *files_in(NSString *p)
 	[s addObject:[@"drive=" stringByAppendingString:[self driveFolder]]];
 	[s addObject:[@"wallpaper=" stringByAppendingString:[self wallpaperFolder]]];
 	for (i = 0; i < s.count && i < 63; i++)
+	{
 		list[i] = s[i].UTF8String;
+		fprintf(stderr, "%s\n", list[i]);
+	}
 	list[i] = NULL;
 	host_ask_key(key_is_down);
 	if (!host_init(list) || !host_start())
@@ -916,13 +1071,13 @@ static NSString *files_in(NSString *p)
 {
 	(void)sender;
 	[NSApp orderFrontStandardAboutPanelWithOptions:@{ NSAboutPanelOptionApplicationVersion: @"1.0 “Tyndrum”",
-	                                                  NSAboutPanelOptionVersion: @"" }];
+	                                                  NSAboutPanelOptionVersion: @"built " __DATE__ " " __TIME__ }];
 }
 
 - (void)makeMenu
 {
 	NSMenu *bar = [NSMenu new], *m, *r;
-	static const int mb[] = { 0, 16, 64, 128, 256, 512, 1024, 2048, 3072 };
+	static const int mb[] = { 0, 16, 64, 128, 256, 512, 1024, 2048, 3072, 4096 };
 	static const int processors[] = { 1, 2, 4, 6, 8, 10, 12, 16, 18, 20, 24, 32 };
 	size_t n;
 	NSMenuItem *i;
@@ -955,6 +1110,19 @@ static NSString *files_in(NSString *p)
 	[self add:m title:@"Choose Drive C…" action:@selector(chooseDrive:) key:@""];
 	[self add:m title:@"Update Drive C…" action:@selector(chooseUpdate:) key:@""];
 	[m addItem:NSMenuItem.separatorItem];
+	r = [[NSMenu alloc] initWithTitle:@"Floppy Disks"];
+	[self add:r title:@"Insert into Drive A…" action:@selector(insertDisk:) key:@"a"].tag = 0;
+	[self add:r title:@"Insert into Drive B…" action:@selector(insertDisk:) key:@"b"].tag = 1;
+	for (i in r.itemArray)
+		i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+	[r addItem:NSMenuItem.separatorItem];
+	[self add:r title:@"Eject A" action:@selector(ejectDisk:) key:@""].tag = 0;
+	[self add:r title:@"Eject B" action:@selector(ejectDisk:) key:@""].tag = 1;
+	[r addItem:NSMenuItem.separatorItem];
+	[self add:r title:@"New Disk…" action:@selector(newDisk:) key:@"n"].keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+	i = [self add:m title:@"Floppy Disks" action:NULL key:@""];
+	i.submenu = r;
+	[m addItem:NSMenuItem.separatorItem];
 	r = [[NSMenu alloc] initWithTitle:@"Fast RAM"];
 	for (n = 0; n < sizeof(mb) / sizeof(mb[0]); n++)
 	{
@@ -980,8 +1148,7 @@ static NSString *files_in(NSString *p)
 	i = [self add:m title:@"Processors" action:NULL key:@""];
 	i.submenu = r;
 	screens = [[NSMenu alloc] initWithTitle:@"Screen"];
-	for (NSString *t in @[ @"640x480", @"800x600", @"1024x768", @"1280x800", @"1440x900", @"1680x1050",
-	                       @"1920x1080", @"2560x1440" ])
+	for (NSString *t in settings_sizes())
 		[self add:screens title:t action:@selector(setSize:) key:@""];
 	[screens addItem:NSMenuItem.separatorItem];
 	[self add:screens title:@"32 Bits (Millions of Colours)" action:@selector(setBits:) key:@""].tag = 32;
@@ -1033,6 +1200,7 @@ static NSString *files_in(NSString *p)
 	[bar addItem:i];
 	m = [[NSMenu alloc] initWithTitle:@"Help"];
 	[self add:m title:@"SpriNTtoMac Manual" action:@selector(showManual:) key:@"?"];
+	[self add:m title:@"Show Log in Finder" action:@selector(showLog:) key:@""];
 	i = [NSMenuItem new];
 	i.submenu = m;
 	[bar addItem:i];
@@ -1065,6 +1233,7 @@ static NSString *files_in(NSString *p)
 	[self startMachine];
 	mac_sound_start();
 	mac_midi_start();
+	[self startJoysticks];
 	files_own = files_read = -1;
 	timer = [NSTimer timerWithTimeInterval:1.0 / 120 target:self selector:@selector(tick:)
 	         userInfo:nil repeats:YES];
@@ -1328,6 +1497,21 @@ static NSString *files_in(NSString *p)
 		NSLog(@"cannot start again: %@", e);
 }
 
+/* on, unless the user has switched them off; only while our window is the one that is used */
+- (void)startJoysticks
+{
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	BOOL on = ![d objectForKey:@"joystick"] || [d boolForKey:@"joystick"];
+
+	pad_use(on);
+	settings_joystick(on, ^(BOOL use)
+	{
+		[NSUserDefaults.standardUserDefaults setBool:use forKey:@"joystick"];
+		pad_use(use);
+	});
+	pad_start();
+}
+
 - (void)settings:(id)sender
 {
 	App *me = self;
@@ -1418,6 +1602,14 @@ static NSString *files_in(NSString *p)
 
 - (BOOL)validateMenuItem:(NSMenuItem *)i
 {
+	if (i.action == @selector(ejectDisk:))
+	{
+		NSString *d = disk[i.tag];
+
+		i.title = d ? [NSString stringWithFormat:@"Eject “%@” from Drive %c", d.lastPathComponent, 'A' + (int)i.tag]
+		            : [NSString stringWithFormat:@"No Disk in Drive %c", 'A' + (int)i.tag];
+		return d != nil;
+	}
 	if (i.action == @selector(pauseMachine:))
 		i.state = paused ? NSControlStateValueOn : NSControlStateValueOff;
 	if (i.action == @selector(setFastRAM:))
@@ -1437,8 +1629,8 @@ static NSString *files_in(NSString *p)
 	return YES;
 }
 
-- (void)windowDidResignKey:(NSNotification *)n { (void)n; [view letGo]; }
-- (void)windowDidBecomeKey:(NSNotification *)n { (void)n; [view come]; }
+- (void)windowDidResignKey:(NSNotification *)n { (void)n; [view letGo]; pad_front(NO); }
+- (void)windowDidBecomeKey:(NSNotification *)n { (void)n; [view come]; pad_front(YES); }
 - (void)goToSpace:(NSMenuItem *)i { host_workspace((int)i.tag); }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { (void)a; return YES; }
 
@@ -1454,12 +1646,48 @@ static NSString *files_in(NSString *p)
 
 @end
 
+/* ~/Library/Logs/SpriNTtoMac.log: what Mac this is and what the machine was given, for a
+   user who writes that something does not work.  It stays on his Mac */
+static void start_log(void)
+{
+	NSString *p = log_file();
+	NSProcessInfo *i = NSProcessInfo.processInfo;
+	char model[64] = "", chip[128] = "";
+	size_t n = sizeof(model);
+	int translated = 0, fd;
+	struct stat st;
+
+	/* run.sh has a file of its own for it */
+	if (fstat(2, &st) || !S_ISREG(st.st_mode))
+	{
+		[NSFileManager.defaultManager createDirectoryAtPath:p.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+		fd = open(p.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0)
+			return;
+		if (fd != 2)
+		{
+			dup2(fd, 2);
+			close(fd);
+		}
+	}
+	setvbuf(stderr, NULL, _IOLBF, 0);
+	sysctlbyname("hw.model", model, &n, NULL, 0);
+	n = sizeof(chip);
+	sysctlbyname("machdep.cpu.brand_string", chip, &n, NULL, 0);
+	n = sizeof(translated);
+	sysctlbyname("sysctl.proc_translated", &translated, &n, NULL, 0);
+	fprintf(stderr, "SpriNTtoMac 1.0, built %s %s\n%s, %s%s, macOS %s\n%llu MB, %ld processors\n", __DATE__, __TIME__,
+	        model, chip, translated ? " (translated)" : "", i.operatingSystemVersionString.UTF8String,
+	        i.physicalMemory >> 20, (long)i.activeProcessorCount);
+}
+
 int main(int argc, const char **argv)
 {
 	smp_main(argc, argv);           /* another processor does not come back, */
 	guest_main(argc, argv);         /* nor does an Atari in a window */
 	@autoreleasepool
 	{
+		start_log();
 		static App *app;
 
 		[NSApplication sharedApplication];

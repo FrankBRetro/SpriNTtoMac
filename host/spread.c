@@ -16,10 +16,11 @@
 #include "layer.h"
 #include "small.h"
 #include "spread.h"
+#include "crew.h"
 
 enum { MV_SPREAD = 47 };        /* 1, list, count, font, 0 or x, y, w, h of an icon: begin; 2: what is it? */
                                 /* 0 not yet, -1 nothing, or the number of the entry from 1 */
-enum { MOST = 200, ENTRY = 32, MOVE = 14, AGAIN = 20, GAP = 14, LABEL = 22 };
+enum { MOST = 200, ENTRY = 32, MOVE = 14, GAP = 14, LABEL = 22 };
 
 typedef struct
 {
@@ -35,12 +36,15 @@ typedef struct
 
 static TILE tile[MOST];
 static int tiles;
-static bool on;
+static _Atomic bool on;
 static int result;                      /* for the AES */
-static int frame, asked;                /* sixtieths of a second since it began; pictures since the AES has asked */
+static int frame;                       /* sixtieths of a second since it began */
+static int64_t asked;                   /* when the AES has asked last */
+#define FORGOTTEN (clock_ns() - asked > 4000000000LL)
 static int64_t began, sinks;            /* when that was; since when the panel goes */
 static int over = -1;
 static double fx, fy;
+static _Atomic bool own_arrow;                  /* the Mac shows the pointer itself: then it is never late */
 
 /*
  * The panel: a quarter of the display at most, with all workspaces, which go on.  It jumps out
@@ -113,6 +117,11 @@ static void leave(int what)
 	result = what;
 }
 
+void spread_arrow(bool mac)
+{
+	own_arrow = mac;
+}
+
 void spread_reset(void)
 {
 	leave(-1);
@@ -175,7 +184,7 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	*ret = 0;
 	if (STMemory_ReadLong(stack) == 2)
 	{
-		asked = 0;
+		asked = clock_ns();
 		*ret = on ? 0 : (uint32_t)result;
 		return true;
 	}
@@ -218,7 +227,8 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 			t->w = t->h = 16;
 	}
 	tiles = i;
-	frame = asked = 0;
+	frame = 0;
+	asked = clock_ns();
 	began = 0;
 	over = -1;
 	on = true;
@@ -242,10 +252,43 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 
 /* ---- the pictures ---- */
 
+/*
+ * Rows of pixels, shared among the cores: on a display with many millions of them one core
+ * would take so long that the mouse stumbles
+ */
+enum { ROWS = 24 };                     /* so many in one piece of work */
+typedef struct { uint32_t *d; const uint32_t *s; int width, height; size_t to, from; bool solid; } ROWJOB;
+
+static void rows_job(void *arg, int n)
+{
+	const ROWJOB *j = arg;
+	int y, x;
+
+	for (y = n * ROWS; y < (n + 1) * ROWS && y < j->height; y++)
+	{
+		const uint32_t *s = j->s + (size_t)y * j->from;
+		uint32_t *d = j->d + (size_t)y * j->to;
+
+		if (!j->solid)
+			memcpy(d, s, (size_t)j->width * 4);
+		else
+			for (x = 0; x < j->width; x++)
+				d[x] = 0xff000000u | s[x];
+	}
+}
+
+/* all of a picture; solid: nothing in it is seen through */
+void spread_rows(uint32_t *d, const uint32_t *s, size_t from, int w, int h, bool solid)
+{
+	ROWJOB j = { d, s, w, h, (size_t)w, from, solid };
+
+	crew_for((h + ROWS - 1) / ROWS, rows_job, &j);
+}
+
 static void fresh(TILE *t)
 {
 	uint32_t *p;
-	int w = t->w, h = t->h, x;
+	int w = t->w, h = t->h;
 
 	if (t->id < -1)
 		return;                         /* a program without a window: only its name */
@@ -265,8 +308,8 @@ static void fresh(TILE *t)
 			t->w = w;
 			t->h = h;
 		}
-		for (x = 0; t->p && x < w * h; x++)
-			t->p[x] = 0xff000000u | p[x];
+		if (t->p)
+			spread_rows(t->p, p, (size_t)w, w, h, true);
 	}
 	else
 	{
@@ -336,15 +379,21 @@ static void arrange(int width, int height, int dots)
 }
 
 /* t into the rectangle; fast: while it moves */
-static void put(const TILE *t, uint32_t *d, int width, int height, int x, int y, int w, int h, bool fast)
-{
-	int i, k, a, b, n = fast ? 1 : t->w > w * 2 ? 4 : t->w > w ? 3 : 1;
+typedef struct { const TILE *t; uint32_t *d; int width, height, x, y, w, h, n; } PUTJOB;
 
-	for (i = y < 0 ? -y : 0; i < h && y + i < height; i++)
-		for (k = x < 0 ? -x : 0; k < w && x + k < width; k++)
+static void put_job(void *arg, int part)
+{
+	const PUTJOB *j = arg;
+	const TILE *t = j->t;
+	int i = part * ROWS, end = i + ROWS < j->h ? i + ROWS : j->h, k, a, b, n = j->n, w = j->w, h = j->h;
+
+	if (i < -j->y)
+		i = -j->y;
+	for (; i < end && j->y + i < j->height; i++)
+		for (k = j->x < 0 ? -j->x : 0; k < w && j->x + k < j->width; k++)
 		{
-			uint32_t r = 0, g = 0, bl = 0, c;
-			int seen = 0;
+			uint32_t r = 0, g = 0, bl = 0, c, f, *to;
+			uint32_t seen = 0, solid = 0;
 
 			for (a = 0; a < n; a++)
 			{
@@ -355,15 +404,29 @@ static void put(const TILE *t, uint32_t *d, int width, int height, int x, int y,
 					c = s[((int64_t)(k * n + b) * t->w) / ((int64_t)w * n)];
 					if (!(c >> 24))
 						continue;
+					f = c >> 24;            /* (glass is less than 255) */
 					seen++;
-					r += c >> 16 & 255;
-					g += c >> 8 & 255;
-					bl += c & 255;
+					solid += f;
+					r += (c >> 16 & 255) * f;
+					g += (c >> 8 & 255) * f;
+					bl += (c & 255) * f;
 				}
 			}
-			if (seen)
-				d[(size_t)(y + i) * width + x + k] = 0xff000000u | (r / seen) << 16 | (g / seen) << 8 | (bl / seen);
+			if (!seen)
+				continue;
+			to = &j->d[(size_t)(j->y + i) * j->width + j->x + k];
+			c = *to;
+			f = 255 * seen;
+			a = (int)(f - solid);
+			*to = 0xff000000u | (r + (c >> 16 & 255) * a) / f << 16 | (g + (c >> 8 & 255) * a) / f << 8 | (bl + (c & 255) * a) / f;
 		}
+}
+
+static void put(const TILE *t, uint32_t *d, int width, int height, int x, int y, int w, int h, bool fast)
+{
+	PUTJOB j = { t, d, width, height, x, y, w, h, fast ? 1 : t->w > w * 2 ? 4 : t->w > w ? 3 : 1 };
+
+	crew_for((h + ROWS - 1) / ROWS, put_job, &j);
 }
 
 /* not a window with a tab, or round corners: a line around it would be beside it */
@@ -380,45 +443,129 @@ static void outline(int x, int y, int w, int h, int thick, uint32_t c)
 	small_box(x + w, y, thick, h, c);
 }
 
-uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
+/* the desktop below them, darker: a part of the picture, or all of it */
+typedef struct { const uint32_t *desk; uint32_t *d; int w, width, dots, dark, x1, y1, x2, y2; } DARKJOB;
+
+static void dark_job(void *arg, int part)
 {
-	static uint32_t *keep, *out;
-	static size_t size;
-	static int was = -2, room = 0;
-	static int drawn;
-	int width = w * dots, height = h * dots, i, x, y, now = -1;
+	const DARKJOB *j = arg;
+	int y = j->y1 + part * ROWS, end = y + ROWS < j->y2 ? y + ROWS : j->y2, x, dots = j->dots, dark = j->dark;
+
+	for (; y < end; y++)
+	{
+		const uint32_t *s = j->desk + (size_t)(y / dots) * j->w;
+		uint32_t *d = j->d + (size_t)y * j->width;
+
+		for (x = j->x1; x < j->x2; x++)
+		{
+			uint32_t c = s[x / dots];
+
+			d[x] = 0xff000000u | ((c & 0xff00ff) * dark >> 8 & 0xff00ff) | ((c & 0xff00) * dark >> 8 & 0xff00);
+		}
+	}
+}
+
+enum { DARK = 106 };                    /* of 256, when all are in their places */
+static struct { uint32_t *desk, *keep, *out; size_t room; int w, width, height, dots; } all;
+
+static void ground(int x, int y, int w, int h, int dark)
+{
+	DARKJOB j = { all.desk, all.keep, all.w, all.width, all.dots, dark, x < 0 ? 0 : x, y < 0 ? 0 : y,
+	              x + w > all.width ? all.width : x + w, y + h > all.height ? all.height : y + h };
+
+	if (j.x1 < j.x2 && j.y1 < j.y2)
+		crew_for((j.y2 - j.y1 + ROWS - 1) / ROWS, dark_job, &j);
+}
+
+/* one of them in its place, with its name; picture: not only the line around it and the name */
+static void one_of_all(const TILE *t, bool chosen, bool picture)
+{
+	int dots = all.dots, most = (t->tw / dots + 16) / 8, x, y, n;
+	char s[100];
+
+	snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
+	n = (int)strlen(s) * 8;
+	x = (t->tx + t->tw / 2) / dots - n / 2;
+	y = (t->ty + t->th) / dots + 5;
+	if (picture)
+	{
+		ground(t->tx - 4 * dots, t->ty - 4 * dots, t->tw + 8 * dots, t->th + 8 * dots, DARK);
+		small_canvas(all.keep, all.width, all.height, 1);
+		if (t->good)
+			put(t, all.keep, all.width, all.height, t->tx, t->ty, t->tw, t->th, false);
+		else
+			small_box(t->tx, t->ty, t->tw, t->th, 0xff202020);
+	}
+	else
+	{
+		ground(t->tx - 4 * dots, t->ty - 4 * dots, t->tw + 8 * dots, 4 * dots, DARK);
+		ground(t->tx - 4 * dots, t->ty + t->th, t->tw + 8 * dots, 4 * dots, DARK);
+		ground(t->tx - 4 * dots, t->ty, 4 * dots, t->th, DARK);
+		ground(t->tx + t->tw, t->ty, 4 * dots, t->th, DARK);
+	}
+	ground((x - 4) * dots, (y - 1) * dots, (n + 8) * dots, 18 * dots, DARK);
+	small_canvas(all.keep, all.width, all.height, 1);
+	if (chosen || is_box(t))
+		outline(t->tx, t->ty, t->tw, t->th, chosen ? 3 * dots : dots, chosen ? 0xff4a90ff : 0xff000000);
+	small_canvas(all.keep, all.width, all.height, dots);
+	if (chosen)
+		small_box(x - 4, y - 1, n + 8, 18, 0xff4a90ff);
+	else
+		small_text(x + 1, y + 1, s, 0xff000000);
+	small_text(x, y, s, 0xffffffff);
+	small_canvas(all.keep, all.width, all.height, 1);
+}
+
+bool spread_desk(void)
+{
+	return on && !panel.on && frame == 0;
+}
+
+/*
+ * They fly to their places; then only what is another one is drawn again: the window that has a new picture,
+ * and those that the mouse comes to and leaves.  same: there is nothing new in it
+ */
+uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots, bool *same)
+{
+	static int was, drawn;
+	int width = w * dots, height = h * dots, i, now = -1, one = -1;
 	size_t n = (size_t)width * height;
+	int64_t t0 = clock_ns();
 	double part;
 
-	if (!on || ++asked > 180)               /* the AES has forgotten it */
+	*same = false;
+	if (!on || FORGOTTEN)                   /* the AES has forgotten it */
 	{
 		leave(-1);
 		return NULL;
 	}
-	if (n > size)
+	if (desk)
 	{
-		free(keep);
-		free(out);
-		keep = malloc(n * 4);
-		out = malloc(n * 4);
-		size = keep && out ? n : 0;
-		if (!size)
+		if (n > all.room)
 		{
-			leave(-1);
-			return NULL;
+			free(all.desk);
+			free(all.keep);
+			free(all.out);
+			all.desk = malloc(n * 4);
+			all.keep = malloc(n * 4);
+			all.out = malloc(n * 4);
+			all.room = all.desk && all.keep && all.out ? n : 0;
 		}
-	}
-	if (frame == 0 || room != width)
-	{
+		if (all.room)
+			spread_rows(all.desk, desk, (size_t)w, w, h, false);
+		all.w = w;
+		all.width = width;
+		all.height = height;
+		all.dots = dots;
 		for (i = 0; i < tiles; i++)
 			fresh(&tile[i]);
 		arrange(width, height, dots);
-		was = -2;
-		room = width;
+		drawn = 0;
 	}
-	else if (frame >= MOVE && tiles)
+	if (!all.room || all.width != width || all.height != height || all.dots != dots)
 	{
-		fresh(&tile[panel.next++ % tiles]);     /* one after the other */
+		leave(-1);
+		return NULL;
 	}
 	step();
 	for (i = 0; i < tiles; i++)
@@ -430,73 +577,60 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots)
 			now = i;
 	}
 	over = now;
-	part = frame >= MOVE ? 1.0 : (double)frame / MOVE;
-	part = 1 - (1 - part) * (1 - part) * (1 - part);
-	if (frame <= MOVE || now != was || frame - drawn >= AGAIN || drawn < MOVE || drawn > frame)
+	if (frame < MOVE)
 	{
-		int dark = 256 - (int)(150 * part);
-
-		drawn = frame;
-
-		for (y = 0; y < height; y++)
-		{
-			const uint32_t *s = desk + (size_t)(y / dots) * w;
-			uint32_t *d = keep + (size_t)y * width;
-
-			if (y % dots)
-			{
-				memcpy(d, d - width, (size_t)width * 4);
-				continue;
-			}
-			for (x = 0; x < width; x++)
-			{
-				uint32_t c = s[x / dots];
-
-				d[x] = 0xff000000u | ((c & 0xff00ff) * dark >> 8 & 0xff00ff) | ((c & 0xff00) * dark >> 8 & 0xff00);
-			}
-		}
-		small_canvas(keep, width, height, 1);
-		for (i = 0; i < tiles; i++)
+		part = (double)frame / MOVE;
+		part = 1 - (1 - part) * (1 - part) * (1 - part);
+		ground(0, 0, width, height, 256 - (int)((256 - DARK) * part));
+		small_canvas(all.keep, width, height, 1);
+		for (i = 0; i < tiles; i++)     /* from where it is */
 		{
 			const TILE *t = &tile[i];
-			int tx = t->tx, ty = t->ty, tw = t->tw, th = t->th;
+			int tx = (int)(t->x * dots + (t->tx - t->x * dots) * part), ty = (int)(t->y * dots + (t->ty - t->y * dots) * part);
+			int tw = (int)(t->w * dots + (t->tw - t->w * dots) * part), th = (int)(t->h * dots + (t->th - t->h * dots) * part);
 
-			if (part < 1)           /* from where it is */
-			{
-				tx = (int)(t->x * dots + (tx - t->x * dots) * part);
-				ty = (int)(t->y * dots + (ty - t->y * dots) * part);
-				tw = (int)(t->w * dots + (tw - t->w * dots) * part);
-				th = (int)(t->h * dots + (th - t->h * dots) * part);
-			}
 			if (t->good)
-				put(t, keep, width, height, tx, ty, tw, th, part < 1);
+				put(t, all.keep, width, height, tx, ty, tw, th, true);
 			else
 				small_box(tx, ty, tw, th, 0xff202020);
-			if (part < 1)
-				continue;
-			if (i == now || is_box(t))
-				outline(tx, ty, tw, th, i == now ? 3 * dots : dots, i == now ? 0xff4a90ff : 0xff000000);
-			{
-				char s[100];
-				int most = (tw / dots + 40) / 8;
-
-				snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
-				small_canvas(keep, width, height, dots);
-				x = (tx + tw / 2) / dots - (int)strlen(s) * 4;
-				y = (ty + th) / dots + 5;
-				if (i == now)
-					small_box(x - 4, y - 1, (int)strlen(s) * 8 + 8, 18, 0xff4a90ff);
-				else
-					small_text(x + 1, y + 1, s, 0xff000000);
-				small_text(x, y, s, 0xffffffff);
-				small_canvas(keep, width, height, 1);
-			}
 		}
+	}
+	else if (!drawn)
+	{
+		ground(0, 0, width, height, DARK);
+		for (i = 0; i < tiles; i++)
+			one_of_all(&tile[i], i == now, true);
+		drawn = 1;
+		was = now;
+		panel.end = clock_ns();
+		panel.took = 0;
+	}
+	else
+	{
+		/* one after the other gets a new picture, in a quarter of the time at most */
+		if (tiles && t0 - panel.end > 3 * panel.took)
+		{
+			one = panel.next++ % tiles;
+			fresh(&tile[one]);
+		}
+		if (was != now && was >= 0 && was < tiles)
+			one_of_all(&tile[was], false, false);
+		if (was != now && now >= 0)
+			one_of_all(&tile[now], true, false);
+		if (one >= 0)
+		{
+			one_of_all(&tile[one], one == now, true);
+			panel.end = clock_ns();
+			panel.took = panel.end - t0;
+		}
+		*same = own_arrow && one < 0 && was == now;
 		was = now;
 	}
-	memcpy(out, keep, n * 4);
-	macvdi_arrow(out, width, height, dots, (int)(fx * w), (int)(fy * h));
-	return out;
+	if (own_arrow)
+		return all.keep;
+	spread_rows(all.out, all.keep, (size_t)width, width, height, false);
+	macvdi_arrow(all.out, width, height, dots, (int)(fx * w), (int)(fy * h));
+	return all.out;
 }
 
 /* ---- the panel ---- */
@@ -589,17 +723,87 @@ static inline uint32_t blend(uint32_t a, uint32_t b, int f)
 	return 0xff000000u | rb | g;
 }
 
+static void darker(uint32_t *row, int w, int x, int end, int f)
+{
+	for (x = x < 0 ? 0 : x; x < end && x < w; x++)
+		row[x] = blend(row[x], 0, f);
+}
+
+/* the panel on the picture */
+typedef struct { uint32_t *out; int w, h, x0, y0, pw, ph; double part; } OVERJOB;
+
+static void over_job(void *arg, int n)
+{
+	const OVERJOB *j = arg;
+	int y = n * ROWS, end = y + ROWS < j->ph ? y + ROWS : j->ph, x;
+
+	if (y < -j->y0)
+		y = -j->y0;
+	for (; y < end && j->y0 + y < j->h; y++)
+	{
+		const uint32_t *from = panel.p + (size_t)(y * panel.h / j->ph) * panel.w;
+		uint32_t *d = j->out + (size_t)(j->y0 + y) * j->w;
+
+		for (x = j->x0 < 0 ? -j->x0 : 0; x < j->pw && j->x0 + x < j->w; x++)
+		{
+			uint32_t v = from[j->pw == panel.w ? x : x * panel.w / j->pw];
+			int a = (int)((v >> 24) * j->part);
+
+			if (a)
+				d[j->x0 + x] = blend(d[j->x0 + x], v, a + (a >> 7));
+		}
+	}
+}
+
+static uint32_t panel_colour(void)
+{
+	return tasks.on ? 0xb01c2430 : 0xe01c2430;
+}
+
+/* one of them in the panel, with its name; picture: not only the line around it and the name */
+static void draw_tile(const TILE *t, bool chosen, int dots, bool picture)
+{
+	char s[100];
+	int most = t->tw / dots / 8, x, y;
+
+	small_canvas(panel.p, panel.w, panel.h, 1);
+	outline(t->tx, t->ty, t->tw, t->th, 4 * dots, panel_colour());
+	small_box(t->tx - 4 * dots, t->ty + t->th, t->tw + 8 * dots, 22 * dots, panel_colour());
+	if (picture)
+	{
+		small_box(t->tx, t->ty, t->tw, t->th, t->good ? panel_colour() : 0xff25506e);
+		if (t->good)
+			put(t, panel.p, panel.w, panel.h, t->tx, t->ty, t->tw, t->th, false);
+		else if (t->id < -1)            /* its first letter */
+		{
+			char one[2] = { t->name[0], 0 };
+
+			small_canvas(panel.p, panel.w, panel.h, 5 * dots);
+			small_text((t->tx + t->tw / 2) / (5 * dots) - 4, (t->ty + t->th / 2) / (5 * dots) - 8, one, 0xffe8f0f8);
+			small_canvas(panel.p, panel.w, panel.h, 1);
+		}
+	}
+	if (chosen || is_box(t))
+		outline(t->tx, t->ty, t->tw, t->th, chosen ? 3 * dots : dots, chosen ? 0xff4a90ff : 0xff000000);
+	snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
+	small_canvas(panel.p, panel.w, panel.h, dots);
+	x = (t->tx + t->tw / 2) / dots - (int)strlen(s) * 4;
+	y = (t->ty + t->th) / dots + 4;
+	small_text(x, y, s, chosen ? 0xff8fbcff : 0xffffffff);
+	small_canvas(panel.p, panel.w, panel.h, 1);
+}
+
 uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 {
 	size_t n = (size_t)w * h;
 	double part, size, u;
-	int i, x, y, now = -1, x0, y0, pw, ph, cx, cy;
+	int i, y, now = -1, x0, y0, pw, ph, cx, cy, fresh_one = -1;
 	int64_t t0;
 	bool timely;
 
 	if (!panel.on)
 		return p;
-	if ((on && ++asked > 180) || (!on && (panel.sink = SINK - sixtieths(sinks)) <= 0))
+	if ((on && FORGOTTEN) || (!on && (panel.sink = SINK - sixtieths(sinks)) <= 0))
 	{
 		leave(on ? -1 : result);
 		return p;
@@ -632,7 +836,7 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 	t0 = clock_ns();
 	timely = on && t0 - panel.end > 5 * panel.took && t0 - panel.end > 66000000;
 	if (timely && tiles)
-		fresh(&tile[panel.next++ % tiles]);
+		fresh(&tile[fresh_one = panel.next++ % tiles]);
 	for (i = 0; on && i < tiles; i++)
 	{
 		const TILE *t = &tile[i];
@@ -649,40 +853,25 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 	if (on && tasks.on && !tasks.alt && frame > 1)
 		done(over + 1);                 /* Alternate is up: that one */
 
-	if (timely || panel.over != over)
+	if (panel.over == -2)
 	{
-		frosted(panel.p, panel.w, panel.h, dots, tasks.on ? 0xb01c2430 : 0xe01c2430);
-		small_canvas(panel.p, panel.w, panel.h, 1);
+		frosted(panel.p, panel.w, panel.h, dots, panel_colour());
 		for (i = 0; i < tiles; i++)
-		{
-			const TILE *t = &tile[i];
-			char s[100];
-			int most = t->tw / dots / 8;
-
-			if (t->good)
-				put(t, panel.p, panel.w, panel.h, t->tx, t->ty, t->tw, t->th, false);
-			else
-			{
-				small_box(t->tx, t->ty, t->tw, t->th, 0xff25506e);
-				if (t->id < -1)         /* its first letter */
-				{
-					char one[2] = { t->name[0], 0 };
-
-					small_canvas(panel.p, panel.w, panel.h, 5 * dots);
-					small_text((t->tx + t->tw / 2) / (5 * dots) - 4, (t->ty + t->th / 2) / (5 * dots) - 8, one, 0xffe8f0f8);
-					small_canvas(panel.p, panel.w, panel.h, 1);
-				}
-			}
-			if (i == over || is_box(t))
-				outline(t->tx, t->ty, t->tw, t->th, i == over ? 3 * dots : dots, i == over ? 0xff4a90ff : 0xff000000);
-			snprintf(s, sizeof(s), "%.*s", most < 99 ? most : 99, t->name);
-			small_canvas(panel.p, panel.w, panel.h, dots);
-			x = (t->tx + t->tw / 2) / dots - (int)strlen(s) * 4;
-			y = (t->ty + t->th) / dots + 4;
-			small_text(x, y, s, i == over ? 0xff8fbcff : 0xffffffff);
-			small_canvas(panel.p, panel.w, panel.h, 1);
-		}
-		panel.over = over;
+			draw_tile(&tile[i], i == over, dots, true);
+	}
+	else
+	{
+		/* only what is another one: all of them each time was the most of the work */
+		if (panel.over != over && panel.over >= 0 && panel.over < tiles)
+			draw_tile(&tile[panel.over], false, dots, false);
+		if (panel.over != over && over >= 0 && over < tiles)
+			draw_tile(&tile[over], true, dots, false);
+		if (fresh_one >= 0)
+			draw_tile(&tile[fresh_one], fresh_one == over, dots, true);
+	}
+	panel.over = over;
+	if (timely)
+	{
 		panel.end = clock_ns();
 		panel.took = panel.end - t0;
 	}
@@ -704,27 +893,29 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 	/* its middle goes from the icon to its place */
 	x0 = (int)(cx + (panel.x + panel.w / 2 - cx) * (size > 1 ? 1 : size)) - pw / 2;
 	y0 = (int)(cy + (panel.y + panel.h / 2 - cy) * (size > 1 ? 1 : size)) - ph / 2;
-	memcpy(panel.out, p, n * 4);
-	/* a soft shadow */
+	spread_rows(panel.out, p, (size_t)w, w, h, false);
+	/* a soft shadow: rings, one around the other */
 	for (i = 10 * dots; i > 0; i -= dots)
-		for (y = y0 + i / 2 - i; y < y0 + ph + i / 2 + i; y++)
-			for (x = y < 0 || y >= h ? x0 + pw + i : x0 - i; x < x0 + pw + i; x++)
-				if ((y < y0 + i / 2 - i + dots || y >= y0 + ph + i / 2 + i - dots || x < x0 - i + dots || x >= x0 + pw + i - dots)
-				    && x >= 0 && x < w)
-					panel.out[(size_t)y * w + x] = blend(panel.out[(size_t)y * w + x], 0, (int)((12 * dots - i) * 8 / dots * part));
-	for (y = y0 < 0 ? -y0 : 0; y < ph && y0 + y < h; y++)
 	{
-		const uint32_t *from = panel.p + (size_t)(y * panel.h / ph) * panel.w;
-		uint32_t *d = panel.out + (size_t)(y0 + y) * w;
+		int f = (int)((12 * dots - i) * 8 / dots * part), top = y0 + i / 2 - i, end = y0 + ph + i / 2 + i;
 
-		for (x = x0 < 0 ? -x0 : 0; x < pw && x0 + x < w; x++)
+		for (y = top < 0 ? 0 : top; y < end && y < h; y++)
 		{
-			uint32_t v = from[x * panel.w / pw];
-			int a = (int)((v >> 24) * part);
+			uint32_t *d = panel.out + (size_t)y * w;
 
-			if (a)
-				d[x0 + x] = blend(d[x0 + x], v, a + (a >> 7));
+			if (y < top + dots || y >= end - dots)
+				darker(d, w, x0 - i, x0 + pw + i, f);
+			else
+			{
+				darker(d, w, x0 - i, x0 - i + dots, f);
+				darker(d, w, x0 + pw + i - dots, x0 + pw + i, f);
+			}
 		}
+	}
+	{
+		OVERJOB j = { panel.out, w, h, x0, y0, pw, ph, part };
+
+		crew_for((ph + ROWS - 1) / ROWS, over_job, &j);
 	}
 	if (!on && tasks.on && tasks.gone >= 0 && tasks.gone < tiles && tile[tasks.gone].id >= 0 && tile[tasks.gone].good)
 	{
@@ -734,7 +925,7 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 		put(t, panel.out, w, h, (int)(x0 + t->tx + (t->x * dots - x0 - t->tx) * k), (int)(y0 + t->ty + (t->y * dots - y0 - t->ty) * k),
 		    (int)(t->tw + (t->w * dots - t->tw) * k), (int)(t->th + (t->h * dots - t->th) * k), true);
 	}
-	if (on)
+	if (on && !own_arrow)
 		macvdi_arrow(panel.out, w, h, dots, (int)(fx * w / dots), (int)(fy * h / dots));
 	return panel.out;
 }

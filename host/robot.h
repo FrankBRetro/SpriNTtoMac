@@ -17,6 +17,7 @@ bool robot_native(uint32_t what, uint32_t stack, uint32_t *ret);
 void robot_reset(void);
 void robot_step(double rate);                   /* once a picture */
 void robot_saw(double x, double y);             /* the user's own mouse is here */
+bool robot_hand(void);                          /* the mouse was moved by a script last */
 
 /* the front end: the text if it is another one than 'serial' says, with free(); NULL: the same.
  * "": there is none.  First where: TL, TR, BL or BR and a blank, then lines, the first is the title */

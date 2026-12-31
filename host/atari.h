@@ -22,9 +22,14 @@ uint32_t atari_sr(void);
 void atari_stop(void);              /* level 7: the kernel ends the program that hangs */
 void atari_autostart(const char *program);           /* before the machine starts: "C:\\GAME.PRG" */
 void atari_disk(int drive, const char *path);   /* "": none */
+void atari_disks_keep(void);        /* what was written to them goes into their files */
+/* an empty disk, formatted: 80 tracks; sectors: 9, 10, or 18 for HD */
+bool atari_disk_new(const char *path, int sectors, int sides);
 void atari_own_picture(bool (*picture)(void));
 void atari_speed(int times);        /* how much faster than 32 MHz the CPU is; 0: as fast as it can be */
 void atari_jit(int on);             /* before the start: may programs be compiled? */
+/* the desktop's own machine, no game's: the joystick's fire button is not the mouse's right one, and floppies take no time */
+void atari_desktop(void);
 void atari_resume(void);            /* after sleeping: that time does not count */
 void atari_zoom(int *zx, int *zy);
 

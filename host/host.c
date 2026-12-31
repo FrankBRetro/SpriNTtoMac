@@ -38,7 +38,7 @@
 #define MAXEV    512            /* a power of two */
 #define SNDLEN   16384          /* stereo samples, a power of two */
 
-enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_STOP, EV_SMALL, EV_SPACE };
+enum { EV_KEY, EV_KEYS_UP, EV_BUTTON, EV_AT, EV_MOVE, EV_RESET, EV_DISK, EV_JOYSTICK, EV_STICK, EV_STOP, EV_SMALL, EV_SPACE };
 typedef struct { int type, a, b; double x, y; } EVENT;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -78,6 +78,7 @@ static int rel_x, rel_y;
 static bool button[2];
 static bool joykeys;            /* the arrow keys are the joystick */
 static unsigned joystick;       /* left, right, up, down, fire */
+static unsigned stick[2];       /* the same of real ones, for port 1 and for port 0 */
 static char disk[2][4096];
 static int give_x, give_y;      /* what the engine gets this time */
 
@@ -166,11 +167,36 @@ static bool RETRO_CALLCONV cb_environment(unsigned cmd, void *data)
 	return false;
 }
 
-static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, size_t pitch)
+/*
+ * A large screen takes long to put together (one of the ST's in a window most of all: that
+ * is done without the GPU), and this time is taken from the machine's first processor.  When
+ * a picture takes as long as it is shown nothing would be left, and all programs would
+ * crawl.  So they get at least a quarter of the time, and if that is not left there are fewer pictures.
+ */
+static double pic_from, pic_done, pic_took;     /* begun, ready, and how long one takes on average */
+
+static bool picture_wait(void)
+{
+	double t = now();
+
+	return pic_took > 0.006 && t >= pic_done && t - pic_done < pic_took / 3;
+}
+
+static void picture_begin(void) { pic_from = now(); }
+
+static void picture_end(void)
+{
+	pic_done = now();
+	pic_took = pic_took * 0.75 + (pic_done - pic_from) * 0.25;
+	if (pic_took > 0.05)
+		pic_took = 0.05;
+}
+
+static void video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
 	static bool panelled;           /* the last one had a panel on it */
 	const uint8_t *src = data;
-	size_t i, n = (size_t)w * h;
+	size_t n = (size_t)w * h;
 	unsigned y;
 
 	if (!data || !w || !h)
@@ -191,7 +217,7 @@ static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, si
 			h = (unsigned)bh;
 			pitch = (size_t)w * 4;
 			n = (size_t)w * h;
-			if (small_same && !spread_panel() && !panelled && picture && pic_w == bw && pic_h == bh)
+			if (small_same && !spread_panel() && !panelled && pic_serial && pic_w == bw && pic_h == bh)
 			{
 				next_s = 1;
 				return;
@@ -222,20 +248,13 @@ static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, si
 	pthread_mutex_lock(&lock);
 	if ((int)n > pic_cap)
 	{
-		free(picture);
-		picture = malloc(n * 4);
+		gpu_drop(picture);
+		picture = gpu_room(n * 4);
 		pic_cap = picture ? (int)n : 0;
 	}
 	if (picture)
 	{
-		for (y = 0; y < h; y++)
-		{
-			const uint32_t *s = (const uint32_t *)(src + y * pitch);
-			uint32_t *d = picture + (size_t)y * w;
-
-			for (i = 0; i < w; i++)
-				d[i] = s[i] | 0xff000000u;
-		}
+		spread_rows(picture, (const uint32_t *)src, pitch / 4, (int)w, (int)h, true);
 		pic_w = (int)w;
 		pic_h = (int)h;
 		pic_s = next_s;
@@ -245,18 +264,34 @@ static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, si
 	pthread_mutex_unlock(&lock);
 }
 
+static void RETRO_CALLCONV cb_video(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+	if (picture_wait())
+		return;
+	picture_begin();
+	video(data, w, h, pitch);
+	picture_end();
+}
+
 /* the 16 or 32-bit screen, if the machine shows that */
 bool host_own_picture(void)
 {
 	uint32_t *p;
 	int w, h;
 
+	if (own_picture && picture_wait())
+		return true;
+	picture_begin();
 	own_picture = macvdi_picture(&p, &w, &h, &next_s);
 	if (!own_picture)
 		return false;
 	if (!macvdi_small(&mach_w, &mach_h))
 		mach_w = mach_h = 0;
-	cb_video(p, (unsigned)w, (unsigned)h, (size_t)w * 4);
+	if (!macvdi_same || w != pic_w || h != pic_h)
+		video(p, (unsigned)w, (unsigned)h, (size_t)w * 4);
+	else
+		next_s = 1;
+	picture_end();
 	return true;
 }
 
@@ -306,6 +341,8 @@ static bool where_is_mouse(int *x, int *y, int *w, int *h)
 	return atari_mouse(linea, x, y);
 }
 
+static bool followed;           /* the machine's goes where the Mac's is */
+
 /* how far the mouse has to go now, in the Atari's pixels */
 static void mouse_step(void)
 {
@@ -334,6 +371,7 @@ static void mouse_step(void)
 		stay = !small_pointer(at_x, at_y, w, h, &tx, &ty);
 		tx = tx < 0 ? 0 : tx >= w ? w - 1 : tx;
 		ty = ty < 0 ? 0 : ty >= h ? h - 1 : ty;
+		followed = !stay;
 		if (stay || (own_picture && !macvdi_pointer(&tx, &ty, y, button[0])))
 			tx = est_x, ty = est_y;
 		/* our own idea of where it is goes ahead of the Atari's, which
@@ -368,15 +406,17 @@ static void mouse_step(void)
 static int16_t RETRO_CALLCONV cb_input(unsigned port, unsigned device, unsigned index, unsigned id)
 {
 	(void)index;
-	if (port == 0 && device == RETRO_DEVICE_JOYPAD)
+	if (port < 2 && device == RETRO_DEVICE_JOYPAD)
 	{
+		unsigned joystick_now = port ? stick[1] : joystick | stick[0];
+
 		switch (id)
 		{
-		case RETRO_DEVICE_ID_JOYPAD_LEFT:  return joystick & 1;
-		case RETRO_DEVICE_ID_JOYPAD_RIGHT: return joystick >> 1 & 1;
-		case RETRO_DEVICE_ID_JOYPAD_UP:    return joystick >> 2 & 1;
-		case RETRO_DEVICE_ID_JOYPAD_DOWN:  return joystick >> 3 & 1;
-		case RETRO_DEVICE_ID_JOYPAD_B:     return joystick >> 4 & 1;
+		case RETRO_DEVICE_ID_JOYPAD_LEFT:  return joystick_now & 1;
+		case RETRO_DEVICE_ID_JOYPAD_RIGHT: return joystick_now >> 1 & 1;
+		case RETRO_DEVICE_ID_JOYPAD_UP:    return joystick_now >> 2 & 1;
+		case RETRO_DEVICE_ID_JOYPAD_DOWN:  return joystick_now >> 3 & 1;
+		case RETRO_DEVICE_ID_JOYPAD_B:     return joystick_now >> 4 & 1;
 		}
 		return 0;
 	}
@@ -569,6 +609,9 @@ static void take_events(void)
 			joykeys = e.a;
 			joystick = 0;
 			break;
+		case EV_STICK:
+			stick[e.a & 1] = (unsigned)e.b;
+			break;
 		}
 	}
 }
@@ -592,6 +635,7 @@ bool host_init(const char *const *list)
 	{
 		int w = 1024, h = 768, planes = 32;
 		static char ram[40];
+		int mb;
 
 		/* screen=<width>x<height>x<bits>, or anything else for VIDEL's */
 		s = get_setting("gpu");         /* soft: its steps by the processor; check: compare */
@@ -604,6 +648,8 @@ bool host_init(const char *const *list)
 		if (s && sscanf(s, "%dx%dx%d", &w, &h, &planes) != 3)
 			planes = 0;
 		macvdi_init(w, h, planes);
+		if (!s || strcmp(s, "st"))             /* an Atari in a window is as it was */
+			atari_desktop();
 		atari_own_picture(host_own_picture);
 		s = get_setting("speed");
 		cpu_speed = s ? atoi(s) : 0;
@@ -612,7 +658,9 @@ bool host_init(const char *const *list)
 		atari_jit(s ? atoi(s) : 1);
 		/* fast RAM: what the user wants, and the memory for screens */
 		s = get_setting("fastram");
-		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", (s ? atoi(s) : 3072) + 32);
+		mb = s ? atoi(s) : 3072;
+		mb = mb < 0 && mb != -32 ? 0 : mb > 4032 ? 4032 : mb;   /* of 4 GB: the rest are ST RAM, ROM, hardware and the 32 MB for screens */
+		snprintf(ram, sizeof(ram), "hatari_ttram_size=%d", mb + 32);
 		setting[settings++] = strdup(ram);
 	}
 	s = get_setting("longnames");
@@ -665,16 +713,24 @@ bool host_init(const char *const *list)
 	return true;
 }
 
+static void who_points(void);
+
 void host_frame(void)
 {
-	static int look;
+	static int look, kept;
 
 	if (find_linea && ++look % 25 == 0)     /* another TOS, or not up yet */
 		linea = atari_linea();
 	robot_step(host_rate());
 	take_events();
 	retro_run();
+	who_points();
 	guest_picture();
+	if (kept == 1200)                       /* for the log: what the machine has made of its settings */
+		fprintf(stderr, "ST RAM up to %x, fast RAM up to %x, %d processors\n",
+		        (unsigned)atari_long(0x42e), (unsigned)atari_long(0x5a4), smp_cpus());
+	if (++kept % 60 == 0)                   /* a disk is as it is in its file, whatever happens */
+		atari_disks_keep();
 }
 
 void host_exit(void)
@@ -682,6 +738,7 @@ void host_exit(void)
 	int i;
 
 	guest_stop();
+	atari_disks_keep();
 	retro_unload_game();
 	retro_deinit();
 	for (i = 0; i < settings; i++)
@@ -804,30 +861,77 @@ void host_reset(void)
 bool host_picture(uint32_t **buf, int *cap, int *w, int *h, int *scale, uint32_t *serial)
 {
 	bool is_new = false;
-	int n;
 
 	pthread_mutex_lock(&lock);
 	if (picture && pic_serial != *serial)
 	{
-		n = pic_w * pic_h;
-		if (n > *cap)
-		{
-			gpu_drop(*buf);
-			*buf = gpu_room((size_t)n * 4);
-			*cap = *buf ? n : 0;
-		}
-		if (*buf)
-		{
-			memcpy(*buf, picture, (size_t)n * 4);
-			*w = pic_w;
-			*h = pic_h;
-			*scale = pic_s;
-			*serial = pic_serial;
-			is_new = true;
-		}
+		/* not a copy: they change places.  A large picture has 60 MB */
+		uint32_t *p = *buf;
+		int n = *cap;
+
+		*buf = picture;
+		*cap = pic_cap;
+		picture = p;
+		pic_cap = n;
+		*w = pic_w;
+		*h = pic_h;
+		*scale = pic_s;
+		*serial = pic_serial;
+		is_new = true;
 	}
 	pthread_mutex_unlock(&lock);
 	return is_new;
+}
+
+static _Atomic bool front_can;          /* the front end can show the pointer */
+static HOSTPOINTER pointer;
+static int pointer_how;
+
+/* once a picture: who shows it now? */
+static void who_points(void)
+{
+	static int still, last_x, last_y;
+	HOSTPOINTER p;
+	int x, y, w, h, tx, ty, how = -1;
+
+	memset(&p, 0, sizeof(p));
+	if (front_can && !robot_hand() && absolute && followed && own_picture && where_is_mouse(&x, &y, &w, &h))
+	{
+		uint32_t hot = atari_long(linea - 856);
+
+		tx = (int)(at_x * w);
+		ty = (int)(at_y * h);
+		/* a program that keeps it somewhere else: then it is seen where it is */
+		if (tx != last_x || ty != last_y || (abs(tx - x) < 3 && abs(ty - y) < 3))
+			still = 0;
+		else if (still < 100)
+			still++;
+		last_x = tx;
+		last_y = ty;
+		p.hx = hot >> 16 & 15;
+		p.hy = hot & 15;
+		if (still < 30)
+			how = macvdi_shape(&p);
+	}
+	macvdi_mac_shows(how >= 0);
+	pthread_mutex_lock(&lock);
+	pointer = p;
+	pointer_how = how < 0 ? POINTER_IN_PICTURE : how ? POINTER_SHAPE : POINTER_HIDDEN;
+	pthread_mutex_unlock(&lock);
+}
+
+int host_pointer(bool can, HOSTPOINTER *p)
+{
+	int how;
+
+	front_can = can;
+	can = can && !robot_hand();
+	spread_arrow(can);
+	pthread_mutex_lock(&lock);
+	*p = pointer;
+	how = can ? pointer_how : POINTER_IN_PICTURE;
+	pthread_mutex_unlock(&lock);
+	return can && spread_on() ? POINTER_ARROW : how;
 }
 
 double host_rate(void)
@@ -915,11 +1019,22 @@ void host_mouse_move(int dx, int dy)
 
 void host_joystick_keys(bool on)          { put(EV_JOYSTICK, on, 0, 0, 0); }
 
+void host_stick(int port, unsigned state)
+{
+	guest_stick(port, state);
+	put(EV_STICK, port == 0, (int)state, 0, 0);
+}
+
 void host_disk(int drive, const char *path)
 {
 	drive &= 1;
 	snprintf(disk[drive], sizeof(disk[drive]), "%s", path);
 	put(EV_DISK, drive, 0, 0, 0);
+}
+
+bool host_disk_new(const char *path, int sectors, int sides)
+{
+	return atari_disk_new(path, sectors, sides);
 }
 
 void host_sound(int16_t *out, int n)

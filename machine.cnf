@@ -19,7 +19,7 @@ hatari_mmu=disabled
 hatari_dsp_type=none
 hatari_blitter=enabled
 hatari_memory_size=14336
-# fast RAM in MB, 0 to 3072: the Mac only gives what is used (the menu Machine > Fast RAM has the last word)
+# fast RAM in MB, 0 to 4096: the Mac only gives what is used (the menu Machine > Fast RAM has the last word)
 fastram=3072
 # the Mac's network for programs in the machine: 0 is none
 network=1
@@ -30,6 +30,10 @@ longnames=1
 screen=1024x768x32
 hatari_fastboot=enabled
 hatari_patch_tos=enabled
-hatari_drive_b_enable=disabled
+hatari_drive_b_enable=enabled
+hatari_fast_floppy=enabled
+hatari_floppy_write_protection=auto
+hatari_joystick_port0=real
+hatari_joystick_port1=real
 # where the VDI keeps the mouse in our EmuTOS (line_a_vars in emutos.map)
 linea=0x244a
