@@ -716,6 +716,8 @@ static void slides(struct fly *f, const SCREEN *s, int n)
 		f->fy = s->dy - f->h - 8;
 }
 
+static bool has_look(const LAYER *l);
+
 static void fly(SCREEN *s, int id, bool back, bool slide)
 {
 	struct fly *f = NULL;
@@ -744,7 +746,9 @@ static void fly(SCREEN *s, int id, bool back, bool slide)
 		}
 		return;
 	}
-	if (!l || !l->p)
+	if (f && l && has_look(l))
+		fly_end(f);
+	if (!l || !l->p || has_look(l))         /* a magnifying glass: no picture to fly */
 		return;
 	if (f)
 		fly_end(f);
@@ -784,7 +788,6 @@ static void fly(SCREEN *s, int id, bool back, bool slide)
 		slides(f, s, before);
 }
 
-static bool has_look(const LAYER *l);
 
 /* programs that have been started just now, and where: their first window comes from there */
 static struct { short x, y; bool waits; } born[PIDS];
