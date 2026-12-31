@@ -12,6 +12,7 @@
  * writes to the screen itself so finds what it expects.
  */
 #include <stdlib.h>
+#include <pthread.h>
 #include <time.h>
 #include <string.h>
 #include "main.h"
@@ -942,166 +943,288 @@ static uint32_t info(uint32_t addr)
 }
 
 /*
- * ---- a screen that is dragged ----
+ * ---- screens that are dragged ----
  *
- * As on the Amiga: it stays where the user has let it go, until he pulls it up again,
- * also when he has been to another one meanwhile.  A click on what can be seen behind it
- * makes that the active one, but the order stays; so there are two cases: the one on top is
- * the one that is shown (as the AES sees it), or the other one is ("over").
+ * As on the Amiga: they lie one on top of the other, and each stays as far down as the user has let
+ * it go, until he pulls it up again, also when he has been to another one meanwhile.  Any number of
+ * them can be down: above the first one is the second one, above that the third.  The one that is
+ * shown (as the AES sees it) has been brought to the top; but a click on what can be seen of
+ * another one makes that the active one where it is, and the order stays.  The last one cannot go
+ * down, as there is nothing behind it.
  */
+typedef struct
+{
+	uint32_t base;                  /* 0: a screen of VIDEL, which has only its last picture */
+	int width, height, planes;
+	int ws;                         /* its workspace, 0: not known yet */
+	int by;                         /* so far down */
+} PLATE;
+
+static PLATE *plate;                    /* the first one is on top */
+static int plates, plate_room;
+static pthread_mutex_t stack_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static struct
 {
-	bool moving;                    /* it goes with the mouse now */
+	bool moving;                    /* one of them goes with the mouse now: */
+	uint32_t mover;
 	int grab;                       /* where in the screen the mouse has it, -1: not known yet */
-	int by;                         /* so far down */
-	uint32_t base;                  /* the other of the two: not show.base */
-	int width, height, planes;
-	int number;                     /* its workspace, if it is a screen of VIDEL */
-	int ws, mine;                   /* its workspace, and that of show.base */
-	bool over;                      /* the other one is on top */
-	bool clicked;                   /* it will be the active one at once */
-	bool behind;                    /* the mouse is on the other one, ... */
+	uint32_t clicked;               /* this one will be the active one at once, where it is */
+	bool behind;                    /* the mouse is on another one, ... */
 	int x, y;                       /* ... here in the picture */
-	bool down, was_behind;          /* the button: when it went down the mouse was there: */
-	int down_y;
+	bool down;                      /* the button: when it went down, */
+	int hit, hit_y;                 /* the mouse was on this one (its workspace, or 0), so far down in it */
+	uint32_t wants;                 /* it was the menu bar of this one, and there is nothing behind it yet */
 } drag;
 
 enum { BAR_HIGH = 20 };
 
-static struct { uint32_t base; int by; } kept[32];     /* how far down each of them is */
-
-static void keep(uint32_t base, int by)
+static int plate_of(uint32_t base, int ws)
 {
-	int i, free = -1;
+	int i;
 
-	for (i = 0; i < 32 && kept[i].base != base; i++)
-		if (!kept[i].by)
-			free = i;
-	if (i == 32)
-		i = by ? free : -1;
+	for (i = 0; i < plates; i++)
+		if (base ? plate[i].base == base : !plate[i].base && plate[i].ws == ws)
+			return i;
+	return -1;
+}
+
+static void plate_gone(int i)
+{
 	if (i < 0)
 		return;
-	kept[i].base = by ? base : 0;
-	kept[i].by = by;
+	memmove(plate + i, plate + i + 1, (size_t)(plates - i - 1) * sizeof(*plate));
+	if (--plates)
+		plate[plates - 1].by = 0;
+}
+
+/* to place 'at', if it is not there at all */
+static int plate_new(const PLATE *p, int at)
+{
+	if (plates == plate_room)
+	{
+		PLATE *more = realloc(plate, (size_t)(plate_room + 32) * sizeof(*plate));
+
+		if (!more)
+			return -1;
+		plate = more;
+		plate_room += 32;
+	}
+	memmove(plate + at + 1, plate + at, (size_t)(plates - at) * sizeof(*plate));
+	plate[at] = *p;
+	plates++;
+	return at;
+}
+
+static void plate_up(int i)
+{
+	PLATE p = plate[i];
+
+	memmove(plate + 1, plate, (size_t)i * sizeof(*plate));
+	plate[0] = p;
+	plate[plates - 1].by = 0;
+}
+
+/* which one is seen in that line of the picture */
+static int plate_at(int y)
+{
+	int i;
+
+	for (i = 0; i < plates - 1 && y < plate[i].by; i++)
+		;
+	return i;
+}
+
+/* how far down is the one that is shown? */
+static int shown_by(void)
+{
+	int i = plate_of(show.base, 0);
+
+	return i < 0 ? 0 : plate[i].by;
+}
+
+/* and the one on top; until the AES has told us of the one that is shown there is only that */
+static int top_by(void)
+{
+	int max = show.height - BAR_HIGH;
+
+	return plate_of(show.base, 0) < 0 ? 0 : plate[0].by < max ? plate[0].by : max;
 }
 
 static uint32_t on_top(void)
 {
-	return drag.over ? drag.base : show.base;
+	return plate_of(show.base, 0) >= 0 && plate[0].base ? plate[0].base : show.base;
 }
 
-static void drop_drag(void)
+/* one does not simply see the screen that is shown */
+static bool stacked(void)
 {
-	memset(&drag, 0, sizeof(drag));
+	return top_by() > 0 || on_top() != show.base;
 }
 
-/* base, width, height, planes, workspace: what is behind; the workspace that is shown */
-static bool behind_it(uint32_t stack)
+/* base, width, height, planes, workspace */
+static bool plate_read(uint32_t stack, PLATE *p, bool shown)
 {
-	drag.base = STMemory_ReadLong(stack + 4);
-	drag.width = (int)STMemory_ReadLong(stack + 8);
-	drag.height = (int)STMemory_ReadLong(stack + 12);
-	drag.planes = (int)STMemory_ReadLong(stack + 16);
-	drag.ws = (int)STMemory_ReadLong(stack + 20);
-	drag.mine = (int)STMemory_ReadLong(stack + 24);
-	drag.number = drag.planes < 16 ? drag.ws : 0;
-	if (drag.number)
+	memset(p, 0, sizeof(*p));
+	p->base = STMemory_ReadLong(stack);
+	p->width = (int)STMemory_ReadLong(stack + 4);
+	p->height = (int)STMemory_ReadLong(stack + 8);
+	p->planes = (int)STMemory_ReadLong(stack + 12);
+	p->ws = (int)STMemory_ReadLong(stack + 16);
+	if (p->planes < 16)
 	{
-		if (small_last(drag.number, &drag.width, &drag.height))
-			return true;
+		p->base = 0;
+		return shown || small_last(p->ws, &p->width, &p->height) != NULL;
 	}
-	else if (drag.width > 0 && drag.height > 0 && (drag.planes == 16 || drag.planes == 32)
-	         && memory(drag.base, (int64_t)drag.width * drag.height * drag.planes / 8))
+	return p->width > 0 && p->height > 0 && (p->planes == 16 || p->planes == 32)
+	       && memory(p->base, (int64_t)p->width * p->height * p->planes / 8);
+}
+
+static bool start(uint32_t base, int grab)
+{
+	int i = plate_of(base, 0);
+
+	if (i < 0 || i == plates - 1)
+		return false;
+	drag.moving = true;
+	drag.mover = base;
+	drag.grab = grab;
+	return true;
+}
+
+/*
+ * 0: that one goes; 1: the mouse has the menu bar of the one that is shown: returns 2 if first
+ * another one has to come behind it (4); 2: a button, returns 0x10000 | the workspace that it is for, or
+ * 0x20000 as well: another one behind that; 3: what is shown now; 4: another one, the last of all;
+ * 5: is it there?
+ */
+static uint32_t drag_do(uint32_t stack)
+{
+	uint32_t what = STMemory_ReadLong(stack), ret;
+	PLATE p;
+	int i;
+
+	switch (what)
 	{
-		return true;
+	case 0:
+		p.base = STMemory_ReadLong(stack + 4);
+		p.ws = (int)STMemory_ReadLong(stack + 8);
+		if (p.base == drag.mover)
+			drag.moving = false;
+		plate_gone(plate_of(p.base, 0));
+		plate_gone(plate_of(0, p.ws));
+		return 0;
+	case 1:
+		if (!show.planes || !plate_read(stack + 4, &p, true) || p.base != show.base)
+			return 0;
+		i = plate_of(p.base, 0);
+		if (i < 0)
+			i = plate_new(&p, 0);
+		if (i < 0)
+			return 0;
+		plate[i].ws = p.ws;
+		return start(show.base, -1) ? 1 : 2;
+	case 3:
+		if (!plate_read(stack + 4, &p, true))
+			return 0;
+		i = plate_of(p.base, p.ws);
+		if (i < 0)
+			i = plate_new(&p, 0);
+		else if (!p.base)
+		{
+			plate_up(i);
+			i = 0;
+		}
+		if (i < 0)
+			return 0;
+		p.by = p.base && plate[i].by > p.height - BAR_HIGH ? p.height - BAR_HIGH : plate[i].by;
+		plate[i] = p;
+		return 0;
+	case 4:
+		if (!plate_read(stack + 4, &p, false) || plate_of(p.base, p.ws) >= 0 || plate_new(&p, plates) < 0)
+			return 0;
+		if (drag.wants && drag.down)
+			start(drag.wants, drag.hit_y);
+		drag.wants = 0;
+		return 1;
+	case 5:
+		p.base = STMemory_ReadLong(stack + 16) < 16 ? 0 : STMemory_ReadLong(stack + 4);
+		p.ws = (int)STMemory_ReadLong(stack + 20);
+		return plate_of(p.base, p.ws) >= 0;
 	}
-	drop_drag();
-	return false;
+	i = small_clicked();
+	if (i)
+		return 0x10000 | (uint32_t)i;
+	if (!drag.hit)
+		return 0;
+	for (i = 0; i < plates && plate[i].ws != drag.hit; i++)
+		;
+	ret = 0x10000 | (uint32_t)drag.hit;
+	drag.hit = 0;
+	if (i == plates)
+		return 0;
+	drag.clicked = plate[i].base;
+	drag.wants = 0;
+	if (drag.down && drag.hit_y < BAR_HIGH && plate[i].base && !start(plate[i].base, drag.hit_y))
+	{                                       /* its menu bar: this can be the beginning */
+		drag.wants = plate[i].base;
+		ret |= 0x20000;
+	}
+	return ret;
 }
 
 static uint32_t drag_native(uint32_t stack)
 {
-	uint32_t base;
-	int i;
+	uint32_t ret;
 
-	switch (STMemory_ReadLong(stack))
-	{
-	case 0:                         /* that one goes */
-		base = STMemory_ReadLong(stack + 4);
-		keep(base, 0);
-		if (base == show.base || base == drag.base)
-		{
-			keep(on_top(), 0);
-			drop_drag();
-		}
-		return 0;
-	case 1:                         /* the mouse has its menu bar */
-		if (!show.planes || drag.over)
-			return 0;
-		if (!drag.by && !behind_it(stack))
-			return 0;
-		drag.moving = true;
-		drag.grab = -1;
-		return 1;
-	case 3:                         /* another one is shown now, and that would be behind it */
-		if (!show.planes || drag.by || drag.over || drag.moving)
-			return 0;
-		for (i = 0; i < 32; i++)
-			if (kept[i].by && kept[i].base == show.base && behind_it(stack))
-				drag.by = kept[i].by < show.height - BAR_HIGH ? kept[i].by : show.height - BAR_HIGH;
-		return 0;
-	}
-	i = small_clicked();
-	if (i)
-		return 0x100 | (uint32_t)i;
-	if ((!drag.by && !drag.over) || !drag.was_behind)
-		return 0;
-	drag.clicked = true;
-	if (drag.over && drag.down && drag.down_y < drag.by + BAR_HIGH)
-	{
-		drag.moving = true;             /* its menu bar: this can be the beginning */
-		drag.grab = drag.down_y - drag.by;
-	}
-	return 0x100 | (uint32_t)drag.ws;
+	pthread_mutex_lock(&stack_lock);
+	ret = drag_do(stack);
+	pthread_mutex_unlock(&stack_lock);
+	return ret;
 }
 
-/* the AES shows another screen now */
+/* the AES shows another screen now; it says more about it when all is set (3) */
 static void drag_shown(uint32_t base, int width, int height, int planes)
 {
-	int ws = drag.ws;
+	int i;
 
-	if (base == show.base)
-		return;
-	if (drag.base == base && (drag.over || (drag.by > 0 && drag.clicked)) && !drag.number && planes == show.planes
-	    && width == show.width && height == show.height && drag.width == width && drag.height == height
-	    && drag.planes == planes)
+	pthread_mutex_lock(&stack_lock);
+	if (base != show.base || !planes)
 	{
-		drag.base = show.base;
-		drag.ws = drag.mine;
-		drag.mine = ws;
-		drag.over = !drag.over;
-		drag.clicked = drag.behind = drag.was_behind = false;
-		return;
+		drag.behind = false;
+		if (drag.mover != base || !planes)
+			drag.moving = false;
+		i = plate_of(base, 0);
+		if (i > 0 && planes && !(base == drag.clicked && planes == show.planes && width == show.width && height == show.height))
+			plate_up(i);
+		drag.clicked = 0;
 	}
-	drop_drag();
+	pthread_mutex_unlock(&stack_lock);
 }
 
 static void drag_to(int by, bool button)
 {
 	int max = show.height - BAR_HIGH;       /* the menu bar can always be seen */
+	int i = plate_of(drag.mover, 0);
 
-	drag.by = by < 0 ? 0 : by > max ? max : by;
+	if (i < 0 || i == plates - 1)
+	{
+		drag.moving = false;
+		return;
+	}
+	plate[i].by = by < 0 ? 0 : by > max ? max : by;
 	if (!button)
 	{
 		drag.moving = false;
-		if (drag.by < 8)
-			drag.by = 0;
-		keep(on_top(), drag.by);
+		if (plate[i].by < 8)
+			plate[i].by = 0;
 	}
 }
 
-bool macvdi_pointer(int *x, int *y, int at_y, bool button)
+static bool pointer(int *x, int *y, int at_y, bool button)
 {
+	int i;
+
 	drag.x = *x;
 	drag.y = *y;
 	if (drag.moving && show.planes)
@@ -1113,28 +1236,45 @@ bool macvdi_pointer(int *x, int *y, int at_y, bool button)
 		drag.behind = false;
 		return false;
 	}
-	drag.behind = drag.over ? *y >= drag.by : *y < drag.by;
+	i = plates ? plate_at(*y) : -1;
+	drag.behind = i >= 0 && plate[i].base != show.base;
 	if (button && !drag.down)
 	{
-		drag.was_behind = drag.behind;
-		drag.down_y = *y;
+		drag.hit = drag.behind ? plate[i].ws : 0;
+		drag.hit_y = drag.behind ? *y - plate[i].by : 0;
 	}
 	drag.down = button;
 	if (drag.behind)
 		return false;
-	if (!drag.over)
-		*y -= drag.by;
+	if (i >= 0)
+		*y -= plate[i].by;
 	return true;
+}
+
+bool macvdi_pointer(int *x, int *y, int at_y, bool button)
+{
+	bool ret;
+
+	pthread_mutex_lock(&stack_lock);
+	ret = pointer(x, y, at_y, button);
+	pthread_mutex_unlock(&stack_lock);
+	return ret;
 }
 
 bool macvdi_pointer_by(int dy, bool button)
 {
+	bool ret = true;
+
+	pthread_mutex_lock(&stack_lock);
 	drag.behind = false;
-	if (!drag.moving)
-		return true;
-	drag.grab = -2;
-	drag_to(drag.by + dy, button);
-	return false;
+	if (drag.moving)
+	{
+		drag.grab = -2;
+		drag_to(plate_of(drag.mover, 0) < 0 ? 0 : plate[plate_of(drag.mover, 0)].by + dy, button);
+		ret = false;
+	}
+	pthread_mutex_unlock(&stack_lock);
+	return ret;
 }
 
 /* which window is it for? */
@@ -1231,7 +1371,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	{
 		uint32_t b[3] = { arg, STMemory_ReadLong(stack + 4), STMemory_ReadLong(stack + 8) }, size = STMemory_ReadLong(stack + 20);
 
-		if (show.planes == 32 && !drag.by && !drag.over && !in_window)
+		if (show.planes == 32 && !stacked() && !in_window)
 			slide_from(b, (int32_t)STMemory_ReadLong(stack + 12), (int32_t)STMemory_ReadLong(stack + 16), size >> 16, size & 0xffff);
 		return true;
 	}
@@ -1349,7 +1489,7 @@ static uint32_t *finer(uint32_t *p, int *width, int *height, int *scale, int dow
 static bool in_window;          /* see small.c */
 
 /* what is seen behind a screen that has been dragged, also at twice the size, and the pointer */
-static struct { uint32_t *pic, *big; size_t room; bool two, arrow; int mx, my; } rear;
+static struct { uint32_t *pic, *big; size_t room; bool two, arrow; int mx, my; int by; } rear;  /* by: so far down is the one on top */
 
 int macvdi_retina(void)
 {
@@ -1480,10 +1620,10 @@ static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale)
 	}
 	if (show.planes == 32)
 	{
-		*pixels = finer(*pixels, width, height, scale, drag.by);
-		if (drag.by > 0 && *scale == 2 && rear.two)
+		*pixels = finer(*pixels, width, height, scale, rear.by);
+		if (rear.by > 0 && *scale == 2 && rear.two)
 		{
-			memcpy(*pixels, rear.big, (size_t)*width * drag.by * 2 * 4);
+			memcpy(*pixels, rear.big, (size_t)*width * rear.by * 2 * 4);
 			if (rear.arrow)
 				macvdi_arrow(*pixels, *width, *height, 2, rear.mx, rear.my);
 		}
@@ -1570,7 +1710,7 @@ void macvdi_arrow(uint32_t *d, int width, int height, int scale, int mx, int my)
  */
 int macvdi_shape(HOSTPOINTER *p)
 {
-	if (show.planes != 32 || in_window || drag.by || drag.over || drag.moving || drag.behind || spread_on() || spread_panel()
+	if (show.planes != 32 || in_window || stacked() || drag.moving || drag.behind || spread_on() || spread_panel()
 	    || mouse.screen != show.base)
 		return -1;
 	memcpy(p->back, mouse.back, sizeof(p->back));
@@ -1600,58 +1740,36 @@ static inline uint32_t between(uint32_t a, uint32_t b, int f)
 	return rb | (((a & 0x00ff00) * (256 - f) + (b & 0x00ff00) * f) >> 8 & 0x00ff00);
 }
 
-/* what can be seen behind it, as wide as the picture; before that is made */
-static void make_rear(void)
+/* the lines from y1 to y2 show the first ones of that screen, as wide as the picture; true: also at twice the size */
+static bool rear_part(const PLATE *t, int y1, int y2)
 {
-	size_t n = (size_t)show.width * show.height;
-	int x, y, sy, step, down, w = show.width, h = show.height, bw, bh, scale = 1;
-	uint32_t *b, *p, *q, *d;
+	int x, y, sy, step, down, w = t->width, h = t->height, bw, bh, scale = 1;
+	uint32_t *b, *p, *q, *d = rear.pic + (size_t)y1 * show.width;
+	bool fine = false;
 
-	if (n > rear.room)
-	{
-		free(rear.pic);
-		free(rear.big);
-		rear.pic = malloc(n * 4);
-		rear.big = malloc(n * 16);
-		rear.room = rear.pic && rear.big ? n : 0;
-		if (!rear.room)
-		{
-			free(rear.pic);
-			free(rear.big);
-			rear.pic = rear.big = NULL;
-		}
-	}
-	rear.two = false;
-	if (!rear.room)
-		return;
-	d = rear.pic;
-	if (drag.over)
-		b = other(show.base, w, h, show.planes, &b) ? b : NULL;
-	else if (drag.number)
-		b = small_last(drag.number, &drag.width, &drag.height);
+	if (t->base)
+		b = other(t->base, w, h, t->planes, &b) ? b : NULL;
 	else
-		b = other(drag.base, drag.width, drag.height, drag.planes, &b) ? b : NULL;
+		b = small_last(t->ws, &w, &h);
 	if (!b)
 	{
-		memset(d, 0, (size_t)drag.by * w * 4);
-		return;
+		memset(d, 0, (size_t)(y2 - y1) * show.width * 4);
+		return false;
 	}
-	if (!drag.over)
-		w = drag.width, h = drag.height;
-	if (show.planes == 32 && !drag.number && drag.planes == 32 && w == show.width && h == show.height)
+	if (show.planes == 32 && t->base && t->planes == 32 && w == show.width && h == show.height)
 	{
 		bw = w;
 		bh = h;
 		p = finer(b, &bw, &bh, &scale, 0);      /* (the letters are in b, too) */
 		if (scale == 2)
 		{
-			rear.two = true;
-			memcpy(rear.big, p, (size_t)drag.by * 2 * bw * 4);
+			fine = true;
+			memcpy(rear.big + (size_t)y1 * 2 * bw, p, (size_t)(y2 - y1) * 2 * bw * 4);
 		}
 	}
 	step = (w << 8) / show.width;
-	down = drag.number && w > 400 && h <= 256 ? step / 2 : step;
-	for (y = 0; y < drag.by; y++, d += show.width)
+	down = !t->base && w > 400 && h <= 256 ? step / 2 : step;
+	for (y = 0; y < y2 - y1; y++, d += show.width)
 	{
 		int fy = y * down & 255;
 
@@ -1675,14 +1793,71 @@ static void make_rear(void)
 			d[x] = 0xff000000u | between(between(p[sx], p[sx + r], fx), between(q[sx], q[sx + r], fx), fy);
 		}
 	}
+	return fine;
+}
+
+/* what can be seen behind the one on top: before that is made */
+static void make_rear(void)
+{
+	static struct { PLATE t; int y1, y2; bool fine; } part[64];     /* (each has 20 lines or more, or is hidden) */
+	size_t n = (size_t)show.width * show.height;
+	int i, k = 0, x, y, end;
+
+	pthread_mutex_lock(&stack_lock);
+	rear.by = end = top_by();
+	for (i = 1; i < plates && end > 0 && k < 64; i++)
+	{
+		int by = i == plates - 1 || k == 63 ? 0 : plate[i].by;
+
+		if (by >= end)
+			continue;
+		part[k].t = plate[i];
+		part[k].y1 = by;
+		part[k].y2 = end;
+		part[k++].fine = false;
+		end = by;
+	}
+	pthread_mutex_unlock(&stack_lock);
+	rear.two = false;
+	if (!rear.by)
+		return;
+	if (n > rear.room)
+	{
+		free(rear.pic);
+		free(rear.big);
+		rear.pic = malloc(n * 4);
+		rear.big = malloc(n * 16);
+		rear.room = rear.pic && rear.big ? n : 0;
+		if (!rear.room)
+		{
+			free(rear.pic);
+			free(rear.big);
+			rear.pic = rear.big = NULL;
+		}
+	}
+	if (!rear.room)
+		return;
+	for (i = 0; i < k; i++)
+		if ((part[i].fine = rear_part(&part[i].t, part[i].y1, part[i].y2)))
+			rear.two = true;
+	for (i = 0; rear.two && i < k; i++)     /* one is fine: then the others are twice as large, too */
+		for (y = part[i].y1; !part[i].fine && y < part[i].y2; y++)
+		{
+			const uint32_t *p = rear.pic + (size_t)y * show.width;
+			uint32_t *d = rear.big + (size_t)y * 4 * show.width;
+
+			for (x = 0; x < show.width; x++)
+				d[x * 2] = d[x * 2 + 1] = p[x];
+			memcpy(d + show.width * 2, d, (size_t)show.width * 8);
+		}
 }
 
 /* and the picture goes down */
 static void dragged(uint32_t *d)
 {
-	memmove(d + (size_t)drag.by * show.width, d, (size_t)(show.height - drag.by) * show.width * 4);
+	memmove(d + (size_t)rear.by * show.width, d, (size_t)(show.height - rear.by) * show.width * 4);
 	if (rear.pic)
-		memcpy(d, rear.pic, (size_t)drag.by * show.width * 4);
+		memcpy(d, rear.pic, (size_t)rear.by * show.width * 4);
 }
 
 static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
@@ -1690,13 +1865,14 @@ static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
 	int x, y, mx, my, n = show.width * show.height, wrap = show.width * show.planes / 8;
 	const uint8_t *s;
 	uint32_t *d, base = with_mouse ? on_top() : show.base;
+	bool above = with_mouse && stacked();
 
 	if (!show.planes || n <= 0)
 		return false;
 	s = memory(base, (int64_t)wrap * show.height);
 	if (!s)
 		return false;
-	if (with_mouse && drag.by > 0)
+	if (with_mouse)
 		make_rear();
 	if (n > out_size)
 	{
@@ -1716,17 +1892,17 @@ static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
 		layer_compose(base, out, show.width, show.height);
 	else
 		small_under(out, show.width, show.height, base);
-	if (base != show.base || drag.by > 0)
+	if (above)
 		layer_active(show.base);
 	*pixels = out;
 	*width = show.width;
 	*height = show.height;
 	if (!with_mouse)
 		return true;
-	if (drag.by > 0)
+	if (rear.by > 0)
 		dragged(d);
 	mx = mouse.x;
-	my = drag.over ? mouse.y : mouse.y + drag.by;
+	my = mouse.y + shown_by();
 	if (drag.behind || (drag.moving && drag.grab >= 0))
 	{
 		mx = drag.x;            /* the machine's stays where it was */
@@ -1734,7 +1910,7 @@ static bool picture(uint32_t **pixels, int *width, int *height, bool with_mouse)
 	}
 	/* the VDI hides the mouse for a moment while it draws: nobody has to see that */
 	mouse.off = mouse.on ? 0 : mouse.off + 1;
-	rear.arrow = mouse.off < 3 && mouse.screen == show.base && my < drag.by;
+	rear.arrow = mouse.off < 3 && mouse.screen == show.base && my < rear.by;
 	rear.mx = mx;
 	rear.my = my;
 	if (mouse.off < 3 && mouse.screen == show.base && !mouse.mac)

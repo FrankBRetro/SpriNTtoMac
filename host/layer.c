@@ -61,7 +61,7 @@ enum
 };                              /* ... where in there its number is */
 
 #define DIALOG 0x4000           /* the numbers of windows are below that */
-#define SCREENS 16
+#define SCREENS 10000           /* more than there is memory for */
 #define LAYERS 1100
 #define PIDS 1024
 #define NONE (-1)
@@ -114,6 +114,7 @@ typedef struct list
 static LIST *lists;
 
 static SCREEN *screen[SCREENS];
+static int screens;                     /* so many places have been in use */
 static bool coarse[PIDS];               /* programs that the user doesn't want them for */
 static uint32_t fine_text(uint32_t op);
 static uint32_t running, running_pid;
@@ -146,7 +147,7 @@ static SCREEN *find(uint32_t base)
 {
 	int i;
 
-	for (i = 0; i < SCREENS; i++)
+	for (i = 0; i < screens; i++)
 		if (screen[i] && screen[i]->base == base)
 			return screen[i];
 	return NULL;
@@ -422,7 +423,7 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 
 	if (count < 0)                          /* the workspace is gone */
 	{
-		for (i = 0; s && i < SCREENS; i++)
+		for (i = 0; s && i < screens; i++)
 		{
 			if (screen[i] != s)
 				continue;
@@ -445,7 +446,7 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 		return 0;
 	if (!s)
 	{
-		for (i = 0; i < SCREENS && screen[i]; i++)
+		for (i = 0; i < screens && screen[i]; i++)
 			;
 		if (i == SCREENS || !(s = calloc(1, sizeof(*s))))
 			return 0;
@@ -453,6 +454,8 @@ static uint32_t all(uint32_t base, uint32_t list, int count, uint32_t desk)
 		for (k = 0; k < PIDS; k++)
 			s->pid[k].aim = s->pid[k].walk = NONE;
 		screen[i] = s;
+		if (i == screens)
+			screens++;
 	}
 	s->dx = word(d);
 	s->dy = word(d + 2);
@@ -1427,7 +1430,7 @@ bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height)
 {
 	int i;
 
-	for (i = 0; i < SCREENS; i++)
+	for (i = 0; i < screens; i++)
 	{
 		if (!screen[i] || addr < screen[i]->base)
 			continue;
@@ -3549,7 +3552,7 @@ static uint32_t still(int id, bool on)
 {
 	int i, k, me = who();
 
-	for (i = 0; i < SCREENS; i++)
+	for (i = 0; i < screens; i++)
 		for (k = 0; screen[i] && k < screen[i]->n; k++)
 		{
 			LAYER *l = &screen[i]->l[k];
@@ -4265,7 +4268,7 @@ void layer_reset(void)
 {
 	int i;
 
-	for (i = 0; i < SCREENS; i++)
+	for (i = 0; i < screens; i++)
 		if (screen[i])
 			all(screen[i]->base, 0, -1, 0);
 	memset(looks, 0, sizeof(looks));

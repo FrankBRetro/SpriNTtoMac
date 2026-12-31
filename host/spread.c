@@ -20,7 +20,7 @@
 
 enum { MV_SPREAD = 47 };        /* 1, list, count, font, 0 or x, y, w, h of an icon: begin; 2: what is it? */
                                 /* 0 not yet, -1 nothing, or the number of the entry from 1 */
-enum { MOST = 200, ENTRY = 32, MOVE = 14, GAP = 14, LABEL = 22 };
+enum { MOST = 10000, ENTRY = 32, MOVE = 14, GAP = 14, LABEL = 22 };
 
 typedef struct
 {

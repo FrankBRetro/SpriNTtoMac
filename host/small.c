@@ -218,11 +218,11 @@ bool small_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	{
 		if (!a[0] || !(s = find(0)))
 			return true;
-		s->full = (a[1] & 0x200) != 0;
+		s->full = (a[1] & 0x20000) != 0;
 	}
 	s->number = (int)a[0];
-	s->behind = (int)a[1] & 0xff;
-	s->tos = (a[1] & 0x100) != 0;
+	s->behind = (int)a[1] & 0xffff;
+	s->tos = (a[1] & 0x10000) != 0;
 	s->front = a[2] != 0;
 	if (s->front)
 	{
