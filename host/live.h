@@ -23,7 +23,10 @@ typedef struct
 extern "C" {
 #endif
 
-int live_scenes(void);
+int live_scenes(void);                  /* for a background: the user can choose them */
+int live_all(void);                     /* with that of the deck (spread.c), which is the last one */
+void live_ready(int n);                 /* it will be needed soon */
+#define LIVE_DECK 65                    /* its user, for live_program(): programs have 1 to 64 */
 const char *live_name(int n);           /* what the user sees */
 const char *live_file(int n);           /* its file in scenes/, without .h */
 /* the processor does it, with some threads: 0xffRRGGBB */

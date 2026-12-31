@@ -35,16 +35,25 @@ host/layer.c here keeps the pictures; host/macvdi.c draws into them.  The
 kernel says which program is running, and sets the cookie __NF as ARAnyM does.
 
 
-DRAGGING A SCREEN
+THE DECK
 
-The workspaces lie one on top of the other, as on the Amiga.  The one that the user goes to comes to the
-front (it comes up over the others), and the gadget in the menu bar sends it to the back (it goes down).
-Pull a screen down by a free place in its menu bar, and one sees the one behind it.  Any size and any
-number of colours will do.  There are no sets of several screens here, as on the ST: those lie side by side.
+The workspaces keep the order of the menu, 1, 2, 3, as on an ST: the gadget goes to the next one, and after
+the last one comes the first.  Nothing sorts them.
 
-It stays where you let it go until you pull it up again, also when you have been to another workspace
-meanwhile.  A click on what can be seen of another one makes that the active one, for the mouse and the
-keys, and nothing moves.
+A long press on the gadget, or on a free place in the menu bar, makes the screen the first card of a deck: the
+next ones lie behind it in their order, each with its menu bar to be seen, and the ones before it at the lower
+edge.  Each is there once.  Screens that belong together are one card, each at its place on the map.  All of them
+go on.  Down and up bring the next and the previous card to the front, left and right mark one of its screens,
+1 to 4 (at first the one that was used last), and Return goes there.  The first card has the focus, wherever the
+mouse is.  A click on another card brings it to the front, a click on the first one goes there; or the button that
+is still down is let go on any of them.  It grows until it is the whole picture.  Esc goes back.
+The windows are drawn apart from their workspace (layer_bare, layer_nth()): they rise a little, and jingle when it
+moves.  Screens that belong together come apart, snap to each other and rebound.
+Any size and any number of colours will do.
+The cards stand in the sea on a fine day (host/scenes/deck.h), which the GPU makes; those behind come up out of
+it, and those before the first one have gone down but for their menu bars.  What lies before the water is not drawn
+again for a new picture of it, so that it costs little.
+The AES gives the list (gemctrl.c, choose_deck()) and waits; host/spread.c does the rest.
 
 
 MENUS AND DIALOGS

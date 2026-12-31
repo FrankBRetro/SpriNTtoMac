@@ -28,6 +28,8 @@ bool spread_desk(void);
 /* the mouse, 0..1 of the picture, and a click */
 void spread_pointer(double fx, double fy);
 void spread_click(void);
+/* and where the button goes down, and that it comes up */
+void spread_button(bool down);
 /* a key; true if it was for us, as all of them are */
 bool spread_key(int scan, bool down);
 

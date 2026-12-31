@@ -26,7 +26,7 @@ static const float hour[6] = { -1, 0.045f, 0.22f, 0.50f, 0.80f, 0.955f };
 static const char *const wall[SCENES] = { "Live: Wreck in the sea", "Live: Highland glen", "Live: Northern lights",
                                           "Live: Past the planets", "Live: Rain on the window" };
 #define SHW_WORKSPACE   0x57    /* shel_write() of our AES */
-#define WSO_WALL        21      /* + 0x100: the picture behind the caller's workspace */
+#define WSO_WALL        21      /* + 0x4000: the picture behind the caller's workspace */
 static float told;
 static int which = 1, quality = 2, day, soft, fresh, rate;
 static float turn, look, since;
@@ -87,7 +87,7 @@ void demo_key(int key)
         day = (day + 1) % 6;
     else if ((key == 'w') || (key == 'W'))
     {
-        if (shel_write(SHW_WORKSPACE, WSO_WALL, 0x100, (char *)wall[which], NULL))
+        if (shel_write(SHW_WORKSPACE, WSO_WALL, 0x4000, (char *)wall[which], NULL))
             told = 3;
     }
     else if ((key == 's') || (key == 'S'))

@@ -30,6 +30,9 @@ namespace space {
 namespace rain {
 #include "scenes/rain.h"
 }
+namespace deck {
+#include "scenes/deck.h"
+}
 
 static const struct
 {
@@ -43,13 +46,15 @@ static const struct
 	{ "Live: Northern lights", "lights", lights::scene, 1 },
 	{ "Live: Past the planets", "space", space::scene, 1 },
 	{ "Live: Rain on the window", "rain", rain::scene, 1 },
+	{ "", "deck", deck::scene, 1 },
 };
 
 bool live_slow;
 
-int live_scenes(void) { return sizeof(known) / sizeof(*known); }
+int live_all(void) { return sizeof(known) / sizeof(*known); }
+int live_scenes(void) { return live_all() - 1; }
 const char *live_name(int n) { return n >= 0 && n < live_scenes() ? known[n].name : ""; }
-const char *live_file(int n) { return n >= 0 && n < live_scenes() ? known[n].file : ""; }
+const char *live_file(int n) { return n >= 0 && n < live_all() ? known[n].file : ""; }
 
 void live_soft(int n, const LIVEPIC *l, uint32_t *to)
 {
@@ -58,7 +63,7 @@ void live_soft(int n, const LIVEPIC *l, uint32_t *to)
 	unsigned i, all = std::thread::hardware_concurrency();
 	LIVE s = { l->w, l->h, l->time, l->day, l->quality, l->turn, l->look };
 
-	if (n < 0 || n >= live_scenes())
+	if (n < 0 || n >= live_all())
 		return;
 	auto work = [&]
 	{
@@ -94,7 +99,7 @@ typedef struct
 } PAIR;
 
 static PAIR background = { { NULL, NULL }, { 0, 0 }, { 0, 0 }, { 0, 0 }, -1, NULL, -1, 0 };
-#define USERS 64
+#define USERS LIVE_DECK
 static PAIR *user[USERS + 1];
 
 static double now(void)
@@ -182,7 +187,7 @@ const uint32_t *live_program(int u, int n, const LIVEPIC *s, bool soft, int *pw,
 {
 	PAIR *p;
 
-	if (u < 1 || u > USERS || n < 0 || n >= live_scenes())
+	if (u < 1 || u > USERS || n < 0 || n >= (u == LIVE_DECK ? live_all() : live_scenes()))
 		return NULL;
 	if (!user[u])
 	{
@@ -236,6 +241,21 @@ const uint32_t *live_program(int u, int n, const LIVEPIC *s, bool soft, int *pw,
 	*pw = p->w[p->shown];
 	*ph = p->h[p->shown];
 	return p->pic[p->shown];
+}
+
+/* the GPU has to translate it first: that is begun by asking for a picture */
+void live_ready(int n)
+{
+	static uint32_t *one;
+	LIVEPIC s = { 1, 1, 0, 0, 1, 0, 0 };
+	void *t;
+
+	if (!gpu || gpu_stop || one)
+		return;
+	one = (uint32_t *)gpu_room(4);
+	t = one ? gpu->scene(n, &s, one) : NULL;
+	while (t && !gpu->scene_state(t))       /* (it was there already: one pixel) */
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
 }
 
 void live_forget(int u)

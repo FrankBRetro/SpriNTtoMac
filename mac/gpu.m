@@ -299,7 +299,7 @@ static void *new_scene(int n, const LIVEPIC *s, uint32_t *to)
 	{
 		/* all of them at once: then the next one is there when the user wants it */
 		if (!scene_ready[n])
-			for (int i = 0; i < live_scenes() && i < SCENES; i++)
+			for (int i = 0; i < live_all() && i < SCENES; i++)
 				if (!scene_ready[i])
 					translate(i);
 		return NULL;

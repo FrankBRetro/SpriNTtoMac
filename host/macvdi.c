@@ -1001,40 +1001,20 @@ static void plate_gone(int i)
 		plate[plates - 1].by = 0;
 }
 
-/* to place 'at', if it is not there at all */
-static int plate_new(const PLATE *p, int at)
+/* the one that is shown is the only one: nothing is pulled down any more, see spread.c for the others */
+static int plate_only(const PLATE *p)
 {
-	if (plates == plate_room)
+	if (!plate_room)
 	{
-		PLATE *more = realloc(plate, (size_t)(plate_room + 32) * sizeof(*plate));
-
-		if (!more)
-			return -1;
-		plate = more;
-		plate_room += 32;
+		plate = malloc(32 * sizeof(*plate));
+		plate_room = plate ? 32 : 0;
 	}
-	memmove(plate + at + 1, plate + at, (size_t)(plates - at) * sizeof(*plate));
-	plate[at] = *p;
-	plates++;
-	return at;
-}
-
-/* it goes behind all others */
-static void plate_last(int i)
-{
-	PLATE p = plate[i];
-
-	memmove(plate + i, plate + i + 1, (size_t)(plates - i - 1) * sizeof(*plate));
-	plate[plates - 1] = p;
-}
-
-/* it comes to the top, and the others keep their order */
-static void plate_up(int i)
-{
-	PLATE p = plate[i];
-
-	memmove(plate + 1, plate, (size_t)i * sizeof(*plate));
-	plate[0] = p;
+	if (!plate_room)
+		return -1;
+	plate[0] = *p;
+	plate[0].by = 0;
+	plates = 1;
+	return 0;
 }
 
 /* so far down is it seen: there is nothing behind the last one */
@@ -1115,28 +1095,12 @@ static bool plate_read(uint32_t stack, PLATE *p)
 	       && memory(p->base, (int64_t)p->width * p->height * p->planes / 8);
 }
 
-static bool start(uint32_t base, int grab)
-{
-	int i = plate_of(base, 0);
-
-	if (i < 0 || i == plates - 1)
-		return false;
-	drag.moving = true;
-	drag.mover = base;
-	drag.grab = grab;
-	return true;
-}
-
 /*
- * 0: that one goes; 1: the mouse has the menu bar of the one that is shown: returns 2 if first
- * another one has to come behind it (4); 2: a button, returns 0x10000 | the workspace that it is for, or
- * 0x20000 as well: another one behind that; 3: what is shown now; 4: another one, the last of all;
- * 5: is it there?  6: the gadget of that workspace: if it is on top it goes behind all others, and that returns the
- * one that is on top then; else it comes to the top (0).  7: the last one of all
+ * 0: that one goes; 2: a button: returns 0x10000 | the workspace that it is for, or 0; 3: what is shown now
  */
 static uint32_t drag_do(uint32_t stack)
 {
-	uint32_t what = STMemory_ReadLong(stack), ret;
+	uint32_t what = STMemory_ReadLong(stack);
 	PLATE p;
 	int i;
 
@@ -1150,75 +1114,19 @@ static uint32_t drag_do(uint32_t stack)
 		plate_gone(plate_of(p.base, 0));
 		plate_gone(plate_of(0, p.ws));
 		return 0;
-	case 1:
-		if (!show.planes || !plate_read(stack + 4, &p) || p.base != show.base)
-			return 0;
-		i = plate_of(p.base, 0);
-		if (i < 0)
-			i = plate_new(&p, 0);
-		if (i < 0)
-			return 0;
-		plate[i].ws = p.ws;
-		return start(show.base, -1) ? 1 : 2;
 	case 3:
 		if (!plate_read(stack + 4, &p))
 			return 0;
 		slide_ready(p.ws);
-		i = plate_of(p.base, p.ws);
-		if (i < 0)
-			i = plate_new(&p, 0);
-		else if (!p.base)
-		{
-			if (drag.keep != p.ws)
-				plate_up(i);
-			drag.keep = 0;
-			i = plate_of(0, p.ws);
-		}
-		if (i < 0)
-			return 0;
-		p.by = p.base && plate[i].by > p.height - BAR_HIGH ? p.height - BAR_HIGH : plate[i].by;
-		plate[i] = p;
+		plate_only(&p);
 		return 0;
-	case 4:
-		if (!plate_read(stack + 4, &p) || plate_of(p.base, p.ws) >= 0 || plate_new(&p, plates) < 0)
-			return 0;
-		if (drag.wants && drag.down)
-			start(drag.wants, drag.hit_y);
-		drag.wants = 0;
-		return 1;
-	case 5:
-		p.base = STMemory_ReadLong(stack + 16) < 16 ? 0 : STMemory_ReadLong(stack + 4);
-		p.ws = (int)STMemory_ReadLong(stack + 20);
-		return plate_of(p.base, p.ws) >= 0;
-	case 6:
-		i = plate_ws((int)STMemory_ReadLong(stack + 4));
-		if (i > 0)
-			plate_up(i);
-		if (i || plates < 2)
-			return 0;
-		plate_last(0);
-		return (uint32_t)plate[0].ws;
-	case 7:
-		return plates ? (uint32_t)plate[plates - 1].ws : 0;
 	}
+	if (what != 2)
+		return 0;
 	i = small_clicked();
 	if (i)
 		return 0x10000 | (uint32_t)i;
-	if (!drag.hit)
-		return 0;
-	i = plate_ws(drag.hit);
-	ret = 0x10000 | (uint32_t)drag.hit;
-	drag.hit = 0;
-	if (i < 0)
-		return 0;
-	drag.keep = plate[i].ws;
-	drag.wants = 0;
-	if (drag.down && drag.hit_y < BAR_HIGH && plate[i].base && !start(plate[i].base, drag.hit_y))
-	{                                       /* its menu bar: this can be the beginning */
-		drag.wants = plate[i].base;
-		ret |= 0x20000;
-	}
-	return ret;
+	return 0;
 }
 
 static uint32_t drag_native(uint32_t stack)
@@ -1232,27 +1140,14 @@ static uint32_t drag_native(uint32_t stack)
 }
 
 /* the AES shows another screen now; it says more about it when all is set (3) */
-static void drag_shown(uint32_t base, int width, int height, int planes)
+static void drag_shown(uint32_t base, int planes)
 {
-	static int was_w, was_h;                /* before a screen of VIDEL */
-	int i;
-
 	pthread_mutex_lock(&stack_lock);
-	if (show.planes)
-	{
-		was_w = show.width;
-		was_h = show.height;
-	}
 	if (base != show.base || !planes)
 	{
-		drag.behind = false;
-		if (drag.mover != base || !planes)
-			drag.moving = false;
-		i = plate_of(base, 0);
-		if (i > 0 && planes && !(plate[i].ws == drag.keep && width == was_w && height == was_h))
-			plate_up(i);
-		if (planes && i >= 0)           /* (on the way from one of VIDEL's there can be others) */
-			drag.keep = 0;
+		drag.behind = drag.moving = false;
+		if (plate_of(base, 0) < 0)
+			plates = 0;             /* until the AES says which one it is */
 	}
 	pthread_mutex_unlock(&stack_lock);
 }
@@ -1423,15 +1318,18 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		*ret = drag_native(stack);
 		return true;
 	}
-	if (what == MV_SLIDE)           /* to that workspace: it comes up (1), or the one in front goes down (0) */
+	if (what == MV_SLIDE)           /* to that workspace */
 	{
-		if ((int)arg != drag.keep)      /* (that one becomes the active one where it is) */
-			slide_to((int)arg, STMemory_ReadLong(stack + 4) != 0);
+		{
+			uint32_t base[3] = { STMemory_ReadLong(stack + 12), STMemory_ReadLong(stack + 16), STMemory_ReadLong(stack + 20) };
+
+			slide_to((int)arg, (int32_t)STMemory_ReadLong(stack + 4), (int32_t)STMemory_ReadLong(stack + 8), base);
+		}
 		return true;
 	}
 	if (what == MV_SHOW)
 	{
-		drag_shown(arg, (int)STMemory_ReadLong(stack + 4), (int)STMemory_ReadLong(stack + 8), (int)STMemory_ReadLong(stack + 12));
+		drag_shown(arg, (int)STMemory_ReadLong(stack + 12));
 		show.base = arg;
 		show.width = (int)STMemory_ReadLong(stack + 4);
 		show.height = (int)STMemory_ReadLong(stack + 8);

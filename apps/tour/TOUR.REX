@@ -724,18 +724,18 @@ SPACES_:
   call delay 60
   call along two
   b = start('C:\DEMOS\PLANET.APP'); call place b, SW * .2, SH * .3, SW * .45, SH * .45
-  call say_ 'Workspaces', 'Each has a picture of its own. Pull this one', 'down by its menu bar: behind it is the other.'
-  'MOUSE' trunc(SW * .55) 8 600
+  call say_ 'Workspaces', 'Each has a picture of its own. Hold the button', 'down on the corner, and all come like cards.'
+  'MOUSE' SW-10 8 600
   'BUTTON DOWN'
-  'MOUSE' trunc(SW * .55) trunc(SH * .6) 1200
-  call delay 60
-  'MOUSE' trunc(SW * .55) trunc(SH * .3) 700
-  'MOUSE' trunc(SW * .55) trunc(SH * .75) 700
-  call delay 60
-  'MOUSE' trunc(SW * .55) 8 900
+  call delay 130
+  'MOUSE' SW%2 trunc(SH * .7) 900
+  call delay 100
+  'MOUSE' SW%2 trunc(SH * .93) 900           /* the first workspace, at the lower edge */
+  call delay 100
   'BUTTON UP'
+  call delay 120
+  call along home
   'MOUSE' SW%2 SH%2 300
-  call delay 60
   call say_ 'Workspaces', 'And I am in both, but never at once.', 'I have checked.'
   call delay 200
   return

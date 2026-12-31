@@ -24,7 +24,7 @@ static const struct { const char *word, *text; } chapters[] =
     { "DEMOS",   "   Ten demos at once" },
     { "CPUS",    "   Processors, switched off and on" },
     { "LOAD",    "   40 programs that never wait" },
-    { "SPACES",  "   Workspaces, pulled down with the mouse" },
+    { "SPACES",  "   Workspaces, like a deck of cards" },
     { "SMALL",   "   The ST's low resolution in a window" },
     { "WORD",    "   EdWord: small, large and smooth" },
     { "HIRES",   "   The ST's high resolution, up to Retina" },

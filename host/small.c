@@ -1215,6 +1215,7 @@ int small_button(bool down)
 {
 	SMALL *f = front(), *s = mouse.over;
 
+	spread_button(down);
 	if (!down)
 	{
 		int was = mouse.held;

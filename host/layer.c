@@ -3586,6 +3586,8 @@ static uint32_t still(int id, bool on)
 	return 0;
 }
 
+bool layer_bare;
+
 static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (*one)(const SCREEN *, const LAYER *, uint32_t *, int, int, bool, bool), bool by_gpu)
 {
 	struct fly *f;
@@ -3619,7 +3621,7 @@ static void put_together(SCREEN *s, uint32_t *out, int width, int height, void (
 		static LAYER there, old[LAYERS];        /* (the finer letters need them later) */
 		LAYER *l = &s->l[i];
 
-		if (only_every && !for_all(s, l))
+		if (layer_bare || (only_every && !for_all(s, l)))
 			continue;
 		if (l->id < DIALOG && (f = fly_of(s, l->id)))
 		{
@@ -4096,6 +4098,13 @@ void layer_compose_every(uint32_t base, uint32_t *out, int width, int height)
 	gpu_out = out;
 	only_every = false;
 	shown = was;
+}
+
+const LAYER *layer_nth(uint32_t base, int i)
+{
+	const SCREEN *s = find(base);
+
+	return s && i >= 0 && i < s->n ? &s->l[i] : NULL;
 }
 
 const LAYER *layer_window(uint32_t base, int id)

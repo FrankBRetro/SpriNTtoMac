@@ -1184,7 +1184,7 @@ static NSArray<NSString *> *disk_types(void)
 	for (n = 0; n < 2; n++)                 /* also for who has another program that takes Control-Option and the arrows */
 	{
 		static const struct { NSString *__unsafe_unretained name; unichar key; int st; } way[] = {
-			{ @"Last Workspace to the Front", NSUpArrowFunctionKey, 0x48 }, { @"This Workspace to the Back", NSDownArrowFunctionKey, 0x50 } };
+			{ @"Workspace Above", NSUpArrowFunctionKey, 0x48 }, { @"Workspace Below", NSDownArrowFunctionKey, 0x50 } };
 
 		i = [self add:m title:way[n].name action:@selector(goToSpace:) key:[NSString stringWithCharacters:&way[n].key length:1]];
 		i.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
