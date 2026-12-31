@@ -34,7 +34,8 @@ Needs the Xcode command line tools and cmake (`brew install cmake`).
     sh run.sh
 
 The program and its drive C are two things. `build.sh` makes the app, with a drive C in it that a new user begins with, and
-`build/SpriNTtoMac-C.zip`, the drive alone. The user's own is in `~/Library/Application Support/SpriNTtoMac/C`; `mac/drive.c` brings it up to
+`build/SpriNT Drive.zip`, the drive alone. `package.sh` makes what others get: the app without a drive, that zip, and a page that says where they
+go. The user's own drive is the folder `SpriNT Drive` in Documents (before 1.0: `~/Library/Application Support/SpriNTtoMac/C`); `mac/drive.c` brings it up to
 date and leaves alone what the user has made or changed (`sh test/drivetest.sh`). What goes in is decided by `tools/mkdist.py` of sprint, or is all
 of the folder in `SPRINT_C`. On Linux
 `build.sh` makes only `build/headless`, the machine without a window, for tests.

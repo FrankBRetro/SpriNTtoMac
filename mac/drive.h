@@ -16,4 +16,13 @@ long long drive_stamp(const char *folder);
 /* from: a folder with a FILES.TXT.  0: it is none, or cannot be read, and nothing was done */
 int drive_update(const char *from, const char *to, DRIVE_NEWS *news);
 
+/*
+ * Where somebody may have put it: 'path' gets the one in folder, or in a folder of ours in that,
+ * two deep.  Not folder itself: when all of it has been unpacked into Documents, that is no drive.
+ * drive_find: the folder, if it is complete; drive_zip: the package it comes in.  0: none
+ */
+int drive_find(const char *folder, char *path, int size);
+int drive_zip(const char *folder, char *path, int size);
+#define DRIVE_NAME "SpriNT Drive"
+
 #endif

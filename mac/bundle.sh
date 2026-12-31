@@ -20,9 +20,9 @@ then
 	rsync -a system/ "$C/"          # our own kernel, AES, desktop and XGDOS
 	rm -f "$C/make.sh"
 	python3 mac/files.py "$C" "$VERSION"
-	rm -rf "$B/zip"; mkdir -p "$B/zip"; cp -R "$C" "$B/zip/SpriNTtoMac-C"
-	rm -f "$B/SpriNTtoMac-C.zip"; (cd "$B/zip" && zip -qrX ../SpriNTtoMac-C.zip SpriNTtoMac-C); rm -rf "$B/zip"
-	echo "   $B/SpriNTtoMac-C.zip: drive C alone, for Machine > Update Drive C"
+	rm -rf "$B/zip"; mkdir -p "$B/zip"; cp -R "$C" "$B/zip/SpriNT Drive"
+	rm -f "$B/SpriNTtoMac-C.zip" "$B/SpriNT Drive.zip"; (cd "$B/zip" && zip -qrX "../SpriNT Drive.zip" "SpriNT Drive"); rm -rf "$B/zip"
+	echo "   $B/SpriNT Drive.zip: drive C alone; package.sh puts it into the package"
 fi
 
 echo "== SpriNTtoMac.app"
@@ -34,7 +34,7 @@ cc -O2 -Wall -fobjc-arc -mmacosx-version-min=12.0 -I"$TOP/host" -Imac -c mac/sou
 cc -O2 -Wall -mmacosx-version-min=12.0 -c mac/drive.c -o "$B/obj/drive.o"
 cc -O2 -Wall -fobjc-arc -mmacosx-version-min=12.0 -Imac -c mac/settings.m -o "$B/obj/settings.o"
 mkdir -p "$APP/Contents/MacOS" "$R"
-c++ -mmacosx-version-min=12.0 -o "$APP/Contents/MacOS/SpriNTtoMac" "$B/obj/main.o" "$B/obj/drive.o" "$B/obj/settings.o" "$B/obj/metal.o" "$B/obj/metalgl.o" "$B/obj/macmidi.o" "$B/obj/macsound.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/audio.o" "$B/obj/hostmidi.o" "$B/obj/layer.o" "$B/obj/theme.o" "$B/obj/sysfont.o" "$B/obj/live.o" "$B/obj/shape.o" "$B/obj/wall.o" "$B/obj/small.o" "$B/obj/spread.o" "$B/obj/usage.o" "$B/obj/clip.o" "$B/obj/robot.o" "$B/obj/gpu.o" "$B/obj/gl.o" "$B/obj/glsoft.o" "$B/obj/crew.o" $OBJ \
+c++ -mmacosx-version-min=12.0 -o "$APP/Contents/MacOS/SpriNTtoMac" "$B/obj/main.o" "$B/obj/drive.o" "$B/obj/settings.o" "$B/obj/metal.o" "$B/obj/metalgl.o" "$B/obj/macmidi.o" "$B/obj/macsound.o" "$B/obj/host.o" "$B/obj/atari.o" "$B/obj/macvdi.o" "$B/obj/smp.o" "$B/obj/guest.o" "$B/obj/net.o" "$B/obj/audio.o" "$B/obj/hostmidi.o" "$B/obj/layer.o" "$B/obj/theme.o" "$B/obj/sysfont.o" "$B/obj/live.o" "$B/obj/shape.o" "$B/obj/wall.o" "$B/obj/small.o" "$B/obj/spread.o" "$B/obj/usage.o" "$B/obj/clip.o" "$B/obj/files.o" "$B/obj/robot.o" "$B/obj/gpu.o" "$B/obj/gl.o" "$B/obj/glsoft.o" "$B/obj/crew.o" $OBJ \
 	-lz -framework Cocoa -framework QuartzCore -framework Metal -framework AudioToolbox -framework CoreAudio -framework AVFoundation -framework CoreMIDI -framework IOKit 2>"$B/link.log" || { cat "$B/link.log"; exit 1; }
 cp mac/Info.plist "$APP/Contents/Info.plist"
 cp rom/tos.img machine.cnf COPYING COPYING.DejaVu mac/Credits.html host/pixel.h mac/gpu.metal host/shade.h mac/gl.metal mac/SpriNTtoMac.icns doc/manual/SpriNTtoMac.pdf "$R/"

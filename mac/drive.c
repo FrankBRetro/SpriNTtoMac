@@ -19,6 +19,8 @@
  * EMUDESK.INF, where the user's settings are, gets lines for programs that are new.
  * FILES.TXT is written last, so an update that was interrupted is simply done again.
  */
+#include <dirent.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -368,4 +370,87 @@ int drive_update(const char *from, const char *to, DRIVE_NEWS *news)
 	free_list(&old);
 	free_list(&new);
 	return 1;
+}
+
+/* ---- where somebody may have put it ---- */
+
+static int has(const char *folder, const char *name)
+{
+	char p[PATH_MAX];
+	struct stat st;
+
+	return snprintf(p, sizeof(p), "%s/%s", folder, name) < (int)sizeof(p) && !stat(p, &st);
+}
+
+static int whole(const char *folder)
+{
+	char text[200];
+
+	return drive_version(folder, text, sizeof(text)) && has(folder, "AUTO/SPRINT.PRG") && has(folder, "GEM/GEMAES.SYS") && has(folder, "EMUDESK.PRG");
+}
+
+static int is_zip(const char *name)
+{
+	size_t n = strlen(name);
+
+	return n > 4 && !strcasecmp(name + n - 4, ".zip") && strcasestr(name, "sprint") && strcasestr(name, "drive");
+}
+
+/* the best one: with our name, then the one that comes first */
+static int look(const char *folder, int zip, int deep, char *path, int size)
+{
+	DIR *d = opendir(folder);
+	struct dirent *e;
+	char p[PATH_MAX];
+	struct stat st;
+	int found = 0;
+
+	if (!d)
+		return 0;
+	while ((e = readdir(d)))
+	{
+		const char *n = e->d_name;
+		size_t l = strlen(n);
+
+		if (*n == '.' || (l > 4 && !strcasecmp(n + l - 4, ".app")) || snprintf(p, sizeof(p), "%s/%s", folder, n) >= (int)sizeof(p) || stat(p, &st))
+			continue;
+		if (zip ? S_ISREG(st.st_mode) && is_zip(n) : S_ISDIR(st.st_mode) && whole(p))
+		{
+			int ours = !strncasecmp(n, DRIVE_NAME, strlen(DRIVE_NAME)) && (!n[strlen(DRIVE_NAME)] || n[strlen(DRIVE_NAME)] == '.');
+
+			if ((!found || ours || strcmp(p, path) < 0) && (int)strlen(p) < size)
+			{
+				strcpy(path, p);
+				found = 1;
+			}
+			if (ours)
+				break;
+		}
+	}
+	if (!found && deep)
+	{
+		rewinddir(d);
+		while (!found && (e = readdir(d)))
+		{
+			const char *n = e->d_name;
+			size_t l = strlen(n);
+
+			if (*n == '.' || !strcasestr(n, "sprint") || (l > 4 && !strcasecmp(n + l - 4, ".app")) || snprintf(p, sizeof(p), "%s/%s", folder, n) >= (int)sizeof(p)
+			    || stat(p, &st) || !S_ISDIR(st.st_mode))
+				continue;
+			found = look(p, zip, deep - 1, path, size);
+		}
+	}
+	closedir(d);
+	return found;
+}
+
+int drive_find(const char *folder, char *path, int size)
+{
+	return look(folder, 0, 2, path, size);
+}
+
+int drive_zip(const char *folder, char *path, int size)
+{
+	return look(folder, 1, 2, path, size);
 }

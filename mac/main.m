@@ -579,6 +579,7 @@ static bool key_is_down(int st)
 	NSInteger fastram;              /* MB, from the next start */
 	NSInteger files_own, files_read;        /* the clipboard, when our desktop has put files there; when we have looked */
 	NSArray<NSURL *> *files_there;
+	NSString *drive;                /* where drive C is */
 	NSInteger cpus;                 /* the same */
 	NSString *screen;               /* 1024x768x32, from the next start */
 	NSMenu *screens;
@@ -610,12 +611,89 @@ static bool key_is_down(int st)
 	        stringByAppendingPathComponent:@"SpriNTtoMac/C"];
 }
 
-- (NSString *)driveFolder
+static NSString *user_folder(NSSearchPathDirectory d)
 {
-	NSString *p = [NSUserDefaults.standardUserDefaults stringForKey:@"drive"];      /* also: -drive <folder> */
+	return NSSearchPathForDirectoriesInDomains(d, NSUserDomainMask, YES).firstObject;
+}
+
+static NSString *find_in(NSString *folder, int (*how)(const char *, char *, int))
+{
+	char b[1024];
+
+	if (!folder.length || !how(folder.fileSystemRepresentation, b, sizeof(b)))
+		return nil;
+	return [NSFileManager.defaultManager stringWithFileSystemRepresentation:b length:strlen(b)];
+}
+
+static NSInteger say(NSString *what, NSString *more, NSArray<NSString *> *buttons)
+{
+	NSAlert *a = [NSAlert new];
+
+	a.messageText = what;
+	a.informativeText = more;
+	for (NSString *t in buttons)
+		[a addButtonWithTitle:t];
+	return [a runModal] - NSAlertFirstButtonReturn;
+}
+
+static BOOL unpack(NSString *zip, NSString *to)
+{
+	NSTask *t = [NSTask new];
+
+	t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ditto"];
+	t.arguments = @[ @"-xk", zip, to ];
+	if (![t launchAndReturnError:nil])
+		return NO;
+	[t waitUntilExit];
+	return t.terminationStatus == 0;
+}
+
+/*
+ * The drive belongs into Documents; not everybody puts it there.  from: a folder or the zip that
+ * the user has shown us, or nil: we look where such things are after a download.  What is unpacked
+ * already is moved there, else it is unpacked.  nil: there is nothing
+ */
+- (NSString *)bringDriveFrom:(NSString *)from
+{
 	NSFileManager *fm = NSFileManager.defaultManager;
-	NSString *own = [self ownDrive], *from;
-	NSError *err = nil;
+	NSString *docs = user_folder(NSDocumentDirectory), *here = NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent, *p, *to;
+	BOOL dir = NO;
+	char b[200];
+
+	for (NSString *f in from ? @[ from ] : @[ here, user_folder(NSDownloadsDirectory), user_folder(NSDesktopDirectory), docs ])
+	{
+		p = f;
+		if (![fm fileExistsAtPath:p isDirectory:&dir])
+			continue;
+		if (dir)
+		{
+			/* the folder itself, if it was shown to us */
+			p = from && drive_version(f.fileSystemRepresentation, b, sizeof(b)) ? f : find_in(f, drive_find);
+			if (p)
+			{
+				to = [docs stringByAppendingPathComponent:@DRIVE_NAME];
+				/* one that was shown to us may be anywhere, but not where things are cleared away */
+				if ((from && ![p hasPrefix:user_folder(NSDownloadsDirectory)] && ![p hasPrefix:user_folder(NSDesktopDirectory)]) || [p hasPrefix:[docs stringByAppendingString:@"/"]] || [fm fileExistsAtPath:to] || ![fm moveItemAtPath:p toPath:to error:nil])
+					return p;       /* then it stays where it is */
+				return to;
+			}
+			p = find_in(f, drive_zip);
+		}
+		if (p && unpack(p, docs) && (to = find_in(docs, drive_find)))
+			return to;
+	}
+	return nil;
+}
+
+/* nil: the user has given up */
+- (NSString *)findDrive
+{
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	NSString *p = [d stringForKey:@"drive"];        /* also: -drive <folder> */
+	NSFileManager *fm = NSFileManager.defaultManager;
+	NSString *own = [self ownDrive], *from, *docs = user_folder(NSDocumentDirectory);
+	NSString *help = @"SpriNTtoMac came with a second zip, “SpriNT Drive.zip”. It has the system and all programs in it, and belongs into your Documents folder.\n\n"
+		"Set It Up looks for it in Downloads and on the desktop, and puts it there for you. macOS may ask whether SpriNTtoMac can use these folders: choose Allow.";
 	BOOL dir = NO;
 
 	if (p.length)
@@ -624,16 +702,54 @@ static bool key_is_down(int st)
 		if ([fm fileExistsAtPath:p isDirectory:&dir] && dir)
 			return p;
 	}
-	/* made from the one in the program the first time */
-	if (![fm fileExistsAtPath:own])
+	/* one from an older version, or that is made from what is in the program */
+	if ([fm fileExistsAtPath:own])
+		return own;
+	from = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"C"];
+	if ([fm fileExistsAtPath:from])
 	{
-		from = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"C"];
-		[fm createDirectoryAtPath:own.stringByDeletingLastPathComponent
-		    withIntermediateDirectories:YES attributes:nil error:nil];
-		if (![fm copyItemAtPath:from toPath:own error:&err])
-			NSLog(@"cannot make %@: %@", own, err);
+		[fm createDirectoryAtPath:own.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+		if ([fm copyItemAtPath:from toPath:own error:nil])
+			return own;
 	}
-	return own;
+	p = find_in(docs, drive_find);
+	while (!p)
+	{
+		NSInteger n = say(@"Where is SpriNT’s drive?", help, @[ @"Set It Up", @"Choose…", @"Quit" ]);
+
+		if (n == 2)
+			return nil;
+		from = nil;
+		if (n == 1)
+		{
+			NSOpenPanel *o = [NSOpenPanel openPanel];
+
+			o.canChooseDirectories = YES;
+			o.message = @"“SpriNT Drive.zip”, or the folder “SpriNT Drive” that was in it";
+			if ([o runModal] != NSModalResponseOK)
+				continue;
+			from = o.URL.path;
+		}
+		p = [self bringDriveFrom:from];
+		if (p)
+			say(@"SpriNT’s drive is ready.", [NSString stringWithFormat:@"It is the folder “%@” in %@. Leave it there: it is drive C, and your own files on it are in there, too.",
+				p.lastPathComponent, p.stringByDeletingLastPathComponent.lastPathComponent], @[ @"Start" ]);
+		else if (![fm contentsOfDirectoryAtPath:docs error:nil])
+			say(@"SpriNTtoMac may not use your Documents folder.",
+			     @"Allow it in System Settings > Privacy & Security > Files & Folders > SpriNTtoMac, and try again.", @[ @"OK" ]);
+		else
+			say(@"It was not found.", from ? @"That is not SpriNT’s drive, or the zip is not complete. Is there enough room on the disk?" :
+			     @"“SpriNT Drive.zip” is in the zip that SpriNTtoMac came in, beside the program. Press Choose… and show it. If it is not there any more, download SpriNTtoMac again.", @[ @"OK" ]);
+	}
+	[d setObject:p forKey:@"drive"];
+	return p;
+}
+
+- (NSString *)driveFolder
+{
+	if (!drive && !(drive = [self findDrive]))
+		exit(0);                                /* nothing has been started yet */
+	return drive;
 }
 
 /* the folder with the files of an update: this one, or the one in it */
@@ -668,13 +784,8 @@ static NSString *files_in(NSString *p)
 	{
 		if ([fm fileExistsAtPath:from isDirectory:&dir] && !dir)
 		{
-			NSTask *t = [NSTask new];
-
 			temp = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-			t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/ditto"];
-			t.arguments = @[ @"-xk", from, temp ];
-			if ([t launchAndReturnError:nil])
-				[t waitUntilExit];
+			unpack(from, temp);
 			from = temp;
 		}
 		from = files_in(from);
@@ -724,7 +835,7 @@ static NSString *files_in(NSString *p)
 
 	(void)s;
 	p.canChooseDirectories = YES;
-	p.message = @"SpriNTtoMac-C.zip, or the folder that was in it";
+	p.message = @"“SpriNT Drive.zip” of the newer version, or the folder that was in it";
 	p.prompt = @"Update";
 	if ([p runModal] != NSModalResponseOK)
 		return;

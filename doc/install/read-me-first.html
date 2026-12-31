@@ -1,0 +1,30 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>SpriNTtoMac 1.0 - read me first</title><style>
+@page { size: A4; margin: 13mm 17mm; }
+body { font: 10.5pt/1.36 "Inter", "Helvetica Neue", Helvetica, Arial, sans-serif; color: #1c2830; margin: 0; }
+.top { display: flex; align-items: center; gap: 6mm; border-bottom: 1.5pt solid #e08a2e; padding-bottom: 4mm; margin-bottom: 4mm; }
+.top img { width: 21mm; } h1 { font-size: 22pt; margin: 0; color: #12324a; } .top p { margin: 0; color: #4a5a66; }
+h2 { font-size: 13pt; color: #12324a; margin: 5mm 0 2mm; }
+ol { list-style: none; margin: 0; padding: 0; counter-reset: n; }
+li.s { counter-increment: n; position: relative; padding: 0 0 3.2mm 13mm; } li.s::before { content: counter(n); position: absolute; left: 0; top: 0; width: 8.5mm; height: 8.5mm; border-radius: 50%; background: #12324a; color: #fff; font-weight: 700; text-align: center; line-height: 8.5mm; }
+b.f { background: #eef3f6; border-radius: 3pt; padding: 0 3pt; } table { border-collapse: collapse; width: 100%; font-size: 10pt; } td { border-bottom: .5pt solid #cfd8de; padding: 1.7mm 2mm 1.7mm 0; vertical-align: top; } td:first-child { width: 58mm; font-weight: 600; }
+.foot { font-size: 9pt; color: #5a6a75; margin-top: 4mm; }
+</style></head><body>
+<div class="top"><img src="sprinter.png" alt=""><div><h1>SpriNTtoMac 1.0 &ldquo;Tyndrum&rdquo;</h1><p>Read me first: how to install it</p></div></div>
+<p>You need a Mac with Apple silicon (M1 or later) and macOS 12 or later. There are two things to put in their places: the program, and its drive.</p>
+<ol>
+<li class="s"><b>The program goes into Applications.</b><br>Drag <b class="f">SpriNTtoMac</b> into the folder <b>Applications</b>, in the bar at the left of a Finder window.</li>
+<li class="s"><b>The drive goes into Documents.</b><br>Double-click <b class="f">SpriNT Drive.zip</b>. A folder <b class="f">SpriNT Drive</b> appears beside it. Drag this folder, whole and as it is, into <b>Documents</b>. The zip is not needed any more then.</li>
+<li class="s"><b>Start it, and allow it.</b><br>Open <b class="f">SpriNTtoMac</b> in Applications. The first time macOS refuses, as the program does not come from the App Store: click <b>Done</b>, not Move to Trash. Then open <b>System Settings &gt; Privacy &amp; Security</b>, scroll down to where SpriNTtoMac is mentioned, and click <b>Open Anyway</b>. That is only needed once.</li>
+<li class="s"><b>Let it use Documents.</b><br>macOS asks whether SpriNTtoMac may use files in your Documents folder. Click <b>Allow</b>: its drive is there. The desktop appears after a few seconds.</li>
+</ol>
+<p><b>Did the drive end up somewhere else?</b> Start the program all the same. If its drive is not in Documents it asks, and <b>Set It Up</b> looks in Downloads and on the desktop, unpacks it and puts it in its place.</p>
+<h2>If something is not right</h2>
+<table>
+<tr><td>&ldquo;Where is SpriNT&rsquo;s drive?&rdquo;</td><td>Click <b>Set It Up</b>. If it finds nothing, click <b>Choose&hellip;</b> and show it <b>SpriNT Drive.zip</b>, or the folder that was in it.</td></tr>
+<tr><td>Documents is full of folders like APPS, AUTO and GEM</td><td>The contents of the drive were put there, not the folder. Move them to the Trash, unpack the zip again, and drag the one folder <b>SpriNT Drive</b>.</td></tr>
+<tr><td>It may not use Documents</td><td><b>System Settings &gt; Privacy &amp; Security &gt; Files &amp; Folders</b>: switch on Documents for SpriNTtoMac.</td></tr>
+<tr><td>Documents is in iCloud</td><td>It works, but the Mac may move files that are seldom used out to iCloud. Better: put <b>SpriNT Drive</b> into your home folder instead, and show it with <b>Choose&hellip;</b>.</td></tr>
+<tr><td>You want to remove it</td><td>Move <b>SpriNTtoMac</b> and <b>SpriNT Drive</b> to the Trash. Your own files on the drive go with it.</td></tr>
+</table>
+<p class="foot">Your files are on drive C, which is the folder SpriNT Drive: copy it if you want a backup. The manual is in the program&rsquo;s menu Help. SpriNTtoMac is free software, GNU GPL version 2 or later, without any warranty. Copyright &copy; 2026 Francis C Bullen.</p>
+</body></html>

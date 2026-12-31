@@ -17,20 +17,31 @@
 
 <h1>2. Installing and starting</h1>
 <h2>What you need</h2>
-<ul><li>A Mac with Apple Silicon.</li><li>To build it yourself: Apple&rsquo;s command line tools (<code>xcode-select --install</code>) and cmake (<code>brew install cmake</code>).</li></ul>
-<h2>Building it</h2>
-<pre>sh build.sh
-sh run.sh</pre>
-<p><code>build.sh</code> makes <code>SpriNTtoMac.app</code>. <code>run.sh</code> brings the folder <code>drive</code> up to date, which is drive C of the machine, and starts it. Later a double click on the app is enough.</p>
+<p>A Mac with Apple silicon (M1 or later) and macOS 12 or later.</p>
+<h2>Installing it</h2>
+<p>The package <code>SpriNTtoMac-1.0.zip</code> has one folder in it, with the program, its drive and a page with these steps.</p>
+<ol><li><b>The program goes into Applications.</b> Drag <b>SpriNTtoMac</b> there.</li>
+<li><b>The drive goes into Documents.</b> Double-click <b>SpriNT Drive.zip</b>, and drag the folder <b>SpriNT Drive</b> that appears, whole and as it is, into <b>Documents</b>. The zip is not needed any more then.</li>
+<li><b>Start it, and allow it.</b> The first time macOS refuses, as the program does not come from the App Store: click <b>Done</b>, not Move to Trash. Then open <b>System Settings &gt; Privacy &amp; Security</b>, scroll down to where SpriNTtoMac is mentioned, and click <b>Open Anyway</b>. That is only needed once.</li>
+<li><b>Let it use Documents</b> when macOS asks: its drive is there.</li></ol>
+<table><tr><th>If&hellip;</th><th>Then</th></tr>
+<tr><td>&ldquo;Where is SpriNT&rsquo;s drive?&rdquo;</td><td>It is not in Documents. <b>Set It Up</b> looks beside the program, in Downloads and on the desktop, unpacks it and puts it in its place. <b>Choose&hellip;</b> takes the zip or the folder from anywhere else.</td></tr>
+<tr><td>Documents is full of folders like APPS, AUTO and GEM</td><td>The contents of the drive were put there, not the folder. Move them to the Trash, unpack the zip again, and drag the one folder.</td></tr>
+<tr><td>It may not use Documents</td><td><b>System Settings &gt; Privacy &amp; Security &gt; Files &amp; Folders</b>: switch on Documents for SpriNTtoMac.</td></tr>
+<tr><td>Documents is in iCloud</td><td>The Mac may move files that are seldom used out to iCloud. Better: put <b>SpriNT Drive</b> into your home folder, and show it with <b>Choose&hellip;</b>.</td></tr></table>
 <h2>Drive C</h2>
 <p>Drive C is an ordinary folder of the Mac. Put a file into it with the Finder, and the desktop shows it. <b>Machine &gt; Show Drive C in Finder</b> (<kbd>&#8984; D</kbd>) opens it, <b>Machine &gt; Choose Drive C&hellip;</b> takes another folder. Names can be long.</p>
 <p>Long names, as on the Mac, can be used on drive C and on other folders of the Mac: the desktop, the file selector and all programs that read folders the MiNT way show and make them. Older programs see a short name with a <code>~</code> in it instead, such as <code>MYLO~7DS.TXT</code>, which is always the same for one file. A path can have up to 127 characters. A name with letters that the ST does not have is shown as a short one. Floppy disks keep to 8.3. <code>longnames=0</code> in <code>machine.cnf</code> gives 8.3 names only.</p>
-<p>The program and its drive C are two things. The drive is in <code>Library/Application Support/SpriNTtoMac/C</code> in your home folder, and a new <code>SpriNTtoMac.app</code> does not touch it: put the new one in the place of the old one, whenever you like.</p>
+<p>The program and its drive C are two things. The drive is the folder <b>SpriNT Drive</b> in Documents, with your own files on it: copy it if you want a backup. A new SpriNTtoMac does not touch it: put the new program in the place of the old one, whenever you like. Somebody who has used SpriNTtoMac before 1.0 has the drive in <code>Library/Application Support/SpriNTtoMac/C</code>, and it stays there.</p>
 <h2>Updating</h2>
-<ul><li>If a new SpriNTtoMac brings newer programs for drive C, it asks once whether it should update that, too.</li>
-<li>There is also a package with drive C alone, <code>SpriNTtoMac-C.zip</code>. <b>Machine &gt; Update Drive C&hellip;</b> takes it, and starts the machine again.</li>
+<ul><li>A new version comes with a new <b>SpriNT Drive.zip</b>. Do not unpack that one: <b>Machine &gt; Update Drive C&hellip;</b> takes it as it is, brings your drive up to date, and starts the machine again.</li>
 <li>Files that you have made are never touched. One that came with SpriNTtoMac and that you have changed stays as it is; the new one goes to <code>C:\SPRINT\NEW</code>. What you have deleted stays away.</li>
 <li>Only the kernel, the AES and the desktop are always replaced, as they belong to the program. Programs that are new also appear in the launcher.</li></ul>
+<h2>Building it</h2>
+<p>From the sources, with Apple&rsquo;s command line tools (<code>xcode-select --install</code>) and cmake (<code>brew install cmake</code>):</p>
+<pre>sh build.sh
+sh run.sh</pre>
+<p><code>build.sh</code> makes <code>SpriNTtoMac.app</code>. <code>run.sh</code> brings the folder <code>drive</code> up to date and starts the machine with that. <code>package.sh</code> makes the package.</p>
 <h2>The machine&rsquo;s settings</h2>
 <p><b>SpriNTtoMac &gt; Settings&hellip;</b> (<kbd>&#8984; ,</kbd>) has them: any amount of memory, any number of processors, any size of the screen. The menu <b>Machine</b> has the usual ones. They count from the next start; <b>Save and Restart</b> does that at once.</p>
 <table><tr><th>Setting</th><th>What it means</th></tr>
@@ -48,6 +59,7 @@ sh run.sh</pre>
 <h2>The dock</h2>
 <figure><img src="mac/dock.png" alt="The dock with the panel of workspaces"><figcaption>The dock at the right, and the panel that comes out of <i>Workspaces</i>. What draws in the other workspaces goes on drawing in the panel.</figcaption></figure>
 <p>The dock at the right edge has your programs in groups, the documents that were used last, and four more icons. Click on a group, and its programs come up in a window. Drag the dock by any free place; the small button at its top folds it into the menu bar, and a click there brings it back. A program gets into a group with <b>Install application</b>, or if you drop it on the group&rsquo;s window.</p>
+<p>A window that a program opens does not stay below the dock: it moves beside it, or is made narrower if it is too wide. After that it is yours, and you can also put it under the dock.</p>
 <table><tr><th>Icon</th><th>What it does</th></tr>
 <tr><td>Workspaces</td><td>All workspaces as they are at this moment. A click goes there.</td></tr>
 <tr><td>Pulse</td><td>How busy each processor is, with a switch for each.</td></tr>
@@ -65,6 +77,8 @@ sh run.sh</pre>
 <tr><td>Show desktop</td><td>All windows slide away, and come back the same way.</td></tr>
 <tr><td>Hide this program, Hide others, Hide all, Show all</td><td>Takes windows out of sight and brings them back.</td></tr></table>
 
+<h2>Shutting down</h2>
+<p><b>Shutdown</b> in the desktop&rsquo;s menu <b>File</b> asks all programs to end, in all workspaces. One that has something to save can ask you first, and if it stays, so does the system. STREX&rsquo;s REXXD is ended last, by itself.</p>
 <h1>4. Windows</h1>
 <figure><img src="mac/windows.png" alt="Windows over each other"><figcaption>Each window is a layer. What lies below it is never drawn again.</figcaption></figure>
 <p>Where the screen has 32 bits, each window is a layer of its own: a picture that the GPU lays over the others. A window is dragged as it is, not as an outline, and the programs go on drawing meanwhile. Sliders scroll while they are pulled.</p>
