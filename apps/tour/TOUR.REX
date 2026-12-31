@@ -387,6 +387,7 @@ LOOKS_:                                 /* another theme in each workspace */
   'LOOK 7'
   a = start('C:\DEMOS\GALAXY.APP'); call place a, SW * .2, SH * .2, SW * .5, SH * .5
   call delay 150
+  call hush_
   'WORKSPACE NEW'; two = result; spaces = spaces two
   call delay 60
   call along two
@@ -394,15 +395,17 @@ LOOKS_:                                 /* another theme in each workspace */
   'PICTURE Live: Northern lights'
   b = start('C:\DEMOS\TEAPOT.APP'); call place b, SW * .2, SH * .3, SW * .45, SH * .45
   call say_ 'A theme for each workspace', 'Next door it is an Amiga, and the sky behind', 'it is alive. That suits it.'
-  call delay 150
-  'MOUSE' trunc(SW * .55) 8 600
+  call delay 220
+  call hush_
+  'MOUSE' trunc(SW * .55) 8 600           /* held on the bar: both of them, and let go on the first one */
   'BUTTON DOWN'
-  'MOUSE' trunc(SW * .55) trunc(SH * .5) 1200
+  call delay 130
+  'MOUSE' trunc(SW * .55) trunc(SH * .6) 1200
   call delay 200
-  'MOUSE' trunc(SW * .55) 8 900
+  'MOUSE' trunc(SW * .55) trunc(SH * .93) 900
+  call delay 100
   'BUTTON UP'
-  call delay 60
-  'PICTURE -'
+  call delay 120
   call back
   'WORKSPACE' home; away = 0; 'CAPTION'
   'LOOK -'

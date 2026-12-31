@@ -49,6 +49,7 @@ typedef struct
 	int live;                       /* a live picture behind it: its number + 1, and */
 	const uint32_t *seen;           /* the one that is in 'p' now */
 	int jolt;                       /* the number of the picture when it was pushed, or 0 */
+	bool gone;                      /* its workspace has been closed: that memory is somebody else's now */
 } TILE;
 
 static TILE tile[MOST];
@@ -268,6 +269,27 @@ static void done(int what)
 	sinks = clock_ns();
 }
 
+static uint32_t shown_at;                       /* the screen when the view was opened */
+
+/* a workspace is closed (macvdi.c): its last picture stays, but nobody looks into its memory again */
+void spread_gone(uint32_t base)
+{
+	int i;
+
+	for (i = 0; base && i < tiles; i++)
+		if (tile[i].base == base)
+			tile[i].gone = true;
+}
+
+/* somebody else has gone to another workspace while the view was open, a program or STREX: then it ends */
+static void moved_on(void)
+{
+	uint32_t base = macvdi_shown();
+
+	if (on && base != shown_at && !tasks.on && !(deck.on && deck.leave))
+		leave(-1);
+}
+
 /* the next one that is marked: so many further */
 static void further(int by)
 {
@@ -367,6 +389,7 @@ bool spread_native(uint32_t what, uint32_t stack, uint32_t *ret)
 	panel.pop = POP;
 	tasks.on = panel.iw < 0;
 	panel.on = tasks.on || (panel.iw > 0 && panel.ih > 0);
+	shown_at = macvdi_shown();
 	keyed.at = keyed.under = -1;
 	keyed.x = fx;
 	keyed.y = fy;
@@ -533,7 +556,7 @@ static bool goes_on(TILE *t)
 {
 	LIVEJOB j = { NULL, NULL, t->p, t->w, t->h, 0, 0, 0xe0 + t->live - 1 };
 
-	if (!t->live || !t->good || t->id != -1)
+	if (!t->live || !t->good || t->id != -1 || t->gone)
 		return false;
 	j.live = live_background(t->live - 1, t->w, t->h, &j.lw, &j.lh);
 	if (!j.live || j.live == t->seen)
@@ -567,7 +590,7 @@ static void fresh(TILE *t)
 	uint32_t *p;
 	int w = t->w, h = t->h, rows = h;
 
-	if (t->id < -1)
+	if (t->id < -1 || t->gone)
 		return;                         /* a program without a window: only its name */
 	if (t->id < 0)
 	{
@@ -1703,6 +1726,7 @@ uint32_t *spread_picture(const uint32_t *desk, int w, int h, int dots, bool *sam
 	double part;
 
 	*same = false;
+	moved_on();
 	if (!on || (FORGOTTEN && !deck.told))   /* the AES has forgotten it */
 	{
 		leave(-1);
@@ -2023,6 +2047,7 @@ uint32_t *spread_over(uint32_t *p, int w, int h, int dots)
 	int64_t t0;
 	bool timely;
 
+	moved_on();
 	if (!panel.on)
 		return p;
 	if ((on && FORGOTTEN) || (!on && (panel.sink = SINK - sixtieths(sinks)) <= 0))

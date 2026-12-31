@@ -1109,6 +1109,7 @@ static uint32_t drag_do(uint32_t stack)
 	case 0:
 		p.base = STMemory_ReadLong(stack + 4);
 		p.ws = (int)STMemory_ReadLong(stack + 8);
+		spread_gone(p.base);
 		if (p.base == drag.mover)
 			drag.moving = false;
 		plate_gone(plate_of(p.base, 0));
