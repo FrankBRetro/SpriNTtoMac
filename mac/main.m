@@ -644,6 +644,7 @@ static bool key_is_down(int st)
 	NSInteger files_own, files_read;        /* the clipboard, when our desktop has put files there; when we have looked */
 	NSArray<NSURL *> *files_there;
 	NSString *drive;                /* where drive C is */
+	NSString *called;               /* in the window's title */
 	NSString *disk[2];              /* the images in A and B, or nil */
 	NSInteger cpus;                 /* the same */
 	NSString *screen;               /* 1024x768x32, from the next start */
@@ -1217,7 +1218,10 @@ static NSArray<NSString *> *disk_types(void)
 	                    | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
 	          backing:NSBackingStoreBuffered defer:NO];
 	window.releasedWhenClosed = NO;
-	window.title = @"SpriNTtoMac";
+	/* -drivename "test drive", from run-test.sh: two of them can be on the screen */
+	called = [NSUserDefaults.standardUserDefaults stringForKey:@"drivename"];
+	called = called.length ? [NSString stringWithFormat:@"SpriNTtoMac (%@)", called] : @"SpriNTtoMac";
+	window.title = called;
 	/* -gpu 0: without it */
 	if (![NSUserDefaults.standardUserDefaults objectForKey:@"gpu"] || [NSUserDefaults.standardUserDefaults boolForKey:@"gpu"])
 		metal_start(NSBundle.mainBundle.resourcePath);
@@ -1273,7 +1277,7 @@ static NSArray<NSString *> *disk_types(void)
 		double fps, busy;
 
 		host_speed(&fps, &busy);
-		window.title = [NSString stringWithFormat:@"SpriNTtoMac  %d×%d  %.0f Hz  %.0f%%%@%@",
+		window.title = [NSString stringWithFormat:@"%@  %d×%d  %.0f Hz  %.0f%%%@%@", called,
 		                view.width, view.height, fps, busy * 100,
 		                paused ? @"  paused" : @"", view.captured ? @"  ⌘M frees the mouse" : @""];
 	}

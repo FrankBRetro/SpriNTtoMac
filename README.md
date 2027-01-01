@@ -33,6 +33,9 @@ Needs the Xcode command line tools and cmake (`brew install cmake`).
     sh build.sh
     sh run.sh
 
+`sh run-test.sh` starts it on a drive of its own for tests, the folder `drive-test`, which it makes the first time. Your own drive is not
+touched, and both can run at the same time; `-new` begins again, `-copy APPS/DOZE` takes something along from your own.
+
 The program and its drive C are two things. `build.sh` makes the app, with a drive C in it that a new user begins with, and
 `build/SpriNT Drive.zip`, the drive alone. `package.sh` makes what others get: the app without a drive, that zip, and a page that says where they
 go. The user's own drive is the folder `SpriNT Drive` in Documents; `mac/drive.c` brings it up to

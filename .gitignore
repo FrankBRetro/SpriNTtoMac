@@ -1,5 +1,7 @@
 build/
 drive/
+drive-test/
+drive-test.old/
 SpriNTtoMac.app/
 .DS_Store
 apps/*/BUILD.*
