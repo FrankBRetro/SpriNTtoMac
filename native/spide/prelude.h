@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <ctype.h>
+#include <math.h>
 /* programs copy a text onto itself some letters further left: there that works, in every C library it does not */
 #undef strcpy
 #undef memcpy
@@ -30,6 +31,7 @@ extern void (*_lib_lock)(int on);
 extern short _debugged;
 /* names of the computer's C library that programs have for something else */
 #define daemon _sp_daemon
+#define logl _sp_logl
 #define stricmp strcasecmp
 #define strnicmp strncasecmp
 #ifndef __LITTLE_ENDIAN__

@@ -48,6 +48,7 @@ static bool in_window;                  /* a small screen is seen in a window */
 enum
 {
 	MV_SLIDE = 109,                 /* see slide.c */
+	MV_LINES = 121,                 /* a whole polyline */
 	MV_INFO = 1, MV_SHOW,
 	MV_RECT = 16, MV_LINE, MV_GET, MV_PUT, MV_ENDS, MV_MONO, MV_TEXT,
 	MV_COPY, MV_TRNFM, MV_MOUSE, MV_MOUSEOFF, MV_POLY, MV_SHAPE,
@@ -75,6 +76,7 @@ static struct
 
 static int want_w, want_h, want_planes;
 static bool own_vdi;            /* EmuTOS draws with its own code, to compare */
+static bool old_vdi;            /* SPRINT_OLD_VDI=1: polylines line by line, to compare */
 static uint32_t *out;
 static int out_size;
 
@@ -307,6 +309,8 @@ static void limits(const OP *o, int *x1, int *y1, int *x2, int *y2)
 	*y2 = o->dst == show.base && o->planes == show.planes ? show.height - 1 : 32766;
 }
 
+static const uint8_t *own_pattern;      /* instead of the one in the machine's memory */
+
 static void rect(OP *o)
 {
 	int minx, miny, maxx, maxy, bytes, w, h, y, x;
@@ -324,7 +328,7 @@ static void rect(OP *o)
 	w = o->x2 - o->x1 + 1;
 	h = o->y2 - o->y1 + 1;
 	d = pixels(o, o->x1, o->y1, h, w * bytes);
-	pat = memory(o->src, (o->mask + 1) * 2);
+	pat = own_pattern ? own_pattern : memory(o->src, (o->mask + 1) * 2);
 
 	if (!d || !pat)
 		return;
@@ -482,6 +486,111 @@ static uint32_t line(OP *o)
 		}
 	}
 	return mask;
+}
+
+/* EmuTOS's mul_div_round(), with what a 68000 makes of numbers that are too large */
+static int16_t part_of(int16_t a, int16_t b, int16_t c)
+{
+	int32_t v = (int32_t)a * (int16_t)(b * 2), q;
+
+	if (!c)
+		return 0;
+	q = v / c;
+	if (q < -32768 || q > 32767)
+		q = (int16_t)v;
+	return (int16_t)((int16_t)(q < 0 ? q - 1 : q + 1) >> 1);
+}
+
+static int beyond(const OP *o, int x, int y)
+{
+	return (x < o->x1 ? 1 : x > o->x2 ? 2 : 0) + (y < o->y1 ? 4 : y > o->y2 ? 8 : 0);
+}
+
+static void aim(uint32_t what, OP *o);
+
+/*
+ * A polyline, all at once: what polyline(), clip_line() and abline() of EmuTOS do for each of its lines, with the same
+ * rounding.  aux has 'extra' points; x1 to y2 is what may be drawn to.  Returns the line mask, and 0x10000: done.
+ */
+static uint32_t polyline(const OP *all)
+{
+	int n = all->extra, i, f, g, tries;
+	const uint8_t *p = memory(all->aux, n * 4);
+	uint32_t mask = all->mask;
+	int16_t x1, y1, x2, y2;
+	uint8_t pattern[2];
+	bool cut = all->sx, upright;    /* is there clipping at all? */
+	OP o;
+
+	if (!p || n < 2 || old_vdi)
+		return 0;
+	for (i = 1; i < n; i++, p += 4)
+	{
+		x1 = (int16_t)gets16(p);
+		y1 = (int16_t)gets16(p + 2);
+		x2 = (int16_t)gets16(p + 4);
+		y2 = (int16_t)gets16(p + 6);
+		for (tries = 0; cut && tries < 9 && (f = beyond(all, x1, y1), g = beyond(all, x2, y2), f | g); tries++)
+		{
+			int16_t dx = (int16_t)(x2 - x1), dy = (int16_t)(y2 - y1), x, y;
+			int side = f ? f : g;
+
+			if (f & g)
+				break;
+			if (side & 3)
+			{
+				x = (int16_t)(side & 1 ? all->x1 : all->x2);
+				y = (int16_t)(y1 + part_of(dy, (int16_t)(x - x1), dx));
+			}
+			else
+			{
+				y = (int16_t)(side & 4 ? all->y1 : all->y2);
+				x = (int16_t)(x1 + part_of(dx, (int16_t)(y - y1), dy));
+			}
+			if (f)
+				x1 = x, y1 = y;
+			else
+				x2 = x, y2 = y;
+		}
+		if (cut && (beyond(all, x1, y1) | beyond(all, x2, y2)))
+			continue;
+		if (x2 < x1)            /* always from left to right */
+		{
+			int16_t t = x1;
+
+			x1 = x2;
+			x2 = t;
+			t = y1;
+			y1 = y2;
+			y2 = t;
+		}
+		upright = x1 == x2;
+		/* with XOR the points where two lines meet would be there twice, and vanish.  EmuTOS does not do it for vertical lines */
+		if (all->mode == XOR && i < n - 1 && !upright)
+			x2--;
+		o = *all;
+		o.x1 = x1;
+		o.y1 = y1;
+		o.x2 = x2;
+		o.y2 = y2;
+		o.mask = mask;
+		if (y1 == y2 && !upright)
+		{
+			pattern[0] = (uint8_t)(mask >> 8);
+			pattern[1] = (uint8_t)mask;
+			own_pattern = pattern;
+			o.mask = 0;
+			aim(MV_RECT, &o);
+			rect(&o);
+			own_pattern = NULL;
+		}
+		else
+		{
+			aim(MV_LINE, &o);
+			mask = line(&o);
+		}
+	}
+	return 0x10000 | mask;
 }
 
 static uint32_t get(OP *o)
@@ -1362,6 +1471,12 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		*ret = layer_shape(arg);
 		return true;
 	}
+	if (what == MV_LINES)
+	{
+		*ret = get_op(arg, &o) ? polyline(&o) : 0;
+		to = NULL;
+		return true;
+	}
 	if (what < MV_RECT || !get_op(arg, &o))
 		return true;
 	aim(what, &o);
@@ -1388,6 +1503,7 @@ void macvdi_init(int width, int height, int planes)
 	want_w = width & ~15;
 	want_h = height;
 	own_vdi = planes == -16;
+	old_vdi = getenv("SPRINT_OLD_VDI") != NULL;
 	want_planes = own_vdi ? 16 : planes;
 	/* a screen of the machine and the one above it, for a program that has two */
 	if (want_w < 320 || want_h < 200 || want_w > 4096 || want_h > 4096

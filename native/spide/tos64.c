@@ -563,6 +563,17 @@ void thr_aes(void *pb)
 	p[3][0] = 1;
 }
 
+/* a thread says that it is ready and ends at once: then nobody else is there, but the message is */
+bool _nv_others(void)
+{
+	bool r;
+
+	pthread_mutex_lock(&all);
+	r = _nv_threads > 0 || box_in != box_out;
+	pthread_mutex_unlock(&all);
+	return r;
+}
+
 bool _nv_message(short *to)
 {
 	bool r;

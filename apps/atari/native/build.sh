@@ -14,9 +14,10 @@ $CC -O2 -Wall $F -Ihost -c host/atari.c -o "$O/atari.o"
 $CC -O3 -Wall -Wextra -Iengine/libretro -Ihost -Inative/include -c "$D/machine.c" -o "$O/machine.o"
 rm -f "$O/engine.a"
 find "$B/engine/src" -name '*.o' ! -path '*/gencpu.dir/*' ! -path '*/build68k.dir/*' | sort | tr '\n' '\0' | xargs -0 ar rc "$O/engine.a"
+MAC=; [ "$(uname)" = Darwin ] && MAC="-framework Foundation -framework CoreFoundation -lobjc"   # the engine's paths.m
 JIT=
 if [ -f "$B/obj/jit_host.o" ]; then LINKXX=1; export LINKXX; JIT="$B/obj/jit_host.o $B/obj/compstbl_arm.o $B/obj/compemu_arm.o"; fi
-WITHOUT=MACHINE WITH="$O/machine.o $O/atari.o $O/alone.o $JIT $O/engine.a -lz" BUILD="$O/window" \
+WITHOUT=MACHINE WITH="$O/machine.o $O/atari.o $O/alone.o $JIT $O/engine.a -lz $MAC" BUILD="$O/window" \
 	sh native/spide/build.sh -6 apps/atari/ATARI.PRG "$OUT" apps/atari/ATARI.PRJ
 T=$(dirname "$OUT")/TOS.IMG
 [ -f "$T" ] || cp rom/tos.img "$T"         # our EmuTOS, for an Atari without another TOS

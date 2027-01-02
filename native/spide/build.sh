@@ -22,7 +22,9 @@ L=$T/lib; mkdir -p "$L" "$T/include" "$B"
 F="-std=gnu99 -O2 -fsigned-char -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D__SPRINT64__ -include $D/prelude.h -I$D/include -I$T/include"
 W="-Wall -Wno-unused -Wno-parentheses -Wno-misleading-indentation -Wno-missing-braces -Wno-char-subscripts -Wno-pointer-sign -Wno-comment -Wno-sequence-point -Wno-format-truncation -Wno-format-overflow -Wno-stringop-truncation -Wno-stringop-overflow -Wno-maybe-uninitialized"
 DEAD=-Wl,--gc-sections          # functions that nobody calls go, and what only they want is not missed
-[ "$(uname -s)" = Darwin ] && DEAD=-Wl,-dead_strip && F="$F -mmacosx-version-min=12.0" && W="$W -Wno-unknown-warning-option"
+[ "$(uname -s)" = Darwin ] && DEAD=-Wl,-dead_strip && F="$F -mmacosx-version-min=12.0"
+# what GCC only warns of (int and long for an address have one size here, both 64 bits)
+$CC --version 2>/dev/null | grep -qi clang && W="$W -Wno-unknown-warning-option -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types -Wno-error=return-type"
 # the library: what an Atari has in assembler, or the C library here has anyway, is not in it
 SUM=$(cat "$SPASM"/lib/*.[ch] "$D"/*.[ch] "$D"/include/* "$D/build.sh" | cksum; $CC --version | head -1)
 if [ "$SUM" != "$(cat "$T/sum" 2>/dev/null)" ]; then
@@ -50,6 +52,8 @@ fi
 # the project, in a folder of its own: forms, then each file
 for f in "$P"/*; do [ -f "$f" ] && case $f in *.PRG|*.prg|*.TTP|*.APP) ;; *) cmp -s "$f" "$B/$(basename "$f")" || cp "$f" "$B/" ;; esac; done
 cd "$B"
+# an older port for STREX that came with the program, for 32 bits: the library's does the same
+[ -z "$WITHOUT" ] && grep -qs 'rxsdk\.c"' STREX.C && WITHOUT=STREX
 "$SPASM/bin/spform" "-L$SPASM/lib" "$NAME"
 # these two are called without a form, and sources say so
 for r in $(sed -n -e 's/^init *\([A-Za-z_0-9]*\).*/\1/p' -e 's/^early *\([A-Za-z_0-9]*\).*/\1/p' "$NAME"); do sed "s/\(void $r(\)FORM \*f, CONTROL \*c)/\1)/" FORMS.H >FORMS.new && mv FORMS.new FORMS.H; done

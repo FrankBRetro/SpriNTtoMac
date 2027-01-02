@@ -395,7 +395,7 @@ static const struct sysent dos3[0x16f - 0x160] = {
     /* 0x16e */ E(f_shutdown, "wl", S),
 };
 
-static const struct sysent dos_spr[15] = {
+static const struct sysent dos_spr[16] = {
     /* 0x1f0 */ E(spr_sleep, "llwu", S),
     /* 0x1f1 */ E(spr_wake, "l", S),
     /* 0x1f2 */ NONE,
@@ -411,6 +411,7 @@ static const struct sysent dos_spr[15] = {
     /* 0x1fc */ E(spr_wait, "lll", S),
     /* 0x1fd */ E(spr_wakeup, "ll", S),
     /* 0x1fe */ E(spr_list, "wlw", S),
+    /* 0x1ff */ E(spr_semwords, "l", S),
 };
 
 /* Decode the caller's arguments according to the layout string. */

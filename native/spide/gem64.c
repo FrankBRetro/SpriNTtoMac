@@ -18,7 +18,7 @@
 typedef struct { short next, head, tail; unsigned short type, flags, state; long spec; short x, y, w, h; } OBJECT;
 typedef struct { char *text, *tmplt, *valid; short font, fontid, just, color, fontsize, thickness, txtlen, tmplen; } TEDINFO;
 typedef struct { void *addr; short w, h, wdwidth, stand, nplanes, r1, r2, r3; } MFDB;
-enum { LAST = 32, TEXT = 21, BOXTEXT = 22, USERDEF = 24, BUTTON = 26, STRING = 28, FTEXT = 29, FBOXTEXT = 30, TITLE = 32 };
+enum { LAST = 32, TEXT = 21, BOXTEXT = 22, PICTURE = 23, USERDEF = 24, BUTTON = 26, STRING = 28, FTEXT = 29, FBOXTEXT = 30, TITLE = 32 };
 
 const MFDB *_gem_fdb[2];                /* lib/gem.c: control[7] to [10] have no room for these */
 
@@ -83,6 +83,14 @@ static size_t text_size(const char *s, int least)
 static bool is_ted(int type)    { type &= 255; return type == TEXT || type == BOXTEXT || type == FTEXT || type == FBOXTEXT; }
 static bool is_text(int type)   { type &= 255; return type == BUTTON || type == STRING || type == TITLE; }
 
+/* a BITBLK as the library has it: lib/desk.c */
+typedef struct { void *data; short wb, hl, x, y, color; } PICTUREINFO;
+
+static size_t picture_size(const PICTUREINFO *p)
+{
+	return !p->data || nv_addr(p->data) || p->wb < 0 || p->hl < 0 ? 0 : ((size_t)p->wb * (size_t)p->hl + 1) & ~(size_t)1;
+}
+
 static size_t tree_size(const OBJECT *t)
 {
 	int i, n = objects(t);
@@ -98,6 +106,8 @@ static size_t tree_size(const OBJECT *t)
 
 			all += 28 + text_size(e->text, e->txtlen) + text_size(e->tmplt, 0) + text_size(e->valid, 0);
 		}
+		if ((t[i].type & 255) == PICTURE && t[i].spec)
+			all += 16 + picture_size((const PICTUREINFO *)t[i].spec);
 	}
 	return all + 8;
 }
@@ -138,6 +148,19 @@ static void tree_to(uint8_t *m, const OBJECT *t)
 			nv_w(d + 12, e->font); nv_w(d + 14, e->fontid); nv_w(d + 16, e->just); nv_w(d + 18, e->color);
 			nv_w(d + 20, e->fontsize); nv_w(d + 22, e->thickness); nv_w(d + 24, e->txtlen); nv_w(d + 26, e->tmplen);
 		}
+		else if ((type & 255) == PICTURE && q->spec)
+		{
+			const PICTUREINFO *e = (const PICTUREINFO *)q->spec;
+			size_t n = picture_size(e);
+			uint8_t *d = more;
+
+			more += 16 + n;
+			spec = nv_addr(d);
+			nv_l(d, n ? nv_addr(d + 16) : nv_addr(e->data));
+			if (n)
+				memcpy(d + 16, e->data, n);
+			nv_w(d + 4, e->wb); nv_w(d + 6, e->hl); nv_w(d + 8, e->x); nv_w(d + 10, e->y); nv_w(d + 12, e->color);
+		}
 		else if ((type & 255) == USERDEF)       /* the AES cannot call us: the program draws it itself */
 			type = (type & ~255) | 25, spec = 0;
 		nv_w(o, q->next); nv_w(o + 2, q->head); nv_w(o + 4, q->tail); nv_w(o + 6, type); nv_w(o + 8, q->flags); nv_w(o + 10, q->state);
@@ -170,6 +193,8 @@ static void tree_back(OBJECT *t, const uint8_t *m)
 
 static OBJECT *menu;                    /* the one that the AES has, and its copy */
 static uint8_t *menu_at;
+static OBJECT *desk;                    /* the same for the tree of the background */
+static uint8_t *desk_at;
 
 enum { NONE, WORDS_IN, MESSAGE, TEXT_IN, TREE, PATH, REPLY };
 
@@ -208,7 +233,20 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 		kinds[1] = REPLY;
 	if (!glob && !(glob = Malloc(32)))
 		return 0;
-	if (op == 105 && na)                    /* a title, or a list of eight words each: both stay with the window */
+	if (op == 105 && in[1] == 14)           /* WF_NEWDESK: a tree, or none */
+	{
+		static int turn;                /* the AES may be drawing the last one */
+
+		desk = na ? addr[0] : NULL;
+		desk_at = desk ? (uint8_t *)room_for(0x3131, turn ^= 1, tree_size(desk)) : NULL;
+		if (desk && !desk_at)
+			return desk = NULL, 0;
+		if (desk)
+			tree_to(desk_at, desk);
+		a[0] = nv_addr(desk_at);
+		na = 0;
+	}
+	else if (op == 105 && na)               /* a title, or a list of eight words each: both stay with the window */
 	{
 		if (in[1] == 0x5754)            /* (what is see-through, lib/glass.c) */
 		{
@@ -242,7 +280,7 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 		case MESSAGE:   want += 20; break;
 		case TEXT_IN:   want += strlen(addr[k]) + 8; break;
 		case PATH:      want += 400; break;
-		case TREE:      want += addr[k] == (void *)menu ? 0 : tree_size(addr[k]); break;
+		case TREE:      want += addr[k] == (void *)menu || addr[k] == (void *)desk ? 0 : tree_size(addr[k]); break;
 		default:        if (op == 78) want += 80;
 		}
 	nv_begin(want);
@@ -277,6 +315,8 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 		case TREE:
 			if (addr[k] == (void *)menu)
 				a[k] = nv_addr(menu_at);
+			else if (addr[k] == (void *)desk)
+				a[k] = nv_addr(desk_at);
 			else
 				tree_to(data[k] = nv_room(tree_size(addr[k])), addr[k]);
 			break;
@@ -333,7 +373,7 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 			break;
 		case TREE:
 			if (op != 42 && op != 43)
-				tree_back(addr[k], addr[k] == (void *)menu ? menu_at : data[k]);
+				tree_back(addr[k], addr[k] == (void *)menu ? menu_at : addr[k] == (void *)desk ? desk_at : data[k]);
 			break;
 		default:
 			if (op == 125 && !k)
@@ -354,7 +394,7 @@ static int multi(short *c, short *global, short *in, short *out, void **addr, vo
 	short had[16], *msg = addr[0];
 	long ms = (unsigned short)in[14] | (long)in[15] << 16, done = 0;
 
-	if (!_nv_threads)
+	if (!_nv_others())
 		return aes(c, global, in, out, addr, ao);
 	memcpy(had, in, sizeof(had));
 	for (;;)
@@ -375,6 +415,14 @@ static int multi(short *c, short *global, short *in, short *out, void **addr, vo
 		aes(c, global, in, out, addr, ao);
 		if (out[0] & ~32 || (had[0] & 32 && (done += now) >= ms))
 			break;
+		if (!_nv_others())              /* the last one has ended, and we have read what it said */
+		{
+			in[0] = had[0];
+			in[14] = (short)(ms - done);
+			in[15] = (short)((ms - done) >> 16);
+			aes(c, global, in, out, addr, ao);
+			break;
+		}
 		_nv_let_others();
 	}
 	if (!(had[0] & 32))

@@ -84,3 +84,18 @@ how far a captured mouse went (Command-M on a Mac): see sprint64.h. apps/atari u
 NATIVE FEATURES
 
 nv_feature(number, arguments, n) calls SpriNTtoMac itself, as nf_call() does for the 68030: SprGL (apps/sprgl) uses it.
+
+ALL APPS AT ONCE (2 January 2027)
+  sh native/all.sh           builds 25 apps with this computer's compiler and puts them on drive C, behind the programs for the 68030
+  sh native/all.sh fcal ...  only these
+The sources come from GitHub into build/native-src; what was on drive C before is kept in build/native-before.
+native/spide/tool.sh makes a program without forms, as QuickRT's QRTFPU.TTP: BALLS.QRT with 640 x 400 dots took 23.7 s with the
+interpreter of the 68030 and 0.29 s like this, with the same colour in each dot.
+
+What came up, for the next programs:
+- a thread that said it was ready and ended at once was not heard: the first one only looks for messages as long as there are others
+  (_nv_others() in tos64.c)
+- WF_NEWDESK keeps its tree, like menu_bar(): it stays in the machine's memory, pictures (G_IMAGE) too
+- numbers that have to overflow at 32 bits (random patterns, checksums) are "unsigned int", not "unsigned long"
+- a .RSC that a program reads itself: DIALOGS.C of FView and ENGINE.C of MShell show how
+Not yet: MYBROWSE, FMAIL and STJABBER (QuickJS and BearSSL in there, network calls), FTRACKER and RTPLAY (68000 assembler), TEXTBAS, GEORGE, SPECS, YCOPY
