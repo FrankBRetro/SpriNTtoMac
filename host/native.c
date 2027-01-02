@@ -117,6 +117,7 @@ static void *wait_for(void *arg)
 
 	while ((r = waitpid(pid, &s, 0)) < 0 && errno == EINTR)
 		;
+	kill(-pid, SIGKILL);            /* processes that it has left behind */
 	pthread_mutex_lock(&lock);
 	p->status = r < 0 ? -1 : WIFEXITED(s) ? WEXITSTATUS(s) : 0x100 | signal_there(WTERMSIG(s));
 	if (atomic_load(&p->alone))
@@ -284,7 +285,7 @@ static uint32_t start(struct program *p, const char *file, uint32_t image, uint3
 	r = POSIX_SPAWN_CLOEXEC_DEFAULT;        /* (Mac) nothing else of ours is open in it */
 	posix_spawn_file_actions_addinherit_np(&files, 2);
 #endif
-	posix_spawnattr_setflags(&attr, (short)(r | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF));
+	posix_spawnattr_setflags(&attr, (short)(r | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP));
 	r = posix_spawn(&pid, path, &files, &attr, arg, env);
 	posix_spawnattr_destroy(&attr);
 	while (n > 0)
@@ -343,9 +344,9 @@ static uint32_t look(struct program *p, uint32_t us)
 /* what it has used.  As far as the computer tells: for files that is what went to and from the disk */
 struct use { uint32_t ms, mem, rd, wr, threads; };     /* KB, KB, KB */
 
-static struct use used(const struct program *p, bool all)
+static struct use used_by(pid_t pid, bool all)
 {
-	struct use u = { p->ms, 0, 0, 0, 0 };
+	struct use u = { 0, 0, 0, 0, 0 };
 #ifdef __APPLE__
 	static mach_timebase_info_data_t base;
 	struct rusage_info_v2 r;
@@ -353,13 +354,13 @@ static struct use used(const struct program *p, bool all)
 
 	if (!base.denom)
 		mach_timebase_info(&base);
-	if (proc_pid_rusage(p->pid, RUSAGE_INFO_V2, (rusage_info_t *)&r))
+	if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&r))
 		return u;
 	u.ms = (uint32_t)((r.ri_user_time + r.ri_system_time) * base.numer / base.denom / 1000000);
 	u.mem = (uint32_t)(r.ri_phys_footprint / 1024);
 	u.rd = (uint32_t)(r.ri_diskio_bytesread / 1024);
 	u.wr = (uint32_t)(r.ri_diskio_byteswritten / 1024);
-	if (all && proc_pidinfo(p->pid, PROC_PIDTASKINFO, 0, &t, sizeof(t)) == sizeof(t))
+	if (all && proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &t, sizeof(t)) == sizeof(t))
 		u.threads = (uint32_t)t.pti_threadnum;
 #else
 	struct timespec t;
@@ -368,10 +369,10 @@ static struct use used(const struct program *p, bool all)
 	unsigned long long v;
 	FILE *f;
 
-	if (clock_getcpuclockid(p->pid, &c) || clock_gettime(c, &t))
+	if (clock_getcpuclockid(pid, &c) || clock_gettime(c, &t))
 		return u;
 	u.ms = (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
-	snprintf(name, sizeof(name), "/proc/%d/status", (int)p->pid);
+	snprintf(name, sizeof(name), "/proc/%d/status", (int)pid);
 	if ((f = fopen(name, "r")) != NULL)
 	{
 		while (fgets(line, sizeof(line), f))
@@ -383,7 +384,7 @@ static struct use used(const struct program *p, bool all)
 		}
 		fclose(f);
 	}
-	snprintf(name, sizeof(name), "/proc/%d/io", (int)p->pid);
+	snprintf(name, sizeof(name), "/proc/%d/io", (int)pid);
 	if (all && (f = fopen(name, "r")) != NULL)
 	{
 		while (fgets(line, sizeof(line), f))
@@ -401,6 +402,40 @@ static struct use used(const struct program *p, bool all)
 	return u;
 }
 
+/* with the processes that it has made itself: they are of its group */
+static struct use used(const struct program *p, bool all)
+{
+	struct use u = used_by(p->pid, all), v;
+	pid_t others[32];
+	int i, n = 0;
+#ifdef __APPLE__
+	n = proc_listpids(PROC_PGRP_ONLY, (uint32_t)p->pid, others, sizeof(others)) / (int)sizeof(pid_t);
+#else
+	char name[64];
+	FILE *f;
+
+	snprintf(name, sizeof(name), "/proc/%d/task/%d/children", (int)p->pid, (int)p->pid);
+	if ((f = fopen(name, "r")) != NULL)
+	{
+		while (n < 32 && fscanf(f, "%d", &others[n]) == 1)
+			n++;
+		fclose(f);
+	}
+#endif
+	for (i = 0; i < n; i++)
+	{
+		if (others[i] <= 0 || others[i] == p->pid)
+			continue;
+		v = used_by(others[i], all);
+		u.ms += v.ms;
+		u.mem += v.mem;
+		u.rd += v.rd;
+		u.wr += v.wr;
+		u.threads += v.threads;
+	}
+	return u.ms ? u : (struct use){ p->ms, 0, 0, 0, 0 };
+}
+
 /* what the kernel tells from time to time: the priority of the process, and whether it is stopped */
 static uint32_t often(struct program *p, int nice, bool stop, uint32_t mem)
 {
@@ -411,9 +446,9 @@ static uint32_t often(struct program *p, int nice, bool stop, uint32_t mem)
 		return 0;
 	nice = nice < 0 ? 0 : nice > 19 ? 19 : nice;
 	if (nice > p->nice)             /* (back down only the system's administrator may) */
-		setpriority(PRIO_PROCESS, (id_t)p->pid, p->nice = nice);
+		setpriority(PRIO_PGRP, (id_t)p->pid, p->nice = nice);
 	if (stop != p->stopped)
-		kill(p->pid, (p->stopped = stop) ? SIGSTOP : SIGCONT);
+		kill(-p->pid, (p->stopped = stop) ? SIGSTOP : SIGCONT);
 	u = used(p, false);
 	ms = u.ms;
 	if (mem)
@@ -431,7 +466,7 @@ static void close_it(struct program *p)
 	if (p->pid && !atomic_load(&p->ended))
 	{
 		atomic_store(&p->alone, 1);     /* wait_for() gives the place back */
-		kill(p->pid, SIGKILL);
+		kill(-p->pid, SIGKILL);
 	}
 	else
 		p->used = false;
