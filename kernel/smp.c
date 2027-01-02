@@ -200,6 +200,7 @@ void smp_share(short on)
     t[SH_BASE] = AT(task, base);
     t[SH_CURDRV] = AT(task, curdrv);
     t[SH_UMASK] = AT(task, umask);
+    t[SH_IO] = AT(task, io);
     t[SH_CWD] = AT(task, cwd);
     t[SH_NDRIVES] = NDRIVES;
     t[SH_PLAIN] = (long)&plain_drives;
@@ -285,6 +286,7 @@ static short go(struct proc *p, struct tframe *tf)
     c->p = p;
     c->next = NULL;
     c->since = ticks;
+    p->tk->switches++;
     p->away = n + 1;
     p->recall = 0;
     while (!r && !p->recall && nf(NF_STATE, n, 0) == RUNNING)
@@ -582,7 +584,7 @@ short smp_info(short i, ulong *user, ulong *sys, ulong *idle)
     *sys = i ? 0 : cpu0_sys;
     *idle = i ? ticks - cpu[i - 1].ticks : idle_ticks;
     if (i) {                            /* SprGL draws with all of them, too */
-        ulong drawn = nf(NF_WORKED, i, 0);
+        ulong drawn = nf(NF_WORKED, i, 0) + nv_work(i);
 
         *user += drawn;
         *idle = *user < ticks ? ticks - *user : 0;

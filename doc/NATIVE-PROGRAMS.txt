@@ -46,10 +46,20 @@ the JIT): to be looked at, as that would help all 68k programs with an FPU.
    The same with "State of the Art" in 20 s, every second picture, sound at 16 kHz: 68030 15.0 s and not always at full speed,
    native 10.1 s, UAE itself 3.0 s.  Native with all pictures and 49 kHz: 9.7 s, UAE 2.9 s
 
+WHAT EACH PROCESS DOES: U:\KERN\<pid>\IO
+   A line for each figure, "Name:<tab>value":
+      Cpu       68030, ARM64 or x86-64
+      Read, Reads, Written, Writes     kB and calls: files, pipes and devices, whoever calls, native or not
+      NetIn, NetOut                    kB of sockets
+      Files     open ones, without the keyboard, the screen and U:\DEV\NULL
+      Threads, Switches                Switches: how often a processor has begun with it
+      Mem, Peak, Native                kB now, the most so far, and the computer's own memory of a native program
+      Waits     "no": it runs; else for what, in words
+   The size of U:\PROC\NAME.PID and the memory in STAT have the native part, too.  U:\KERN\<pid>\FD is the list of its
+   files for lsof.  ps -i and TaskMan's page "Files and Network" show these.  Nothing of this is in the ST's kernel but FD.
+
 NOT YET
-   - macOS itself: SpriNTtoMac builds there; the programs are tested on Linux only (x86-64 and ARM64)
    - the scripts for the packages: pack -s for the ST, TT and Falcon, and pack -t as a check
-   - TaskMan, ps, top: which processor, and the memory that is not the machine's
    - one caller at a time: while one thread waits in evnt_multi(), no other can call
    - USERDEFs and other routines that the AES would call
    - SpIDE's library on top of this one

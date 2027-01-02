@@ -39,7 +39,7 @@
 #define NATIVEFILE   (('N' << 8) | 5)   /* as NATIVESTART, but image: the name of a file, and last: where in it */
 #define NATIVESTATUS (('N' << 8) | 4)   /* 0 to 255: its result, 256 and more: + the signal */
 
-enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME, NV_MAY, NV_FILE };
+enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME, NV_MAY, NV_FILE, NV_USE };
 
 long nf(short op, long a, long b);
 extern long nf_feature;
@@ -47,6 +47,9 @@ extern long nf_feature;
 static char chan[NATIVES];
 static struct proc *owner[NATIVES];     /* the stub */
 static ushort rest[NATIVES];            /* ms that are not a tick yet */
+static ulong mem[NATIVES];              /* KB */
+static ulong work[32];                  /* ticks, as if each of the processors had had its part */
+extern short smp_others;
 
 static long nv(long code, long h, long a, long b, long c, long d, long e)
 {
@@ -71,16 +74,25 @@ static ushort open_ones;
 void nv_tick(void)
 {
     struct proc *p;
-    ulong ms;
-    short i;
+    ulong ms, n;
+    short i, k, cpu, had[32];
 
     if (!open_ones || ticks % 40)
         return;
+    kmemset(had, 0, sizeof(had));
     for (i = 0; i < NATIVES; i++)
         if ((p = owner[i]) != NULL) {
-            ms = nv(NV_TIME, i, p->nice, p->state == S_STOP, 0, 0, 0) + rest[i];
+            ms = nv(NV_TIME, i, p->nice, p->state == S_STOP, (long)&mem[i], 0, 0) + rest[i];
             rest[i] = ms % 5;
-            p->usrtime += ms / 5;
+            ms /= 5;
+            p->usrtime += ms;
+            /* nobody tells which processors those were: one after the other, none more than it can */
+            for (cpu = i % (smp_others ? smp_others : 1), k = 0; ms && k < smp_others; k++, cpu = (cpu + 1) % smp_others) {
+                n = ms > 40 - had[cpu] ? 40 - had[cpu] : ms;
+                had[cpu] += n;
+                work[cpu + 1] += n;
+                ms -= n;
+            }
         }
 }
 
@@ -97,6 +109,42 @@ void nv_news(void)
             wakeup(&chan[i]);
             select_wake(NULL);
         }
+}
+
+ulong nv_work(short cpu)
+{
+    return cpu > 0 && cpu < 32 ? work[cpu] : 0;
+}
+
+static short nv_of(struct proc *p)
+{
+    short i;
+
+    for (i = 0; open_ones && i < NATIVES; i++)
+        if (owner[i] && owner[i]->tk == p->tk)
+            return i;
+    return -1;
+}
+
+ulong nv_mem(struct proc *p)
+{
+    short i = nv_of(p);
+
+    return i < 0 ? 0 : mem[i];
+}
+
+short nv_use(struct proc *p, struct natuse *u)
+{
+    short i = nv_of(p);
+
+    if (i < 0 || nv(NV_USE, i, (long)u, 0, 0, 0, 0))
+        return 0;
+    return (short)nv(NV_THERE, 0, 0, 0, 0, 0, 0);
+}
+
+short nv_chan_is(void *c)
+{
+    return (char *)c >= chan && (char *)c < chan + NATIVES;
 }
 
 static long next(long h)
@@ -129,12 +177,12 @@ static long nv_ioctl(struct fdesc *f, short cmd, void *arg)
     case NATIVESTART:
         r = nv(NV_START, h, l[0], l[1], l[2], l[3], l[4]);
         if (!r)
-            owner[h] = curproc, rest[h] = 0;
+            owner[h] = curproc, rest[h] = 0, mem[h] = 0;
         return r;
     case NATIVEFILE:
         r = nv(NV_FILE, h, (long)l, 0, 0, 0, 0);
         if (!r)
-            owner[h] = curproc, rest[h] = 0;
+            owner[h] = curproc, rest[h] = 0, mem[h] = 0;
         return r;
     case NATIVENEXT:
         nv(NV_ANSWER, h, 0, 0, 0, 0, 0);

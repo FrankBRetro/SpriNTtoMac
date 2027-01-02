@@ -117,6 +117,11 @@ void net_tick(void)
     }
 }
 
+short net_chan_is(void *chan)
+{
+    return chan == &net_chan;
+}
+
 static struct sock *getsock(short h, struct fdesc **fp)
 {
     struct fdesc *f = getfd(curproc, h);
@@ -182,6 +187,7 @@ static long send(struct fdesc *f, const char *buf, long n, long flags, void *to,
             return r;
         }
         done += r;
+        count_up(&curproc->tk->io.out, r);
     } while (s->type == 1 && done < n && !nowait(f, flags));
     return done;
 }
@@ -199,6 +205,7 @@ static long recv(struct fdesc *f, char *buf, long n, long flags, void *from, lon
         if (r < 0)
             return done ? done : r;
         done += r;
+        count_up(&curproc->tk->io.in, r);
     } while ((flags & MSG_WAITALL) && s->type == 1 && r > 0 && done < n);
     return done;
 }

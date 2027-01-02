@@ -9,3 +9,6 @@ like the same kind of file for SpriNTtoDOS. This is the format and what could be
   loader of a real Atari does not look: see `native/mail.h` and `native/tools/pack.c`. The ST's packages are made without them.
 - The library (`native/lib`, `native/include`, MIT licence) has gemlib's names. Its transport is in `nv_send()` and below; where
   GEM can be called directly, only that part is needed.
+- `ps -i` and the TaskMan made with SpIDE show what a process reads, writes and waits for, from `U:\KERN\<pid>\IO`. Its lines are in
+  doc/NATIVE-PROGRAMS.txt; the counting is in kernel/file.c, net.c and sched.c (`count_up()`), a few instructions for each call.
+  Without the file both programs show a dash, so it can wait. `Cpu:` is free text of at most seven letters: `x86-32` for yours.

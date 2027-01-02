@@ -48,7 +48,7 @@
 #define MOST 32                         /* programs: one bit for each in NV_NEWS */
 #define PAGE 16384                      /* the largest that our computers have */
 
-enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME, NV_MAY, NV_FILE };
+enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME, NV_MAY, NV_FILE, NV_USE };
 
 enum { M_ENHNDL = -35, M_EACCDN = -36, M_EIHNDL = -37, M_ENSMEM = -39, M_ERANGE = -64, M_EPLFMT = -66 };
 
@@ -340,31 +340,71 @@ static uint32_t look(struct program *p, uint32_t us)
 	}
 }
 
-/* how long it has worked, in ms */
-static uint32_t worked(const struct program *p)
+/* what it has used.  As far as the computer tells: for files that is what went to and from the disk */
+struct use { uint32_t ms, mem, rd, wr, threads; };     /* KB, KB, KB */
+
+static struct use used(const struct program *p, bool all)
 {
+	struct use u = { p->ms, 0, 0, 0, 0 };
 #ifdef __APPLE__
 	static mach_timebase_info_data_t base;
 	struct rusage_info_v2 r;
+	struct proc_taskinfo t;
 
 	if (!base.denom)
 		mach_timebase_info(&base);
 	if (proc_pid_rusage(p->pid, RUSAGE_INFO_V2, (rusage_info_t *)&r))
-		return p->ms;
-	return (uint32_t)((r.ri_user_time + r.ri_system_time) * base.numer / base.denom / 1000000);
+		return u;
+	u.ms = (uint32_t)((r.ri_user_time + r.ri_system_time) * base.numer / base.denom / 1000000);
+	u.mem = (uint32_t)(r.ri_phys_footprint / 1024);
+	u.rd = (uint32_t)(r.ri_diskio_bytesread / 1024);
+	u.wr = (uint32_t)(r.ri_diskio_byteswritten / 1024);
+	if (all && proc_pidinfo(p->pid, PROC_PIDTASKINFO, 0, &t, sizeof(t)) == sizeof(t))
+		u.threads = (uint32_t)t.pti_threadnum;
 #else
 	struct timespec t;
 	clockid_t c;
+	char name[64], line[128];
+	unsigned long long v;
+	FILE *f;
 
 	if (clock_getcpuclockid(p->pid, &c) || clock_gettime(c, &t))
-		return p->ms;
-	return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+		return u;
+	u.ms = (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+	snprintf(name, sizeof(name), "/proc/%d/status", (int)p->pid);
+	if ((f = fopen(name, "r")) != NULL)
+	{
+		while (fgets(line, sizeof(line), f))
+		{
+			if (sscanf(line, "RssAnon: %llu", &v) == 1)
+				u.mem = (uint32_t)v;
+			if (sscanf(line, "Threads: %llu", &v) == 1)
+				u.threads = (uint32_t)v;
+		}
+		fclose(f);
+	}
+	snprintf(name, sizeof(name), "/proc/%d/io", (int)p->pid);
+	if (all && (f = fopen(name, "r")) != NULL)
+	{
+		while (fgets(line, sizeof(line), f))
+		{
+			if (sscanf(line, "read_bytes: %llu", &v) == 1)
+				u.rd = (uint32_t)(v / 1024);
+			if (sscanf(line, "write_bytes: %llu", &v) == 1)
+				u.wr = (uint32_t)(v / 1024);
+		}
+		fclose(f);
+	}
 #endif
+	if (u.threads > 1)
+		u.threads--;            /* one is the library's own: nv.c, watch() */
+	return u;
 }
 
 /* what the kernel tells from time to time: the priority of the process, and whether it is stopped */
-static uint32_t often(struct program *p, int nice, bool stop)
+static uint32_t often(struct program *p, int nice, bool stop, uint32_t mem)
 {
+	struct use u;
 	uint32_t ms;
 
 	if (!p->pid || atomic_load(&p->ended))
@@ -374,7 +414,10 @@ static uint32_t often(struct program *p, int nice, bool stop)
 		setpriority(PRIO_PROCESS, (id_t)p->pid, p->nice = nice);
 	if (stop != p->stopped)
 		kill(p->pid, (p->stopped = stop) ? SIGSTOP : SIGCONT);
-	ms = worked(p);
+	u = used(p, false);
+	ms = u.ms;
+	if (mem)
+		STMemory_WriteLong(mem, u.mem);
 	nice = (int)(ms - p->ms);
 	p->ms = ms;
 	return nice > 0 ? (uint32_t)nice : 0;
@@ -401,6 +444,7 @@ uint32_t native_call(uint32_t op)
 	uint32_t o[7], r, i;
 	struct program *p;
 	uint64_t all;
+	struct use u;
 	char name[4096];
 
 	for (i = 0; i < 7; i++)
@@ -457,7 +501,16 @@ uint32_t native_call(uint32_t op)
 		close_it(p);
 		return 0;
 	case NV_TIME:
-		return often(p, (int32_t)o[2], o[3] != 0);
+		return often(p, (int32_t)o[2], o[3] != 0, o[4]);
+	case NV_USE:
+		if (!p->pid || atomic_load(&p->ended))
+			return (uint32_t)M_EIHNDL;
+		u = used(p, true);
+		STMemory_WriteLong(o[2], u.mem);
+		STMemory_WriteLong(o[2] + 4, u.rd);
+		STMemory_WriteLong(o[2] + 8, u.wr);
+		STMemory_WriteLong(o[2] + 12, u.threads);
+		return 0;
 	case NV_STATUS:
 		return p->pid && atomic_load(&p->ended) ? (uint32_t)p->status : (uint32_t)-1;
 	}

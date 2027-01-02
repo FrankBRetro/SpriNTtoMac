@@ -1680,6 +1680,16 @@ static bool do_call(CPU *c)
 	atomic_fetch_add_explicit(ok ? &c->calls : &c->back, 1, memory_order_relaxed);
 	if (!ok)
 		return false;
+	if ((call == 0x3f || call == 0x40) && (int32_t)ret > 0)
+	{                                                               /* struct iocount in the kernel's sprint.h */
+		f = tk + AT(IO) + (call == 0x40 ? 8 : 0);
+		old = get4(f + 4);
+		put4(f + 4, old + ret);
+		if (old + ret < old)
+			put4(f, get4(f) + 1);
+		f = tk + AT(IO) + (call == 0x40 ? 36 : 32);
+		put4(f, get4(f) + 1);
+	}
 	u->reg[0] = ret;
 	u->pc += 2;
 	u->exception = 0;
