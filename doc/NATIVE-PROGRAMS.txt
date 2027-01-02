@@ -16,8 +16,9 @@ HOW IT WORKS
                     the right image to host/native.c; that starts it as a process of the computer
    fat files        sh native/ncc.sh -6 OLD.PRG NEW.PRG sources...   the whole program for the 68030 first, where an Atari
                     finds it, and the stub and the images behind it.  kernel/exec.c takes the native one if there is one for this
-                    computer and they are allowed.  The user chooses in the desktop: "Info/Rename..." for good (a bit in the
-                    file), "Open natively" and "Open as 68030" for once; in a shell with SPRINT_CPU=68030 or native.
+                    computer and they are allowed.  The user chooses in the desktop: "Info/Rename..." (a bit in the file);
+                    in a shell with SPRINT_CPU=68030 or native.  For tests: with "setenv DESKCPU 1" in SPRINT.CNF the menu
+                    File has "Open natively" and "Open as 68030", for once.
                     pack -s takes the images away again, for an ST; pack -t says what is in a file
    calls            the program writes one or many into a letter in the machine's memory and rings; the stub
                     does them and answers.  VDI calls without a result wait for the next one that has one.
