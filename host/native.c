@@ -48,7 +48,7 @@
 #define MOST 32                         /* programs: one bit for each in NV_NEWS */
 #define PAGE 16384                      /* the largest that our computers have */
 
-enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME };
+enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME, NV_MAY, NV_FILE };
 
 enum { M_ENHNDL = -35, M_EACCDN = -36, M_EIHNDL = -37, M_ENSMEM = -39, M_ERANGE = -64, M_EPLFMT = -66 };
 
@@ -147,6 +147,17 @@ static bool ready(void)
 	return true;
 }
 
+static bool need_folder(void)
+{
+	if (!*folder)
+	{
+		snprintf(folder, sizeof(folder), "%s", "/tmp/sprintXXXXXX");
+		if (!mkdtemp(folder))
+			*folder = 0;
+	}
+	return *folder != 0;
+}
+
 /*
  * The image as a file, in a folder that only we can look into and that is new each time: what
  * is there already is the same, so a program that starts often is written only once.
@@ -159,15 +170,8 @@ static bool image_file(const uint8_t *b, uint32_t n, char *path, size_t size)
 	ssize_t w;
 	int f;
 
-	if (!*folder)
-	{
-		snprintf(folder, sizeof(folder), "%s", "/tmp/sprintXXXXXX");
-		if (!mkdtemp(folder))
-		{
-			*folder = 0;
-			return false;
-		}
-	}
+	if (!need_folder())
+		return false;
 	for (i = 0; i < n; i++)
 		h = (h ^ b[i]) * 1099511628211ull;
 	snprintf(path, size, "%s/%016llx-%u", folder, (unsigned long long)h, n);
@@ -185,7 +189,45 @@ static bool image_file(const uint8_t *b, uint32_t n, char *path, size_t size)
 	return true;
 }
 
-static uint32_t start(struct program *p, uint32_t image, uint32_t len, uint32_t at, uint32_t size, uint32_t args)
+/* an image that is a part of a file on this computer.  The copy is made again only if that file has changed */
+static bool part_file(const char *file, uint32_t at, uint32_t n, char *path, size_t size)
+{
+	struct stat s;
+	char b[65536], begun[160];
+	ssize_t k, w;
+	int f, t;
+
+	if (!need_folder() || (f = open(file, O_RDONLY | O_CLOEXEC)) < 0)
+		return false;
+	if (fstat(f, &s) || (uint64_t)at + n > (uint64_t)s.st_size || lseek(f, at, SEEK_SET) < 0)
+		return close(f), false;
+	snprintf(path, size, "%s/%llx-%llx-%llx-%x", folder, (unsigned long long)s.st_dev, (unsigned long long)s.st_ino,
+	         (unsigned long long)s.st_mtime, at ^ n);
+	if (!access(path, X_OK))
+		return close(f), true;
+	snprintf(begun, sizeof(begun), "%s/new", folder);
+	t = open(begun, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0700);
+	while (t >= 0 && n && (k = read(f, b, n < sizeof(b) ? n : sizeof(b))) > 0)
+	{
+		if ((w = write(t, b, (size_t)k)) != k)
+			break;
+		n -= (uint32_t)k;
+	}
+	close(f);
+	if (t < 0 || close(t) || n || rename(begun, path))
+		return unlink(begun), false;
+	return true;
+}
+
+static bool name_of(uint32_t a, char *name, int size)
+{
+	const char *s = (const char *)memory(a, 128);
+
+	return s && memchr(s, 0, 128) && GemDOS_HostName(s, name, size);
+}
+
+/* file: the image begins there at image.  NULL: it is in the machine's memory */
+static uint32_t start(struct program *p, const char *file, uint32_t image, uint32_t len, uint32_t at, uint32_t size, uint32_t args)
 {
 	static const int std[] = { O_RDONLY, O_WRONLY, O_WRONLY };
 	posix_spawn_file_actions_t files;
@@ -193,7 +235,7 @@ static uint32_t start(struct program *p, uint32_t image, uint32_t len, uint32_t 
 	sigset_t set;
 	char path[128], where[64], *env[32];
 	char *arg[NATIVE_ARGS + 1];
-	uint8_t *img = memory(image, len), *mail = memory(at, size);
+	uint8_t *img = file ? NULL : memory(image, len), *mail = memory(at, size);
 	char *a = (char *)memory(args, NATIVE_ARGBYTES);
 	uint64_t all;
 	int w[2], i, n, r, f = SprintHost_MemoryFile(&all);
@@ -202,11 +244,11 @@ static uint32_t start(struct program *p, uint32_t image, uint32_t len, uint32_t 
 
 	if (!allowed())
 		return M_EACCDN;
-	if (p->pid || !img || !mail || !a || (at & (PAGE - 1)) || (size & (PAGE - 1)) || size < 4 * PAGE)
+	if (p->pid || (!file && !img) || !mail || !a || (at & (PAGE - 1)) || (size & (PAGE - 1)) || size < 4 * PAGE)
 		return M_ERANGE;
 	if (f < 0 || (uint64_t)at + size > all)
 		return M_ENSMEM;
-	if (len < 64 || !image_file(img, len, path, sizeof(path)))
+	if (len < 64 || !(file ? part_file(file, image, len, path, sizeof(path)) : image_file(img, len, path, sizeof(path))))
 		return M_EPLFMT;
 	if (pipe(w))
 		return M_ENHNDL;
@@ -359,11 +401,14 @@ uint32_t native_call(uint32_t op)
 	uint32_t o[7], r, i;
 	struct program *p;
 	uint64_t all;
+	char name[4096];
 
 	for (i = 0; i < 7; i++)
 		o[i] = STMemory_ReadLong(op + 4 * i);
 	if (o[0] == NV_THERE)
 		return SprintHost_MemoryFile(&all) >= 0 && ready() ? NATIVE_MACHINE : 0;
+	if (o[0] == NV_MAY)
+		return allowed() && SprintHost_MemoryFile(&all) >= 0 && ready() && name_of(o[2], name, sizeof(name)) ? NATIVE_MACHINE : 0;
 	if (o[0] == NV_NEWS)
 	{
 		for (r = i = 0; i < MOST; i++)
@@ -394,7 +439,11 @@ uint32_t native_call(uint32_t op)
 	switch (o[0])
 	{
 	case NV_START:
-		return start(p, o[2], o[3], o[4], o[5], o[6]);
+		return start(p, NULL, o[2], o[3], o[4], o[5], o[6]);
+	case NV_FILE:                   /* name, length, mailbox, its length, arguments, where */
+		for (r = o[2], i = 0; i < 6; i++)
+			o[i] = STMemory_ReadLong(r + 4 * i);
+		return name_of(o[0], name, sizeof(name)) ? start(p, name, o[5], o[1], o[2], o[3], o[4]) : (uint32_t)M_EPLFMT;
 	case NV_WAIT:
 		return p->pid ? look(p, o[2] > 200 ? 200 : o[2]) : (uint32_t)M_EIHNDL;
 	case NV_ANSWER:                 /* the stub has done what was in the letter */

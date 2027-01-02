@@ -17,6 +17,10 @@
  * it was made for, each of them a whole file of that computer, and then, highest byte first:
  *     for each image: long machine, long offset in the data, long length
  *     long images, long flags (1: it is a GEM program), "SPRINT64"
+ *
+ * Or the file is a whole program for the 68030, and behind it, where the loader of an Atari does not look,
+ * come the stub (label 0) and the images, with the same list at the end of the file.  Then the offsets count from
+ * the beginning of the file, and flags has 2 as well, and 0x100 if the 68030's version shall be started.
  */
 #ifndef MAIL_H
 #define MAIL_H

@@ -14,6 +14,11 @@ HOW IT WORKS
                     with a label for system and processor (native/mail.h)
    the stub         is the process that SpriNT knows.  It opens U:\DEV\NATIVE (kernel/native.c), which gives
                     the right image to host/native.c; that starts it as a process of the computer
+   fat files        sh native/ncc.sh -6 OLD.PRG NEW.PRG sources...   the whole program for the 68030 first, where an Atari
+                    finds it, and the stub and the images behind it.  kernel/exec.c takes the native one if there is one for this
+                    computer and they are allowed.  The user chooses in the desktop: "Info/Rename..." for good (a bit in the
+                    file), "Open natively" and "Open as 68030" for once; in a shell with SPRINT_CPU=68030 or native.
+                    pack -s takes the images away again, for an ST; pack -t says what is in a file
    calls            the program writes one or many into a letter in the machine's memory and rings; the stub
                     does them and answers.  VDI calls without a result wait for the next one that has one.
                     20 to 40 us for a letter
@@ -37,11 +42,12 @@ The JIT compiles whole numbers well, but the FPU's instructions hardly seem to g
 the JIT): to be looked at, as that would help all 68k programs with an FPU.
    UAE, Amiga 500 with a demo, 15 s at full speed, all processes together: 68030 10.9 s of processor, native
    6.9 s, of which UAE itself is 1.4 s and the rest is the machine and its picture
+   The same with "State of the Art" in 20 s, every second picture, sound at 16 kHz: 68030 15.0 s and not always at full speed,
+   native 10.1 s, UAE itself 3.0 s.  Native with all pictures and 49 kHz: 9.7 s, UAE 2.9 s
 
 NOT YET
-   - macOS itself: built and tested on Linux only (x86-64 and ARM64)
-   - fat files: the whole 68k program first, the images behind it; the loader chooses; the desktop lets the
-     user choose (Attributes: for good, Open: once).  The ST's packages are without images
+   - macOS itself: SpriNTtoMac builds there; the programs are tested on Linux only (x86-64 and ARM64)
+   - the scripts for the packages: pack -s for the ST, TT and Falcon, and pack -t as a check
    - TaskMan, ps, top: which processor, and the memory that is not the machine's
    - one caller at a time: while one thread waits in evnt_multi(), no other can call
    - USERDEFs and other routines that the AES would call

@@ -12,6 +12,7 @@
 #define NATIVESTART  (('N' << 8) | 1)
 #define NATIVENEXT   (('N' << 8) | 2)
 #define NATIVEWAIT   (('N' << 8) | 3)
+#define NATIVEFILE   (('N' << 8) | 5)
 #define NATIVESTATUS (('N' << 8) | 4)
 #define EINTR        (-128L)
 #define PAGE         16384L
@@ -19,6 +20,8 @@
 typedef unsigned long ulong;
 struct basepage { char *low, *high, *text; long tlen; char *data; long dlen; char *bss; long blen; char *dta;
                   struct basepage *parent; long x; char *env; char more[80]; char cmd[128]; };
+
+struct natprog { long magic, stub, at, len, flags; char path[128]; };      /* kernel/sprint.h */
 
 long call(short trap, const void *args, long bytes);
 
@@ -194,17 +197,25 @@ static void letter(char *mail)
 void stub(struct basepage *bp)
 {
 	char *last = bp->data + bp->dlen - 16, *mail, *e, *to, args[NATIVE_ARGBYTES + 4];
-	long *dir, *image = 0, want, n, h, r, l[5];
+	long *dir, *image = 0, want, n, h, r, l[6];
+	struct natprog *nat = (struct natprog *)bp->bss;
 	short gem;
 	PUT(x) { short f; long n; short mode; } mx = { 0x44, NATIVE_MAIL + PAGE, 3 };
 	PUT(o) { short f; const char *name; short mode; } op = { 0x3d, "U:\\DEV\\NATIVE", 2 };
 	PUT(k) { short f, z; void *a; long n; } shrink = { 0x4a, 0, bp, 0 };
 	PUT(s) { short f, pid, sig; } kill = { 0x111, 0, 0 };
 
-	if (!same(last + 8, "SPRINT64", 8))
-		end(-66);
-	n = ((long *)last)[0];
-	gem = (short)((long *)last)[1];
+	/* a program that has a version for the 68030, too: the kernel took us out of its file, and says where the image is */
+	if (bp->blen >= (long)sizeof(struct natprog) && nat->magic == 0x4e415450L) {
+		gem = (short)nat->flags & 1;
+		n = 0;
+	} else {
+		nat = 0;
+		if (!same(last + 8, "SPRINT64", 8))
+			end(-66);
+		n = ((long *)last)[0];
+		gem = (short)((long *)last)[1] & 1;
+	}
 	h = call(1, &op, 8);
 	want = h >= 0 ? cntl(h, 0, NATIVETHERE) : 0;
 	if (want <= 0) {
@@ -214,11 +225,11 @@ void stub(struct basepage *bp)
 	for (dir = (long *)last - 3 * n; dir < (long *)last; dir += 3)
 		if (dir[0] == want)
 			image = dir;
-	if (!image) {
+	if (!image && !nat) {
 		say("This program was not made for the processor of this computer.", gem);
 		end(-66);
 	}
-	shrink.n = bp->data + bp->dlen - (char *)bp;    /* a program has all memory at first */
+	shrink.n = bp->data + bp->dlen + bp->blen - (char *)bp;    /* a program has all memory at first */
 	call(1, &shrink, 12);
 	r = call(1, &mx, 8);
 	if (r <= 0) {
@@ -235,21 +246,24 @@ void stub(struct basepage *bp)
 	}
 	*to++ = 0;
 	*to = 0;
-	arguments(bp, args, "NATIVE");
-	l[0] = (long)bp->data + image[1];
-	l[1] = image[2];
+	arguments(bp, args, nat ? nat->path : "NATIVE");
+	l[0] = nat ? (long)nat->path : (long)bp->data + image[1];
+	l[1] = nat ? nat->len : image[2];
+	l[5] = nat ? nat->at : 0;
 	l[2] = (long)mail;
 	l[3] = NATIVE_MAIL;
 	l[4] = (long)args;
-	r = cntl(h, l, NATIVESTART);
+	r = cntl(h, l, nat ? NATIVEFILE : NATIVESTART);
 	if (r < 0) {
 		say(r == -36 ? "Programs for the computer's own processor are switched off. In SpriNTtoMac's menu Machine they can be allowed."
 		             : "This program could not be started on this computer.", gem);
 		end(r);
 	}
 	/* the images are not needed any more */
-	shrink.n = bp->data + ((long *)last - 3 * n)[1] - (char *)bp;
-	call(1, &shrink, 12);
+	if (!nat) {
+		shrink.n = bp->data + ((long *)last - 3 * n)[1] - (char *)bp;
+		call(1, &shrink, 12);
+	}
 
 	for (r = cntl(h, 0, NATIVEWAIT); ; ) {
 		if (r == 1) {

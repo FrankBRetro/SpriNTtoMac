@@ -641,6 +641,7 @@ static bool key_is_down(int st)
 	NSTimer *timer;
 	int ticks;
 	NSInteger fastram;              /* MB, from the next start */
+	NSInteger text_seen;                    /* the clipboard, when GEM's had the same text */
 	NSInteger files_own, files_read;        /* the clipboard, when our desktop has put files there; when we have looked */
 	NSArray<NSURL *> *files_there;
 	NSString *drive;                /* where drive C is */
@@ -1239,7 +1240,8 @@ static NSArray<NSString *> *disk_types(void)
 	mac_sound_start();
 	mac_midi_start();
 	[self startJoysticks];
-	files_own = files_read = -1;
+	files_own = files_read = text_seen = -1;
+	clip_ask(program_pastes);
 	timer = [NSTimer timerWithTimeInterval:1.0 / 120 target:self selector:@selector(tick:)
 	         userInfo:nil repeats:YES];
 	[NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
@@ -1405,6 +1407,37 @@ static NSArray<NSString *> *disk_types(void)
 	files_own = b.changeCount;
 }
 
+/*
+ * A program of the machine pastes by itself, with its menu or a key of its own: GEM's clipboard must have what was copied
+ * on the Mac last.  Only now, as macOS may ask the user whenever somebody looks.  The machine's thread waits for it
+ */
+static void program_pastes(void)
+{
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[(App *)NSApp.delegate newText];
+		dispatch_semaphore_signal(done);
+	});
+	dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+}
+
+- (void)newText
+{
+	NSPasteboard *b = NSPasteboard.generalPasteboard;
+	const char *drive = [self driveFolder].fileSystemRepresentation;
+	NSString *t;
+
+	if (b.changeCount == text_seen || b.changeCount == files_own || clip_waiting(drive))
+		return;
+	text_seen = b.changeCount;
+	if (![b.types containsObject:NSPasteboardTypeString] || [b.types containsObject:NSPasteboardTypeFileURL])
+		return;
+	t = [b stringForType:NSPasteboardTypeString];
+	if (t.length)
+		clip_put(drive, t.UTF8String);
+}
+
 /* the Mac's text to GEM's clipboard, and Control-V for the program */
 - (void)pasteText:(id)s
 {
@@ -1421,6 +1454,7 @@ static NSArray<NSString *> *disk_types(void)
 		NSBeep();
 		return;
 	}
+	text_seen = NSPasteboard.generalPasteboard.changeCount;
 	host_keys_up();
 	host_key(0x1d, true);
 	host_key(0x2f, true);
@@ -1453,6 +1487,7 @@ static NSArray<NSString *> *disk_types(void)
 		return;
 	[NSPasteboard.generalPasteboard clearContents];
 	[NSPasteboard.generalPasteboard setString:n forType:NSPasteboardTypeString];
+	text_seen = NSPasteboard.generalPasteboard.changeCount;
 }
 
 - (void)smallToggle:(id)s { (void)s; host_small_toggle(); }

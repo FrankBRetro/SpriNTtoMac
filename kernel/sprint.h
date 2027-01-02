@@ -803,6 +803,12 @@ void  net_tick(void);
 void  nv_news(void);
 void  nv_tick(void);
 long  nv_dev_open(struct fdesc **out);
+long  nv_may(const char *path);     /* are they allowed, and can the computer see this file?  Its label, or 0 */
+struct natprog {                    /* the stub finds this behind its data (native/stub.c) */
+    long magic, stub, at, len, flags;
+    char path[PATH_MAX];
+};
+#define NATPROG 0x4e415450L         /* NATP */
 
 /* audio.c: U:\DEV\AUDIO and the XBIOS sound calls */
 short au_there(void);

@@ -38,6 +38,7 @@ extern void GemDOS_GiveBack(uint32_t to, int n, int i);
 extern void GemDOS_AddDrive(int drive, const char *folder);
 extern const char *GemDOS_Folder(int drive);
 extern bool GemDOS_Look(const char *abs, uint8_t *dta);
+extern bool GemDOS_HostName(const char *abs, char *name, int size);
 extern int GemDOS_Search(const char *abs, char *to, int size);
 extern bool GemDOS_Found(const char *dir, const char *file, int wanted, uint8_t *dta);
 extern int GemDOS_Names(const char *abs, char *to, int size, bool plain);

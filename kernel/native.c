@@ -36,9 +36,10 @@
 #define NATIVESTART  (('N' << 8) | 1)   /* long image, length, mailbox, its length, arguments */
 #define NATIVENEXT   (('N' << 8) | 2)   /* the last letter is done; 1: a new one, 2: it has ended */
 #define NATIVEWAIT   (('N' << 8) | 3)   /* the same, but it is not done (after a signal) */
+#define NATIVEFILE   (('N' << 8) | 5)   /* as NATIVESTART, but image: the name of a file, and last: where in it */
 #define NATIVESTATUS (('N' << 8) | 4)   /* 0 to 255: its result, 256 and more: + the signal */
 
-enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME };
+enum { NV_THERE, NV_OPEN, NV_START, NV_WAIT, NV_ANSWER, NV_CLOSE, NV_STATUS, NV_NEWS, NV_TIME, NV_MAY, NV_FILE };
 
 long nf(short op, long a, long b);
 extern long nf_feature;
@@ -54,6 +55,11 @@ static long nv(long code, long h, long a, long b, long c, long d, long e)
     o[0] = code; o[1] = h;
     o[2] = a; o[3] = b; o[4] = c; o[5] = d; o[6] = e;
     return nf(NF_NATIVE, (long)o, 0);
+}
+
+long nv_may(const char *path)
+{
+    return nf_feature ? nv(NV_MAY, 0, (long)path, 0, 0, 0, 0) : 0;
 }
 
 static ushort open_ones;
@@ -122,6 +128,11 @@ static long nv_ioctl(struct fdesc *f, short cmd, void *arg)
         return nv(NV_THERE, 0, 0, 0, 0, 0, 0);
     case NATIVESTART:
         r = nv(NV_START, h, l[0], l[1], l[2], l[3], l[4]);
+        if (!r)
+            owner[h] = curproc, rest[h] = 0;
+        return r;
+    case NATIVEFILE:
+        r = nv(NV_FILE, h, (long)l, 0, 0, 0, 0);
         if (!r)
             owner[h] = curproc, rest[h] = 0;
         return r;

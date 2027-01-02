@@ -1,13 +1,16 @@
 #!/bin/sh
 # ncc.sh - makes a native program for SpriNT with this computer's own compiler
-#   sh ncc.sh [-k] OUT.PRG source.c ... [options for the compiler]
+#   sh ncc.sh [-k] [-6 68K.PRG] OUT.PRG source.c ... [options for the compiler]
+# -6: OUT.PRG is that program for the 68030, with this one behind it; SpriNTtoMac takes the right one.
 # OUT.PRG or .APP: a GEM program; .TOS or .TTP: one for a terminal.  -k keeps OUT.PRG.bin, the
 # image for this computer, and images from others can be given beside the sources: then the
 # program runs on all of them.  CC, CXX: another compiler; LINKXX=1: for objects made with CXX.
 set -e
 D=$(cd "$(dirname "$0")" && pwd); KEEP=
+OLD=
 [ "$1" = -k ] && { KEEP=1; shift; }
-[ $# -ge 2 ] || { sed -n 2,6p "$0"; exit 1; }
+[ "$1" = -6 ] && { OLD=$2; shift 2; }
+[ $# -ge 2 ] || { sed -n 2,7p "$0"; exit 1; }
 OUT=$1; shift
 M=$(uname -s)-$(uname -m); B=${TMPDIR:-/tmp}/sprint-native-$(id -u)-$M; mkdir -p "$B"
 CC=${CC:-cc}
@@ -30,5 +33,6 @@ for a in "$@"; do
 	esac
 done
 $LINK $F -o "$OUT.bin" "$@" "$B/nv.o" "$B/dos.o" "$B/aes.o" "$B/vdi.o" "$B/falcon.o" "$B/paths.o" -lm -lpthread
-"$B/pack" "$D/stub.prg" "$OUT" "$OUT.bin" $OTHERS
+if [ -n "$OLD" ]; then "$B/pack" -f "$OLD" "$D/stub.prg" "$OUT" "$OUT.bin" $OTHERS
+else "$B/pack" "$D/stub.prg" "$OUT" "$OUT.bin" $OTHERS; fi
 [ -n "$KEEP" ] || rm -f "$OUT.bin"

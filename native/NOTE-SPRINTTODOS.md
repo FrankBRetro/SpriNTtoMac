@@ -5,7 +5,7 @@ like the same kind of file for SpriNTtoDOS. This is the format and what could be
 
 - The labels are `system << 8 | processor`, see `native/mail.h`. Used: system 1 macOS, 2 Linux; processor 1 ARM64, 2 x86-64.
   Proposed for you: system 3 DOS, processor 3 x86 with 32 bits. Please say so if you take others, so that no number is used twice.
-- Coming: the file is the whole 68k program, and the images are behind its relocation data, where the loader of a real
-  Atari does not look. The ST's packages are made without them.
+- Fat files: the file is the whole 68k program, and the stub (label 0) and the images are behind its relocation data, where the
+  loader of a real Atari does not look: see `native/mail.h` and `native/tools/pack.c`. The ST's packages are made without them.
 - The library (`native/lib`, `native/include`, MIT licence) has gemlib's names. Its transport is in `nv_send()` and below; where
   GEM can be called directly, only that part is needed.
