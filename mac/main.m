@@ -1023,7 +1023,7 @@ static NSArray<NSString *> *disk_types(void)
 			[s addObject:t];
 	}
 	/* what was chosen in the menu comes after what is in the file */
-	for (NSString *k in @[ @"fastram", @"screen", @"cpus" ])
+	for (NSString *k in @[ @"fastram", @"screen", @"cpus", @"native" ])
 	{
 		NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:k];
 
@@ -1167,6 +1167,7 @@ static NSArray<NSString *> *disk_types(void)
 	mac_midi_menu(r);
 	i = [self add:m title:@"MIDI" action:NULL key:@""];
 	i.submenu = r;
+	[self add:m title:@"Allow Programs for the Mac’s Processor" action:@selector(allowNative:) key:@""];
 	[m addItem:NSMenuItem.separatorItem];
 	[self add:m title:@"Pause" action:@selector(pauseMachine:) key:@"p"];
 	[self add:m title:@"End the Program That Hangs" action:@selector(stopProgram:) key:@"."];
@@ -1516,6 +1517,29 @@ static NSArray<NSString *> *disk_types(void)
 	pad_start();
 }
 
+/* native programs (host/native.c): off until the user wants them */
+- (void)allowNative:(id)sender
+{
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	BOOL on = ![d boolForKey:@"native"];
+
+	(void)sender;
+	if (on)
+	{
+		NSAlert *a = [NSAlert new];
+
+		a.messageText = @"Allow programs for the Mac’s own processor?";
+		a.informativeText = @"They are much faster than programs for the 68030. But they run on the Mac itself, not inside SpriNTtoMac, "
+			@"and can do all that you can do there. Only start those that you trust.";
+		[a addButtonWithTitle:@"Allow"];
+		[a addButtonWithTitle:@"Cancel"];
+		if ([a runModal] != NSAlertFirstButtonReturn)
+			return;
+	}
+	[d setObject:on ? @"1" : @"0" forKey:@"native"];
+	host_native(on);
+}
+
 - (void)settings:(id)sender
 {
 	App *me = self;
@@ -1628,6 +1652,8 @@ static NSArray<NSString *> *disk_types(void)
 		i.state = [self bits] ? NSControlStateValueOff : NSControlStateValueOn;
 	if (i.action == @selector(colourText:))
 		i.state = [NSUserDefaults.standardUserDefaults boolForKey:@"greytext"] ? NSControlStateValueOff : NSControlStateValueOn;
+	if (i.action == @selector(allowNative:))
+		i.state = [NSUserDefaults.standardUserDefaults boolForKey:@"native"] ? NSControlStateValueOn : NSControlStateValueOff;
 	if (i.action == @selector(captureMouse:))
 		i.state = view.captured ? NSControlStateValueOn : NSControlStateValueOff;
 	return YES;

@@ -72,6 +72,8 @@ void host_joystick_keys(bool on);
    machine and for the Ataris in its windows.  From any thread */
 void host_stick(int port, unsigned state);
 const char *host_setting(const char *name);
+/* may programs for this computer's own processor run?  As the setting native=1; from any thread */
+void host_native(bool on);
 
 /* sound: fills n stereo samples, silence where there is none */
 void host_sound(int16_t *out, int n);

@@ -1,0 +1,48 @@
+NATIVE PROGRAMS: 64 BITS, FOR THE COMPUTER'S OWN PROCESSOR
+==========================================================
+Begun 2 January 2027, step 3b of VERSION-2.txt.
+
+WHAT IT IS
+A program for the Mac's, the Raspberry Pi's or a PC's own processor, which SpriNT treats as one of its
+processes: windows, files, pipes, ps, kill, stop and continue.  Only GEM and GEMDOS, so one source
+serves all of them, and often the 68030, too.
+   sh native/ncc.sh SPHERES.PRG native/examples/spheres.c
+It uses the computer's own compiler.  The names and arguments are gemlib's and MiNT-Lib's.
+
+HOW IT WORKS
+   the file         a small program for the 68030 (native/stub.c), and behind its data the images, each
+                    with a label for system and processor (native/mail.h)
+   the stub         is the process that SpriNT knows.  It opens U:\DEV\NATIVE (kernel/native.c), which gives
+                    the right image to host/native.c; that starts it as a process of the computer
+   calls            the program writes one or many into a letter in the machine's memory and rings; the stub
+                    does them and answers.  VDI calls without a result wait for the next one that has one.
+                    20 to 40 us for a letter
+   the end          whatever ends the stub closes the device, and that ends the other one.  If that one
+                    crashes, the stub gets the same signal.  If the machine goes, it ends by itself
+   files            fopen("C:\\X") and the others of the C library go straight to the computer's files
+
+MEMORY
+malloc() is the computer's: 64 bits, as much as there is.  Malloc() is the machine's, for what GEM must
+see.  The program can read all of the machine's memory, but only write into its own blocks, its resource and
+the mailbox: a wild pointer ends it, and nobody else.  That is against mistakes, not against malice.
+
+WHO MAY
+These programs are not inside the machine: they can do all that the user can.  So they are off (native=1, or
+in the Mac's menu Machine).
+
+MEASURED on 2 January 2027: ARM64, Linux in a virtual machine on the Mac, SpriNTtoMac with its JIT
+   whole numbers (count.c)                    68030  460 ms     native  183 ms
+   floating point (spheres.c), one picture    68030 2,731 ms    native  3.8 ms, 1.0 ms with 4 threads
+The JIT compiles whole numbers well, but the FPU's instructions hardly seem to gain from it (3,367 ms without
+the JIT): to be looked at, as that would help all 68k programs with an FPU.
+   UAE, Amiga 500 with a demo, 15 s at full speed, all processes together: 68030 10.9 s of processor, native
+   6.9 s, of which UAE itself is 1.4 s and the rest is the machine and its picture
+
+NOT YET
+   - macOS itself: built and tested on Linux only (x86-64 and ARM64)
+   - fat files: the whole 68k program first, the images behind it; the loader chooses; the desktop lets the
+     user choose (Attributes: for good, Open: once).  The ST's packages are without images
+   - TaskMan, ps, top: which processor, and the memory that is not the machine's
+   - one caller at a time: while one thread waits in evnt_multi(), no other can call
+   - USERDEFs and other routines that the AES would call
+   - SpIDE's library on top of this one

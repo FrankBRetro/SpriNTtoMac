@@ -1,0 +1,34 @@
+#!/bin/sh
+# ncc.sh - makes a native program for SpriNT with this computer's own compiler
+#   sh ncc.sh [-k] OUT.PRG source.c ... [options for the compiler]
+# OUT.PRG or .APP: a GEM program; .TOS or .TTP: one for a terminal.  -k keeps OUT.PRG.bin, the
+# image for this computer, and images from others can be given beside the sources: then the
+# program runs on all of them.  CC, CXX: another compiler; LINKXX=1: for objects made with CXX.
+set -e
+D=$(cd "$(dirname "$0")" && pwd); KEEP=
+[ "$1" = -k ] && { KEEP=1; shift; }
+[ $# -ge 2 ] || { sed -n 2,6p "$0"; exit 1; }
+OUT=$1; shift
+M=$(uname -s)-$(uname -m); B=${TMPDIR:-/tmp}/sprint-native-$(id -u)-$M; mkdir -p "$B"
+CC=${CC:-cc}
+F="-O3 -Wall -I$D/include"
+[ "$(uname -s)" = Darwin ] && F="$F -mmacosx-version-min=12.0"
+# the library: again if anything of it has changed (by what is in it: an unpacked file may have an old date)
+SUM=$(cat "$D"/lib/* "$D"/include/*.h "$D"/include/mint/* "$D/mail.h" "$D"/tools/* | cksum; $CC --version | head -1)
+if [ "$SUM" != "$(cat "$B/sum" 2>/dev/null)" ]; then
+	for f in nv dos aes vdi falcon paths; do $CC $F -Wextra -c "$D/lib/$f.c" -o "$B/$f.o"; done
+	$CC -O2 -Wall -o "$B/pack" "$D/tools/pack.c"
+	echo "$SUM" >"$B/sum"
+fi
+OTHERS=; LINK=$CC; [ -n "$LINKXX" ] && LINK=${CXX:-c++}
+for a in "$@"; do
+	shift
+	case $a in
+	*.bin) OTHERS="$OTHERS $a" ;;
+	*.cc|*.cpp) LINK=${CXX:-c++}; set -- "$@" "$a" ;;
+	*) set -- "$@" "$a" ;;
+	esac
+done
+$LINK $F -o "$OUT.bin" "$@" "$B/nv.o" "$B/dos.o" "$B/aes.o" "$B/vdi.o" "$B/falcon.o" "$B/paths.o" -lm -lpthread
+"$B/pack" "$D/stub.prg" "$OUT" "$OUT.bin" $OTHERS
+[ -n "$KEEP" ] || rm -f "$OUT.bin"

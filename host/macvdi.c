@@ -21,6 +21,7 @@
 #include "stMemory.h"
 #include "macvdi.h"
 #include "smp.h"
+#include "native.h"
 #include "crew.h"
 #include "guest.h"
 #include "net.h"
@@ -1288,6 +1289,11 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	*ret = 0;
 	if (smp_native(what, arg, STMemory_ReadLong(stack + 4), ret))
 		return true;
+	if (what == NATIVE_OP)          /* programs for this computer's own processor: native.c */
+	{
+		*ret = native_call(arg);
+		return true;
+	}
 	if (what == 98)                 /* (processor) how long it has drawn for programs, in ticks: crew.h */
 	{
 		*ret = crew_worked((int)arg);

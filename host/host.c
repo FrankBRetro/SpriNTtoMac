@@ -26,6 +26,7 @@
 #include "spread.h"
 #include "smp.h"
 #include "guest.h"
+#include "native.h"
 #include "net.h"
 #include "audio.h"
 #include "midi.h"
@@ -752,6 +753,7 @@ void host_exit(void)
 	int i;
 
 	guest_stop();
+	native_end();
 	atari_disks_keep();
 	retro_unload_game();
 	retro_deinit();
@@ -993,7 +995,10 @@ void host_key(int stcode, bool down)
 	if (stcode > 0 && stcode < 128)
 		key_down[stcode] = down;
 	if (!guest_key(stcode, down))
+	{
+		native_key(stcode, down);
 		put(EV_KEY, stcode, down, 0, 0);
+	}
 }
 
 void host_workspace(int stcode)
@@ -1006,8 +1011,12 @@ void host_keys_up(void)
 {
 	int i;
 
-	for (i = 0; i < 128; i++)
+	for (i = 1; i < 128; i++)
+	{
+		if (key_down[i])
+			native_key(i, false);
 		key_down[i] = false;
+	}
 	guest_keys_up();
 	put(EV_KEYS_UP, 0, 0, 0, 0);
 }

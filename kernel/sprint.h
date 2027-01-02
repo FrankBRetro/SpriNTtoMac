@@ -799,6 +799,11 @@ long  pipe_write_nb(struct fdesc *f, const char *buf, long n);
 /* net.c: sockets */
 void  net_tick(void);
 
+/* native.c: programs for the computer's own processor */
+void  nv_news(void);
+void  nv_tick(void);
+long  nv_dev_open(struct fdesc **out);
+
 /* audio.c: U:\DEV\AUDIO and the XBIOS sound calls */
 short au_there(void);
 void cookie_audio(void);

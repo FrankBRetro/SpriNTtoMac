@@ -562,6 +562,7 @@ void smp_done(struct tframe *tf)
     short i;
 
     MFP(0x0f) = (uchar)~BIT6;           /* ISRA */
+    nv_news();
     while ((news = nf(NF_NEWS, 0, 0)) != 0)
         pipe_changed(news & ~1UL, news & 1);
     for (i = 0; i < smp_others; i++)

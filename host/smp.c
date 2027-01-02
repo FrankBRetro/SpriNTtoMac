@@ -44,6 +44,7 @@
 #include "smp.h"
 #include "usage.h"
 #include "gemdos.h"
+#include "native.h"
 #include "../kernel/shared.h"
 
 extern char **environ;
@@ -179,6 +180,12 @@ uint8_t *SprintHost_Memory(void)
 	return base;
 }
 
+int SprintHost_MemoryFile(uint64_t *size)
+{
+	*size = ram;
+	return shared ? memory_fd : -1;
+}
+
 /* ---- the first processor's side ------------------------------------------ */
 
 int smp_cpus(void) { return others < 0 ? 1 : others + 1; }
@@ -304,7 +311,7 @@ static void start_all(void)
 	close(done_pipe[1]);
 }
 
-static bool busy(void)
+static bool others_busy(void)
 {
 	int i;
 
@@ -312,6 +319,11 @@ static bool busy(void)
 		if (atomic_load_explicit(&shared->cpu[i].state, memory_order_relaxed) == RUNNING)
 			return true;
 	return false;
+}
+
+static bool busy(void)
+{
+	return others_busy() || native_busy();
 }
 
 /* has a program come back since the last time? wait: up to 0.1 ms for one */
@@ -325,19 +337,35 @@ bool SprintHost_Poll(bool wait)
 	if (!started || !others)
 		return false;
 	d = atomic_load_explicit(&shared->done, memory_order_acquire);
+	if (native_changed())
+	{
+		native_quiet();
+		seen = d;
+		return true;
+	}
 	if (d == seen && wait && busy())
 	{
 		atomic_store(&shared->first_waits, 1);
 		if (atomic_load(&shared->done) == seen)
 		{
+			if (!others_busy())     /* a native program rings when it wants something */
+				t.tv_usec = 1000;
 			FD_ZERO(&f);
 			FD_SET(done_pipe[0], &f);
-			select(done_pipe[0] + 1, &f, NULL, NULL, &t);
+			if (native_bell() >= 0)
+				FD_SET(native_bell(), &f);
+			select((done_pipe[0] > native_bell() ? done_pipe[0] : native_bell()) + 1, &f, NULL, NULL, &t);
 		}
 		atomic_store(&shared->first_waits, 0);
 		while (read(done_pipe[0], c, sizeof(c)) > 0)
 			;
 		d = atomic_load(&shared->done);
+		if (native_changed())
+		{
+			native_quiet();
+			seen = d;
+			return true;
+		}
 	}
 	if (d == seen)
 		return false;
@@ -889,6 +917,7 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 	*ret = 0;
 	if (what == SMP_COUNT)
 	{
+		native_forget();
 		start_all();
 		smp_stop();
 		SprintHost_OthersBusy = started && others > 0 ? busy : NULL;

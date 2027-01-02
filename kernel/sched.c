@@ -1749,6 +1749,7 @@ void timer_tick(struct tframe *tf)
     if (smp_others)
         smp_clock();
     net_tick();
+    nv_tick();
     au_tick();
 
     /* timeouts and alarms: cheap scan, MAXPROC is small */

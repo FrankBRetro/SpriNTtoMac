@@ -766,6 +766,7 @@ static long open_common(const char *name, short mode, short create, short attr)
         f = abs[6] ? dev_by_name(abs + 7) : NULL;
         if (!f && abs[6]) {
             r = !kstricmp(abs + 7, "AUDIO") ? au_dev_open(&f)
+              : !kstricmp(abs + 7, "NATIVE") ? nv_dev_open(&f)
               : kstricmp(abs + 7, "SOCKET") ? xfs_dev_open(abs + 7, mode, &f)   /* from an .XDD */
                                               : net_dev_open(&f);
             if (r < 0)
