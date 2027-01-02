@@ -26,7 +26,6 @@ static NSString *log_file(void)
 #include "clip.h"
 #include "files.h"
 #include "smp.h"
-#include "guest.h"
 #import "settings.h"
 #import "pad.h"
 #include "keys.h"
@@ -1748,8 +1747,7 @@ static void start_log(void)
 
 int main(int argc, const char **argv)
 {
-	smp_main(argc, argv);           /* another processor does not come back, */
-	guest_main(argc, argv);         /* nor does an Atari in a window */
+	smp_main(argc, argv);           /* another processor does not come back */
 	@autoreleasepool
 	{
 		start_log();

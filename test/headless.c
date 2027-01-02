@@ -35,7 +35,6 @@
 #include "../host/host.h"
 #include "../host/atari.h"
 #include "../host/smp.h"
-#include "../host/guest.h"
 #include "../host/layer.h"
 #include "../host/macvdi.h"
 #include "../host/midi.h"
@@ -314,7 +313,6 @@ int main(int argc, char **argv)
 	host_midi_port(1, false, true, "Cable");
 	host_midi_port(2, true, true, "Cable");
 	smp_main(argc, (const char *const *)argv);
-	guest_main(argc, (const char *const *)argv);
 	for (i = 1; i < argc && strcmp(argv[i], "--") && n < 63; i++)
 		set[n++] = argv[i];
 	set[n] = NULL;

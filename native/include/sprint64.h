@@ -51,6 +51,10 @@ int nv_processors(void);
 int nv_key(void);
 int nv_stick(void);                     /* the joystick in port 1: up 1, down 2, left 4, right 8, fire 128 */
 
+/* A game's mouse can go on for ever, GEM's stops at the edge of the screen.  front: the program's window is in
+   front.  1: the user has given the mouse to it alone (Command-M on a Mac), and it went so far since the last call */
+int nv_mouse(int front, int *dx, int *dy);
+
 /* the computer's name of a file of SpriNT.  to: as large as PATH_MAX.  NULL: it is not in one of the computer's folders */
 char *nv_path(const char *name, char *to, size_t size);
 

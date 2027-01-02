@@ -569,6 +569,36 @@ void native_key(int code, bool down)
 	pthread_mutex_unlock(&lock);
 }
 
+bool native_move(int dx, int dy)
+{
+	bool taken = false;
+	int i;
+
+	pthread_mutex_lock(&lock);
+	for (i = 0; i < MOST; i++)
+		if (program[i].used && program[i].pid && program[i].mail && !atomic_load(&program[i].ended)
+		    && atomic_load(&program[i].mail->wants_mouse))
+		{
+			atomic_store(&program[i].mail->captured, 1);
+			atomic_fetch_add(&program[i].mail->dx, dx);
+			atomic_fetch_add(&program[i].mail->dy, dy);
+			taken = true;
+		}
+	pthread_mutex_unlock(&lock);
+	return taken;
+}
+
+void native_mouse_free(void)
+{
+	int i;
+
+	pthread_mutex_lock(&lock);
+	for (i = 0; i < MOST; i++)
+		if (program[i].used && program[i].mail && atomic_load(&program[i].mail->captured))
+			atomic_store(&program[i].mail->captured, 0);
+	pthread_mutex_unlock(&lock);
+}
+
 bool native_changed(void)
 {
 	int i;

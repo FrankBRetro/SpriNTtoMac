@@ -26,6 +26,7 @@ static struct native_mail *mail;
 static pthread_mutex_t lock;
 static uint32_t room, letter;           /* the next free byte of each, from the mailbox's beginning */
 static int calls, depth;              /* waiting; nv_begin() in nv_begin() */
+static atomic_int queue;                /* threads that want to get in */
 
 void *nv_ptr(uint32_t a)                { return a ? base + a : NULL; }
 int nv_word(const void *p)              { return nv_gw(p); }
@@ -87,7 +88,9 @@ static void send(void)
 
 void nv_begin(size_t want)
 {
+	atomic_fetch_add(&queue, 1);
 	pthread_mutex_lock(&lock);
+	atomic_fetch_sub(&queue, 1);
 	if (letter + 512 > NATIVE_ENV)
 		send();
 	if (depth++)                    /* what the outer one has in the mailbox stays */
@@ -96,6 +99,15 @@ void nv_begin(size_t want)
 		send();
 	if (!calls)
 		room = NATIVE_ROOM;
+}
+
+/* between two calls of a thread that calls again and again: a mutex alone would not let the others in */
+void _nv_let_others(void)
+{
+	int i;
+
+	for (i = 0; i < 20 && atomic_load(&queue); i++)
+		usleep(50);
 }
 
 void *nv_room(size_t n)
@@ -200,6 +212,19 @@ int nv_key(void)
 	if (!begun || n - seen > 256)
 		begun = 1, seen = n;
 	return seen == n ? -1 : mail->key[seen++ & 255];
+}
+
+int nv_mouse(int front, int *dx, int *dy)
+{
+	static unsigned x, y;
+	unsigned nx = (unsigned)atomic_load(&mail->dx), ny = (unsigned)atomic_load(&mail->dy);
+
+	atomic_store(&mail->wants_mouse, front != 0);
+	*dx = (int)(nx - x);
+	*dy = (int)(ny - y);
+	x = nx;
+	y = ny;
+	return front && atomic_load(&mail->captured);
 }
 
 int nv_stick(void)

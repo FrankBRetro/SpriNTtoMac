@@ -164,8 +164,8 @@ long Dgetpath(char *b, short drive)
 	nv_l(g + 2, nv_addr(to));
 	nv_w(g + 6, drive);
 	r = nv_send(nv_add(1, g, 8));
-	strncpy(b, (char *)to, 255);
-	b[255] = 0;
+	to[255] = 0;
+	strcpy(b, (char *)to);          /* not more: many have less room */
 	nv_done();
 	return r;
 }
@@ -238,6 +238,10 @@ long Fpipe(short h[2])
 	nv_done();
 	return r;
 }
+
+long Bconstat(short d)                  { return nv_call(13, "ww", 1, d); }
+long Bconin(short d)                    { return nv_call(13, "ww", 2, d); }
+long Bconout(short d, short c)          { return nv_call(13, "www", 3, d, c); }
 
 long Pexec(short mode, const char *name, const char *tail, const char *env)
 {

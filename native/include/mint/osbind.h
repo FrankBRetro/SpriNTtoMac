@@ -17,6 +17,10 @@ extern "C" {
    own, with 64 bits.  The program can read all that the machine has, but only write into its own blocks */
 void *Malloc(long n);
 void *Mxalloc(long n, short mode);
+long Bconstat(short dev);
+long Bconin(short dev);
+long Bconout(short dev, short c);
+
 long Mfree(void *p);
 
 long Cconin(void);

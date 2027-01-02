@@ -5,6 +5,7 @@
 # OUT.PRG or .APP: a GEM program; .TOS or .TTP: one for a terminal.  -k keeps OUT.PRG.bin, the
 # image for this computer, and images from others can be given beside the sources: then the
 # program runs on all of them.  CC, CXX: another compiler; LINKXX=1: for objects made with CXX.
+# OWNGEM=1: the program has its own way to the AES and the VDI (spide/gem64.c)
 set -e
 D=$(cd "$(dirname "$0")" && pwd); KEEP=
 OLD=
@@ -32,7 +33,8 @@ for a in "$@"; do
 	*) set -- "$@" "$a" ;;
 	esac
 done
-$LINK $F -o "$OUT.bin" "$@" "$B/nv.o" "$B/dos.o" "$B/aes.o" "$B/vdi.o" "$B/falcon.o" "$B/paths.o" -lm -lpthread
+LIB="$B/nv.o $B/dos.o $B/paths.o"; [ -n "$OWNGEM" ] || LIB="$LIB $B/aes.o $B/vdi.o $B/falcon.o"
+$LINK $F -o "$OUT.bin" "$@" $LIB -lm -lpthread
 if [ -n "$OLD" ]; then "$B/pack" -f "$OLD" "$D/stub.prg" "$OUT" "$OUT.bin" $OTHERS
 else "$B/pack" "$D/stub.prg" "$OUT" "$OUT.bin" $OTHERS; fi
 [ -n "$KEEP" ] || rm -f "$OUT.bin"

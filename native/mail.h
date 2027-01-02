@@ -61,6 +61,9 @@ struct native_mail
 	atomic_int sleeps;              /* the program wants a byte in its pipe */
 	atomic_uint keys;               /* counts; and the last of them, as the keyboard sends them: + 128 when let go */
 	unsigned char key[256];
+	atomic_int wants_mouse;         /* the program's window is in front, and it can do with moves */
+	atomic_int captured;            /* the computer's mouse moves for ever: where it is says nothing now */
+	atomic_int dx, dy;              /* how far it went in all; they wrap around */
 };
 #endif
 #endif

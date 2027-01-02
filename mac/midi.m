@@ -19,7 +19,6 @@
 #include "midi.h"
 #include "../host/midi.h"
 #include "../host/audio.h"
-#include "guest.h"
 
 static AVAudioEngine *engine;
 static AVAudioUnitMIDIInstrument *synth;
@@ -32,7 +31,6 @@ static MIDIPortRef outport, inport, heard;       /* heard: what programs listen 
 #define PORTS 16
 static MIDIEndpointRef to[PORTS];
 static int tos;
-static volatile bool leaving;
 
 static NSUserDefaults *settings(void) { return NSUserDefaults.standardUserDefaults; }
 
@@ -128,7 +126,7 @@ static void hush(void)
 	pthread_mutex_unlock(&lock);
 }
 
-/* ---- a message from the machine, or from an ST in a window: any thread ---- */
+/* ---- a message from the machine: any thread ---- */
 
 static void message(const uint8_t *m, int n)
 {
@@ -182,8 +180,7 @@ static void came(const MIDIPacketList *l)
 	UInt32 i;
 
 	for (i = 0; i < l->numPackets; i++, p = MIDIPacketNext(p))
-		if (!guest_midi_in(p->data, p->length))
-			host_midi_in(p->data, p->length);
+		host_midi_in(p->data, p->length);
 }
 
 /* ---- ports for programs, by number ---- */
@@ -321,17 +318,6 @@ void mac_midi_send(int port, const uint8_t *m, int n, int64_t after)
 	pthread_mutex_unlock(&lock);
 }
 
-/* those in windows are processes of their own: somebody has to look */
-static void *watch(void *none)
-{
-	(void)none;
-	pthread_setname_np("MIDI");
-	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-	while (!leaving)
-		usleep(guest_midi(message) ? 2000 : 200000);
-	return NULL;
-}
-
 /* ---- what is connected ---- */
 
 static void connect_all(void)
@@ -461,7 +447,6 @@ void mac_midi_menu(NSMenu *m)
 
 void mac_midi_start(void)
 {
-	pthread_t t;
 	OSStatus r;
 
 	mach_timebase_info(&base);
@@ -498,13 +483,10 @@ void mac_midi_start(void)
 		host_midi_port(SYNTH, false, true, "The Mac's instruments");
 	}
 	host_midi(message);
-	if (!pthread_create(&t, NULL, watch, NULL))
-		pthread_detach(t);
 }
 
 void mac_midi_stop(void)
 {
-	leaving = true;
 	host_midi(NULL);
 	hush();
 	[engine stop];

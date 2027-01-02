@@ -35,7 +35,16 @@ When the window is in front it has the whole keyboard, except what is typed with
 Control and Alternate held. Command-M captures the mouse for games that move it for ever.
 "Joystick on the arrow keys" makes them the joystick in port 1, and Alternate the button.
 
-How it works: host/guest.c starts SpriNTtoMac a second time, as a process of the Mac with
-the engine alone. Picture, sound and input go through memory that both have. ATARI.PRG is
-a SpIDE project (apps/atari) and calls the native feature SPRINTTOMAC, 80 to 86. Build it with
-   make project PRJ=.../apps/atari/ATARI.PRJ      in the spasm folder, or in SpIDE.
+How it works: ATARI.PRG is a native program of SpriNT (NATIVE-PROGRAMS.txt), with Hatari's
+engine in it: one process, with a process number, memory and processor time that TaskMan
+and ps show, and files, window, keys and sound from SpriNT like any other program. Each
+window is a process of its own, and there may be as many as you like. So it needs
+Machine > Allow Programs for the Mac's Processor; the part of it for the 68030 only says so.
+TOS.IMG beside it is our EmuTOS.
+
+  apps/atari/ATARI.C           window, menu, settings: a SpIDE project
+  apps/atari/MACHINE.H         what the window wants of the Atari behind it
+  apps/atari/native/machine.c  that Atari: the engine, its thread and its sound
+  apps/atari/native/alone.c    what the engine asks SpriNTtoMac for otherwise
+  apps/atari/native/build.sh   makes the program, after build.sh has made the engine:
+                               sh apps/atari/native/build.sh drive/APPS/ATARI/ATARI.PRG

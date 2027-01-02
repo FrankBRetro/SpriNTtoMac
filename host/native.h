@@ -19,6 +19,8 @@ bool native_busy(void);                 /* does one of them work for somebody wh
 int native_bell(void);                  /* a pipe that has a byte in it then, or -1 */
 void native_quiet(void);                /* empties it */
 void native_key(int code, bool down);
+bool native_move(int dx, int dy);       /* the captured mouse; true: a program has taken it */
+void native_mouse_free(void);
 void native_forget(void);               /* the machine begins again */
 void native_end(void);                  /* all of them: the machine stops */
 

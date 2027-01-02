@@ -23,7 +23,6 @@
 #include "smp.h"
 #include "native.h"
 #include "crew.h"
-#include "guest.h"
 #include "net.h"
 #include "audio.h"
 #include "layer.h"
@@ -1304,7 +1303,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		crew_mask(arg);
 		return true;
 	}
-	if (guest_native(what, stack, ret) || net_native(what, arg, ret) || audio_native(what, arg, ret))
+	if (net_native(what, arg, ret) || audio_native(what, arg, ret))
 		return true;
 	if (what == MV_INFO)
 	{

@@ -62,4 +62,21 @@ NOT YET
    - the scripts for the packages: pack -s for the ST, TT and Falcon, and pack -t as a check
    - one caller at a time: while one thread waits in evnt_multi(), no other can call
    - USERDEFs and other routines that the AES would call
-   - SpIDE's library on top of this one
+
+SPIDE'S PROJECTS
+
+native/spide/build.sh makes a SpIDE project (forms, C, SpIDE's library) a native program,
+behind its version for the 68030:
+
+  sh native/spide/build.sh -6 FDIFF.PRG OUT.PRG ../fdiff/FDIFF.PRJ
+
+SPASM is the spasm project, if it is not beside this one (bin/spform and lib are used). A long
+has 64 bits there. What the system or a file has with 32 bits is a NUM32, with BIG32(), BIG16()
+and SYSTEM_ADDRESS() from big.h, and the system's variables are TICKS200 and COOKIE_JAR. A source
+in assembler, F.S, needs a twin in C, F.C64. Programs with GEM's library of ported C (port.h),
+BASIC, and those that draw on the whole screen themselves (full.h) do not work yet.
+
+KEYS, MOUSE, JOYSTICK
+
+nv_key() tells of each key that goes down or up, nv_stick() how the joystick is, and nv_mouse()
+how far a captured mouse went (Command-M on a Mac): see sprint64.h. apps/atari uses all of them.

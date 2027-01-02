@@ -25,7 +25,6 @@
 #include "slide.h"
 #include "spread.h"
 #include "smp.h"
-#include "guest.h"
 #include "native.h"
 #include "net.h"
 #include "audio.h"
@@ -613,7 +612,6 @@ static void take_events(void)
 			break;
 		case EV_RESET:
 			smp_stop();
-			guest_stop();
 			net_stop();
 			audio_stop();
 			midi_quiet();
@@ -754,7 +752,6 @@ void host_frame(void)
 	take_events();
 	retro_run();
 	who_points();
-	guest_picture();
 	if (kept == 1200)                       /* for the log: what the machine has made of its settings */
 		fprintf(stderr, "ST RAM up to %x, fast RAM up to %x, %d processors\n",
 		        (unsigned)atari_long(0x42e), (unsigned)atari_long(0x5a4), smp_cpus());
@@ -766,7 +763,6 @@ void host_exit(void)
 {
 	int i;
 
-	guest_stop();
 	native_end();
 	atari_disks_keep();
 	retro_unload_game();
@@ -858,7 +854,6 @@ void host_pause(bool p)
 {
 	paused = p;
 	smp_hold(p);
-	guest_hold(p);
 }
 
 void host_dots(int n, bool colour)
@@ -1003,16 +998,12 @@ bool host_key_let_go(int stcode)
 	return true;
 }
 
-/* what a guest in front does not take is the machine's */
 void host_key(int stcode, bool down)
 {
 	if (stcode > 0 && stcode < 128)
 		key_down[stcode] = down;
-	if (!guest_key(stcode, down))
-	{
-		native_key(stcode, down);
-		put(EV_KEY, stcode, down, 0, 0);
-	}
+	native_key(stcode, down);
+	put(EV_KEY, stcode, down, 0, 0);
 }
 
 void host_workspace(int stcode)
@@ -1031,26 +1022,24 @@ void host_keys_up(void)
 			native_key(i, false);
 		key_down[i] = false;
 	}
-	guest_keys_up();
 	put(EV_KEYS_UP, 0, 0, 0, 0);
 }
 
 void host_button(int which, bool down)
 {
-	if (!guest_button(which, down))
-		put(EV_BUTTON, which, down, 0, 0);
+	put(EV_BUTTON, which, down, 0, 0);
 }
 
 void host_mouse_at(double x, double y)
 {
 	robot_saw(x, y);
-	guest_at();
+	native_mouse_free();
 	put(EV_AT, 0, 0, x, y);
 }
 
 void host_mouse_move(int dx, int dy)
 {
-	if (!guest_move(dx, dy))
+	if (!native_move(dx, dy))
 		put(EV_MOVE, dx, dy, 0, 0);
 }
 
@@ -1058,7 +1047,6 @@ void host_joystick_keys(bool on)          { put(EV_JOYSTICK, on, 0, 0, 0); }
 
 void host_stick(int port, unsigned state)
 {
-	guest_stick(port, state);
 	put(EV_STICK, port == 0, (int)state, 0, 0);
 }
 
@@ -1098,7 +1086,6 @@ void host_sound(int16_t *out, int n)
 		snd_out++;
 	}
 	pthread_mutex_unlock(&lock);
-	guest_sound(out, n);
 	audio_mix(out, n, sndrate);
 }
 
