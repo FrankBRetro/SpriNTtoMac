@@ -194,6 +194,53 @@ static void prg_close(struct prgfile *pf)
         rom_dos("ww", 0x3e, pf->h);
 }
 
+/*
+ * A program for the 68030 can have versions for the computer's own processor behind it
+ * (native/mail.h).  Which one is wanted says the file itself (the desktop's "Show info" writes
+ * that), or SPRINT_CPU=68030 or native in the environment.  0: the 68030's.
+ */
+static short native_choose(struct prgfile *pf, const char *path, const char *env, struct natprog *n)
+{
+    long tail[4], dir[3], want, i, size;
+    const char *e = env ? env : curproc->tk->base ? curproc->tk->base->p_env : NULL;
+    short cpu = 0;
+
+    size = pf->f ? pf->f->ops->lseek(pf->f, 0, 2) : rom_dos("wlww", 0x42, 0L, pf->h, 2);
+    if (size < 28 + 16)
+        goto no;
+    prg_seek(pf, size - 16);
+    if (rd(pf, tail, 16) != 16 || tail[2] != 0x53505249L || tail[3] != 0x4e543634L || !(tail[1] & 2)
+        || tail[0] < 1 || tail[0] > 16 || size < 16 + 12 * tail[0])
+        goto no;
+    for (; e && *e; e += kstrlen(e) + 1)
+        if (!kstrnicmp(e, "SPRINT_CPU=", 11))
+            cpu = e[11] == '6' ? 1 : e[11] == 'n' || e[11] == 'N' ? 2 : 0;
+    if (cpu == 1 || (!cpu && (tail[1] & 0x100)))
+        goto no;
+    want = nv_may(path);
+    if (want <= 0)
+        goto no;
+    n->stub = n->at = 0;
+    prg_seek(pf, size - 16 - 12 * tail[0]);
+    for (i = 0; i < tail[0]; i++) {
+        if (rd(pf, dir, 12) != 12)
+            goto no;
+        if (!dir[0])
+            n->stub = dir[1];
+        else if (dir[0] == want)
+            n->at = dir[1], n->len = dir[2];
+    }
+    if (n->stub <= 0 || n->at <= 0 || n->stub >= size || n->len <= 0)
+        goto no;
+    n->magic = NATPROG;
+    n->flags = tail[1];
+    kstrcpy(n->path, path);
+    return 1;
+no:
+    prg_seek(pf, 28);
+    return 0;
+}
+
 /* Load a program file into a fresh TPA.  Caller holds the big lock. */
 static long load_prg(const char *name, const char *cmd, const char *env,
                      struct basepage **bpout, struct mregion **tpa,
@@ -204,6 +251,8 @@ static long load_prg(const char *name, const char *cmd, const char *env,
     struct basepage *bp;
     long r, need;
     struct prgfile fh;
+    struct natprog nat;
+    long off = 0;               /* where the program begins in the file */
     uchar *tb;
 
     r = make_abs(name, path);
@@ -215,6 +264,17 @@ static long load_prg(const char *name, const char *cmd, const char *env,
     if (rd(&fh, &h, 28) != 28 || h.magic != 0x601a) {
         prg_close(&fh);
         return EPLFMT;
+    }
+    if (native_choose(&fh, path, env, &nat)) {
+        struct prghdr s;
+
+        prg_seek(&fh, nat.stub);
+        if (rd(&fh, &s, 28) == 28 && s.magic == 0x601a && !s.blen) {
+            off = nat.stub;     /* it is the stub that we start; what it needs to know is its BSS */
+            h = s;
+            h.blen = sizeof(nat);
+        }
+        prg_seek(&fh, off + 28);
     }
     need = 256 + h.tlen + h.dlen + h.blen;
     bp = make_bp(cmd, env, h.prgflags, need, tpa, envr);
@@ -235,7 +295,7 @@ static long load_prg(const char *name, const char *cmd, const char *env,
     }
     if (h.absflag == 0) {
         long first;
-        prg_seek(&fh, 28 + h.tlen + h.dlen + h.slen);
+        prg_seek(&fh, off + 28 + h.tlen + h.dlen + h.slen);
         if (rd(&fh, &first, 4) == 4 && first != 0) {
             ulong base = (ulong)tb;
             uchar *addr = tb + first;
@@ -283,6 +343,8 @@ relocated:
         kmemset(bp->p_bbase, 0, h.blen);
     else
         kmemset(bp->p_bbase, 0, bp->p_hitpa - bp->p_bbase);
+    if (off)
+        kmemcpy(bp->p_bbase, &nat, sizeof(nat));
     code_changed((ulong)bp, bp->p_hitpa - (char *)bp);     /* the text was just loaded and relocated */
     *bpout = bp;
     return E_OK;

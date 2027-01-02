@@ -601,6 +601,8 @@ long mem_attach(struct proc *p, struct mregion *r)
     if (r->links++ && smp_others)
         smp_shared(r);
     p->tk->memused += r->len;
+    if (p->tk->memused > p->tk->mempeak)
+        p->tk->mempeak = p->tk->memused;
     spl(sr);
     return E_OK;
 }
@@ -818,6 +820,8 @@ long m_shrink(ulong addr, long newlen)
             if (nf_feature)
                 code_changed(rest->base, rest->len);
             curproc->tk->memused -= rest->len;
+            if (r->flags & M_BASEPAGE)          /* at its beginning a program has all there is */
+                curproc->tk->mempeak = curproc->tk->memused;
             r->len = newlen;
             arena_merge(ARENA_OF(r));
         }

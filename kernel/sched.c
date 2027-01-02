@@ -467,6 +467,7 @@ void schedule(void)
         }
         curproc = new;
         sched_words[2] = new->pid;
+        new->tk->switches++;
         tos_traps = new->tosvs != NULL;
         if (!rt_held && p_run && new->tk->base)
             *p_run = new->tk->base;
@@ -1749,6 +1750,7 @@ void timer_tick(struct tframe *tf)
     if (smp_others)
         smp_clock();
     net_tick();
+    nv_tick();
     au_tick();
 
     /* timeouts and alarms: cheap scan, MAXPROC is small */

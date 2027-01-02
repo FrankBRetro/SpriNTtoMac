@@ -325,6 +325,19 @@ struct msgslot {
 
 /* What belongs to the program and not to one of its threads.  A process has at least
  * one thread, itself. */
+struct count64 { ulong hi, lo; };
+struct iocount {                 /* the order is known to host/smp.c, too */
+    struct count64 rd, wr, in, out;      /* bytes: files, pipes and devices; the network */
+    ulong reads, writes;
+};
+static inline void count_up(struct count64 *c, ulong n)
+{
+    c->lo += n;
+    if (c->lo < n)
+        c->hi++;
+}
+#define COUNT_KB(c) ((c).hi << 22 | (c).lo >> 10)
+
 struct task {
     short users;                 /* threads that are not at their end */
     short parallel;              /* they may run on several processors: THREAD_PARALLEL */
@@ -342,7 +355,9 @@ struct task {
     struct pregion *mem;         /* kmalloc'd, grows as needed           */
     short memcap;
     short nmem;
-    long memused;
+    long memused, mempeak;
+    ulong switches;              /* so often its threads got a processor */
+    struct iocount io;           /* what it has read and written: U:\KERN\<pid>\IO */
     long lim_mem, lim_data;      /* Psetlimit, 0 = unlimited            */
     char *env_copy;
 };
@@ -735,6 +750,9 @@ long  make_abs(const char *in, char *out);
 long  f_open(const char *name, short mode);
 long  f_create(const char *name, short attr);
 long  f_close(short h);
+long  fd_list(short pid, char *buf, long max);
+void  pipe_name(struct fdesc *f, char *out);
+void  shm_name(struct fdesc *f, char *out);
 long  f_read(short h, long n, char *buf);
 long  f_write(short h, long n, const char *buf);
 long  f_seek(long off, short h, short how);
@@ -800,6 +818,24 @@ long  pipe_write_nb(struct fdesc *f, const char *buf, long n);
 
 /* net.c: sockets */
 void  net_tick(void);
+
+/* native.c: programs for the computer's own processor */
+struct natuse { ulong mem, rd, wr, threads; };      /* KB, KB, KB */
+short nv_use(struct proc *p, struct natuse *u);     /* its label, or 0: it is none */
+short nv_chan_is(void *chan);
+short net_chan_is(void *chan);
+ulong mem_of(struct proc *p);       /* bytes, with those; kernfs.c */
+ulong nv_mem(struct proc *p);       /* KB, as of a moment ago */
+ulong nv_work(short cpu);           /* ticks that this processor has worked for them, more or less */
+void  nv_news(void);
+void  nv_tick(void);
+long  nv_dev_open(struct fdesc **out);
+long  nv_may(const char *path);     /* are they allowed, and can the computer see this file?  Its label, or 0 */
+struct natprog {                    /* the stub finds this behind its data (native/stub.c) */
+    long magic, stub, at, len, flags;
+    char path[PATH_MAX];
+};
+#define NATPROG 0x4e415450L         /* NATP */
 
 /* audio.c: U:\DEV\AUDIO and the XBIOS sound calls */
 short au_there(void);
@@ -958,7 +994,7 @@ long  spr_resched(void);
 extern short screens;           /* each process has its own _v_bas_ad     */
 #define V_BAS_AD (*(volatile long *)0x44e)
 void  spr_exited(struct proc *parent);
-extern struct devops con_ops;
+extern struct devops con_ops, nul_ops;
 extern short con_pgrp;
 
 /* dos.c / bios.c */

@@ -26,7 +26,7 @@
 #include "spread.h"
 #include "guard.h"
 #include "smp.h"
-#include "guest.h"
+#include "native.h"
 #include "net.h"
 #include "audio.h"
 #include "midi.h"
@@ -300,6 +300,20 @@ bool host_own_picture(void)
 		return false;
 	if (!macvdi_small(&mach_w, &mach_h))
 		mach_w = mach_h = 0;
+	if (macvdi_proof && !macvdi_same)
+	{
+		pthread_mutex_lock(&lock);
+		if (latest && w == pic_w && h == pic_h)
+		{
+			size_t i, n = (size_t)w * h;
+
+			for (i = 0; i < n && !((latest[i] ^ p[i]) & 0xffffff); i++)
+				;
+			macvdi_same = i == n;
+			macvdi_proved(!macvdi_same);
+		}
+		pthread_mutex_unlock(&lock);
+	}
 	if (!macvdi_same || slide_on() || w != pic_w || h != pic_h)
 		video(p, (unsigned)w, (unsigned)h, (size_t)w * 4);
 	else
@@ -599,7 +613,6 @@ static void take_events(void)
 			break;
 		case EV_RESET:
 			smp_stop();
-			guest_stop();
 			net_stop();
 			audio_stop();
 			midi_quiet();
@@ -741,7 +754,6 @@ void host_frame(void)
 	take_events();
 	retro_run();
 	who_points();
-	guest_picture();
 	if (kept == 1200)                       /* for the log: what the machine has made of its settings */
 		fprintf(stderr, "ST RAM up to %x, fast RAM up to %x, %d processors\n",
 		        (unsigned)atari_long(0x42e), (unsigned)atari_long(0x5a4), smp_cpus());
@@ -753,7 +765,7 @@ void host_exit(void)
 {
 	int i;
 
-	guest_stop();
+	native_end();
 	atari_disks_keep();
 	retro_unload_game();
 	retro_deinit();
@@ -844,7 +856,6 @@ void host_pause(bool p)
 {
 	paused = p;
 	smp_hold(p);
-	guest_hold(p);
 }
 
 void host_dots(int n, bool colour)
@@ -989,13 +1000,12 @@ bool host_key_let_go(int stcode)
 	return true;
 }
 
-/* what a guest in front does not take is the machine's */
 void host_key(int stcode, bool down)
 {
 	if (stcode > 0 && stcode < 128)
 		key_down[stcode] = down;
-	if (!guest_key(stcode, down))
-		put(EV_KEY, stcode, down, 0, 0);
+	native_key(stcode, down);
+	put(EV_KEY, stcode, down, 0, 0);
 }
 
 void host_workspace(int stcode)
@@ -1008,28 +1018,30 @@ void host_keys_up(void)
 {
 	int i;
 
-	for (i = 0; i < 128; i++)
+	for (i = 1; i < 128; i++)
+	{
+		if (key_down[i])
+			native_key(i, false);
 		key_down[i] = false;
-	guest_keys_up();
+	}
 	put(EV_KEYS_UP, 0, 0, 0, 0);
 }
 
 void host_button(int which, bool down)
 {
-	if (!guest_button(which, down))
-		put(EV_BUTTON, which, down, 0, 0);
+	put(EV_BUTTON, which, down, 0, 0);
 }
 
 void host_mouse_at(double x, double y)
 {
 	robot_saw(x, y);
-	guest_at();
+	native_mouse_free();
 	put(EV_AT, 0, 0, x, y);
 }
 
 void host_mouse_move(int dx, int dy)
 {
-	if (!guest_move(dx, dy))
+	if (!native_move(dx, dy))
 		put(EV_MOVE, dx, dy, 0, 0);
 }
 
@@ -1037,7 +1049,6 @@ void host_joystick_keys(bool on)          { put(EV_JOYSTICK, on, 0, 0, 0); }
 
 void host_stick(int port, unsigned state)
 {
-	guest_stick(port, state);
 	put(EV_STICK, port == 0, (int)state, 0, 0);
 }
 
@@ -1077,7 +1088,6 @@ void host_sound(int16_t *out, int n)
 		snd_out++;
 	}
 	pthread_mutex_unlock(&lock);
-	guest_sound(out, n);
 	audio_mix(out, n, sndrate);
 }
 

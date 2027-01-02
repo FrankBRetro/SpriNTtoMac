@@ -49,5 +49,8 @@ bool macvdi_size(uint32_t base, int *width, int *height);
 int macvdi_shape(HOSTPOINTER *p);
 void macvdi_mac_shows(bool it);
 extern bool macvdi_same;
+/* it was made again although nothing seemed to have changed, to be sure.  other: it is another one all the same */
+extern bool macvdi_proof;
+void macvdi_proved(bool other);
 
 #endif

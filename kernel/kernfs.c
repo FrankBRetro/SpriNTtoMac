@@ -32,6 +32,7 @@
  *                          200 Hz ticks
  *   U:\KERN\<pid>\status   "Name:", "State:", "Pid:" ... lines
  *   U:\KERN\<pid>\cmdline  program and arguments, NUL separated
+ *   U:\KERN\<pid>\fd       what it has open (lsof): see fd_list() in file.c
  *
  * Files are generated when opened, so a reader sees one consistent
  * snapshot.
@@ -46,7 +47,7 @@ extern short last_pid_used(void);
 #define KBUF 1536                /* cpus with 32 processors: 40 each */
 
 static const char *topfiles[] = { "cpus", "loadavg", "meminfo", "memmap", "sched", "uptime", "version" };
-static const char *pidfiles[] = { "cmdline", "stat", "status" };
+static const char *pidfiles[] = { "cmdline", "fd", "io", "stat", "status" };
 
 static char state_letter(struct proc *p)
 {
@@ -93,6 +94,38 @@ static short parse_pid(const char *s, const char **rest)
     return pid;
 }
 
+/* with what a native program has beside the machine's memory: as far as a long goes */
+ulong mem_of(struct proc *p)
+{
+    ulong kb = p->tk->memused / 1024 + nv_mem(p);
+
+    return !nv_mem(p) ? p->tk->memused : kb < 0x1fffffUL ? kb * 1024 : 0x7ffffc00UL;
+}
+
+/* why it does not run, as far as that can be told */
+static const char *waits_for(struct proc *p)
+{
+    if (p == curproc || p->away || p->state == S_RUN)
+        return "no";
+    if (p->state == S_READY)
+        return "a processor";
+    if (p->state == S_STOP)
+        return "SIGCONT";
+    if (p->state == S_ZOMBIE)
+        return "its parent";
+    if (net_chan_is(p->wchan))
+        return "the network";
+    if (nv_chan_is(p->wchan))
+        return "its native program";
+    if (p->wchan == (void *)p || p->wchan == (void *)&p->vfork_child)
+        return "a program it started";      /* Pexec(), Pwaitpid() */
+    if (p->wchan == (void *)&p->tk->users)
+        return "its threads";
+    if (p->state == S_IOWAIT)
+        return "a file";
+    return p->tmo_when ? "an event or a time" : "an event";
+}
+
 static long gen_pidfile(struct proc *p, const char *file, char *buf)
 {
     long n = 0;
@@ -104,15 +137,35 @@ static long gen_pidfile(struct proc *p, const char *file, char *buf)
                 p->usrtime, p->systime, p->chusr, p->chsys,
                 20 - p->nice, p->nice);
         n = add(buf, n, "%lu %lu %lu\n",
-                p->start_tick, p->tk->memused, (p->tk->memused + 4095) / 4096);
+                p->start_tick, mem_of(p), (mem_of(p) + 4095) / 4096);
         return n;
     }
     if (!kstricmp(file, "status")) {
         n = add(buf, n, "Name:\t%s\nState:\t%c\nPid:\t%d\nPPid:\t%d\n",
                 p->name, state_letter(p), p->pid, p->ppid);
         n = add(buf, n, "Uid:\t%d\t%d\nGid:\t%d\t%d\nVmSize:\t%ld kB\n",
-                p->uid, p->euid, p->gid, p->egid, p->tk->memused / 1024);
+                p->uid, p->euid, p->gid, p->egid, mem_of(p) / 1024);
         return n;
+    }
+    if (!kstricmp(file, "fd"))              /* (to read it: kernfs_open()) */
+        return fd_list(p->pid, buf, KBUF);
+    if (!kstricmp(file, "io")) {
+        struct iocount *c = &p->tk->io;
+        struct natuse u;
+        short label, i, files = 0;
+
+        kmemset(&u, 0, sizeof(u));
+        label = nv_use(p, &u);
+        for (i = 0; i < NHANDLES; i++)
+            if (p->tk->fd[i] && (p->tk->fd[i]->name || (p->tk->fd[i]->ops != &con_ops && p->tk->fd[i]->ops != &nul_ops)))
+                files++;                    /* not the keyboard, the screen and so on */
+        n = add(buf, n, "Cpu:\t%s\n", !label ? "68030" : (label & 255) == 1 ? "ARM64" : (label & 255) == 2 ? "x86-64" : "native");
+        n = add(buf, n, "Read:\t%lu kB\nReads:\t%lu\nWritten:\t%lu kB\nWrites:\t%lu\n",
+                COUNT_KB(c->rd) + u.rd, c->reads, COUNT_KB(c->wr) + u.wr, c->writes);
+        n = add(buf, n, "NetIn:\t%lu kB\nNetOut:\t%lu kB\nFiles:\t%d\nThreads:\t%lu\n",
+                COUNT_KB(c->in), COUNT_KB(c->out), files, p->tk->users > 1 || !u.threads ? (ulong)p->tk->users : u.threads);
+        return add(buf, n, "Mem:\t%lu kB\nPeak:\t%lu kB\nNative:\t%lu kB\nSwitches:\t%lu\nWaits:\t%s\n",
+                   p->tk->memused / 1024, p->tk->mempeak / 1024, u.mem, p->tk->switches, waits_for(p));
     }
     if (!kstricmp(file, "cmdline")) {
         const char *s = p->fname[0] ? p->fname : p->name;
@@ -260,7 +313,7 @@ short kernfs_entry(short pid, short *ip, char *name, uchar *attr, long *size)
 
     *size = 0;
     if (pid >= 0) {
-        if (i >= 3 || !pid2proc(pid))
+        if (i >= 4 || !pid2proc(pid))
             return 0;
         kstrcpy(name, pidfiles[i]);
         *attr = 0x01;
@@ -358,10 +411,21 @@ long kernfs_open(const char *rest, short mode, struct fdesc **out)
 
     if ((mode & O_ACCMODE) != O_RDONLY)
         return EACCDN;
-    k = kmalloc(sizeof(*k));
-    if (!k)
-        return ENSMEM;
-    n = kern_generate(rest, k->data, &isdir);
+    {
+        const char *file = "";
+        short pid = parse_pid(rest, &file);
+        long max = KBUF;
+
+        if (pid >= 0 && pid2proc(pid) && !kstricmp(file, "fd"))
+            max = fd_list(pid, NULL, 0);
+        else
+            pid = -1;
+        k = kmalloc(sizeof(*k) - KBUF + max);
+        if (!k)
+            return ENSMEM;
+        isdir = 0;
+        n = pid >= 0 ? fd_list(pid, k->data, max) : kern_generate(rest, k->data, &isdir);
+    }
     if (n < 0 || isdir) {
         kfree(k);
         return n < 0 ? n : EACCDN;
@@ -391,7 +455,7 @@ static void plist_fill(struct plist *l, struct proc *t, struct proc *p)
     l->user = t->usrtime;
     l->sys = t->systime;
     l->nice = t->nice;
-    l->mem = t == p && t->state != S_ZOMBIE ? t->tk->memused : 0;
+    l->mem = t == p && t->state != S_ZOMBIE ? mem_of(t) : 0;
     for (i = 0; i < 15 && t->name[i]; i++)
         l->name[i] = t->name[i];
 }

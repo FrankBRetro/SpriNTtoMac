@@ -5,7 +5,7 @@ type mixed
 forms 1
 multitask 1
 file "ATARI.C"
-file "NATIVE.S"
+file "MACHINE.C"
 file "MAIN.FRM"
 file "SETUP.FRM"
 file "ABOUT.FRM"

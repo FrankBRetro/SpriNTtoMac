@@ -170,6 +170,7 @@ static FILE_HANDLE  FileHandles[MAX_FILE_HANDLES];
  * and the only position in the file is the one that the Mac has, which they share */
 extern void SprintHost_FileIs(int i, int fd);		/* opened, or with -1 closed */
 extern void SprintHost_FileUsed(int i, int fd);
+extern void SprintHost_Opens(const char *name);		/* a file will be read: host/clip.c */
 #define FILE_NO(i) fileno(FileHandles[i].FileHandle)
 #endif
 static INTERNAL_DTA *InternalDTAs;
@@ -2408,6 +2409,10 @@ static bool GemDOS_Open(uint32_t Params)
 		/* Convert to hard drive filename */
 		GemDOS_CreateHardDriveFileName(Drive, pszFileName,
 			szActualFileName, sizeof(szActualFileName));
+#ifdef SPRINT_HOST
+		if (Mode == 0)
+			SprintHost_Opens(szActualFileName);
+#endif
 
 		/* Fread/Fwrite calls succeed in all TOS versions
 		 * regardless of access rights specified in Fopen().
@@ -3460,6 +3465,12 @@ static bool host_name(const char *abs, char *name, int size)
 		return false;
 	GemDOS_CreateHardDriveFileName(drive, abs, name, size);
 	return true;
+}
+
+/* "C:\FOLDER\NAME": what it is called on this computer.  false: it is on no drive that is a folder here */
+bool GemDOS_HostName(const char *abs, char *name, int size)
+{
+	return abs[0] >= 'A' && abs[0] <= 'Z' && abs[1] == ':' && host_name(abs, name, size);
 }
 
 /* A file or folder: dta is what Fsfirst() would write.  false: ask Fsfirst(), then */

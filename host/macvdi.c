@@ -21,8 +21,8 @@
 #include "stMemory.h"
 #include "macvdi.h"
 #include "smp.h"
+#include "native.h"
 #include "crew.h"
-#include "guest.h"
 #include "net.h"
 #include "audio.h"
 #include "layer.h"
@@ -1289,6 +1289,11 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 	*ret = 0;
 	if (smp_native(what, arg, STMemory_ReadLong(stack + 4), ret) || guard_native(what, arg, ret))
 		return true;
+	if (what == NATIVE_OP)          /* programs for this computer's own processor: native.c */
+	{
+		*ret = native_call(arg);
+		return true;
+	}
 	if (what == 98)                 /* (processor) how long it has drawn for programs, in ticks: crew.h */
 	{
 		*ret = crew_worked((int)arg);
@@ -1299,7 +1304,7 @@ static bool native(uint32_t stack, uint32_t what, uint32_t *ret)
 		crew_mask(arg);
 		return true;
 	}
-	if (guest_native(what, stack, ret) || net_native(what, arg, ret) || audio_native(what, arg, ret))
+	if (net_native(what, arg, ret) || audio_native(what, arg, ret))
 		return true;
 	if (what == MV_INFO)
 	{
@@ -1506,6 +1511,65 @@ static bool all_of_it(uint32_t **pixels, int *width, int *height, int *scale);
 
 bool macvdi_same;                       /* the last picture is as the one before it was */
 
+/*
+ * Most of the time nobody draws, and then the picture need not be made again: it is what
+ * costs most when the machine has nothing to do.  Nobody tells us that something has been drawn
+ * (programs may write into the screen themselves), so we look: a number for all that is shown.  Four times a
+ * second it is made all the same, and if it is another one, this way is not to be trusted for a while.
+ */
+enum { PROOF = 15 };
+
+bool macvdi_proof;
+static int alike, distrust, distrusted = 60, proof = PROOF;     /* SPRINT_PROOF=1: each time, for tests */
+
+void macvdi_proved(bool other)
+{
+	if (other)
+	{
+		if (proof == 1)
+		{
+			static int n;
+
+			fprintf(stderr, "the picture had changed all the same (%d)\n", ++n);
+			return;
+		}
+		distrust = distrusted;
+		if (distrusted < 3600)
+			distrusted *= 2;
+	}
+}
+
+static bool nothing_new(void)
+{
+	static uint64_t last;
+	uint64_t n = 1;
+	const uint8_t *p;
+	bool same;
+
+	if (distrust > 0)
+		distrust--;
+	p = show.planes ? memory(show.base, (int64_t)show.width * show.planes / 8 * show.height) : NULL;
+	if (!p || distrust || in_window || gpu_check || spread_on() || spread_panel() || slide_on() || stacked()
+	    || drag.moving || drag.behind || (!mouse.on && mouse.off < 200) || small_there(show.base))
+	{
+		last = 0;
+		return false;
+	}
+	n = sum_of(&show, sizeof(show), n);
+	n = sum_of(&dots, sizeof(dots), n ^ colour);
+	n = sum_of(&mouse, sizeof(mouse), n);
+	n = sum_of(p, (size_t)show.width * show.planes / 8 * show.height, n);
+	if (show.planes == 32 && !layer_sum(show.base, &n))
+	{
+		last = 0;
+		return false;
+	}
+	n |= 1;
+	same = n == last;
+	last = n;
+	return same;
+}
+
 bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
 {
 	/*
@@ -1528,6 +1592,27 @@ bool macvdi_picture(uint32_t **pixels, int *width, int *height, int *scale)
 		*scale = last.scale;
 		macvdi_same = true;
 		return true;
+	}
+	macvdi_proof = false;
+	if (!nothing_new())
+		alike = 0;
+	else if (last.pixels && last.base == show.base)
+	{
+		static bool begun;
+
+		if (!begun && getenv("SPRINT_PROOF"))
+			proof = 1;
+		begun = true;
+		if (++alike % proof)
+		{
+			*pixels = last.pixels;
+			*width = last.w;
+			*height = last.h;
+			*scale = last.scale;
+			macvdi_same = true;
+			return true;
+		}
+		macvdi_proof = true;
 	}
 	last.pixels = NULL;
 	macvdi_same = false;

@@ -252,6 +252,33 @@ char *clip_changed(const char *drive)
 	return r;
 }
 
+/* ---- a program wants to paste ---- */
+
+static void (*ask)(void);
+
+void clip_ask(void (*want)(void))
+{
+	ask = want;
+}
+
+void SprintHost_Opens(const char *name)
+{
+	size_t n = strlen(name);
+
+	if (ask && n > 18 && !strcasecmp(name + n - 18, "/CLIPBRD/SCRAP.TXT"))
+		ask();
+}
+
+bool clip_waiting(const char *drive)
+{
+	char folder[1024], path[1300];
+	struct stat st;
+
+	find(drive, "CLIPBRD", folder, sizeof(folder));
+	find(folder, "SCRAP.TXT", path, sizeof(path));
+	return !stat(path, &st) && (st.st_mtime != seen.time || st.st_size != seen.size || st.st_ino != seen.file);
+}
+
 /* ---- as keys ---- */
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;

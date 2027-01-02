@@ -16,6 +16,11 @@ bool clip_put(const char *drive, const char *text);
  * second; free() it */
 char *clip_changed(const char *drive);
 
+/* a program opens SCRAP.TXT to read it: 'want' can put something newer there first.  It is called by the machine's thread */
+void clip_ask(void (*want)(void));
+/* has a program put text there that clip_changed() has not told yet? */
+bool clip_waiting(const char *drive);
+
 /* the same characters, as if somebody had typed them: for any program */
 void clip_type(const char *text);
 bool clip_native(uint32_t what, uint32_t number, uint32_t *ret);

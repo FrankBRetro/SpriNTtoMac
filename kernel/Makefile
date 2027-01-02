@@ -31,7 +31,7 @@ KCFLAGS := -m68030 -O2 -fomit-frame-pointer -ffreestanding -fno-builtin \
            -fno-strict-aliasing -Wall -Wno-unused-parameter
 KASM    := start entry switch romtrap xcall
 KC      := clock main proc sched lock exec signal mem kmalloc file pipe con \
-           dos bios cnf cookie mmu rom util kprintf procfs kernfs xfs shm smp net audio
+           dos bios cnf cookie mmu rom util kprintf procfs kernfs xfs shm smp net native audio
 KOBJS   := $(addsuffix .o,$(KASM) fpu $(KC))
 
 sprint.prg: $(KOBJS)

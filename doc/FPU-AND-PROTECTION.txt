@@ -71,4 +71,16 @@ WHERE WE ARE
 - kernel/tests/protest.c: each kind of access, with what is expected
 - result: the system, 28 of our programs and 9 demos start and draw without a fault (not used for longer yet).  One was found in all programs made
   with SpIDE: shel_envrn() gave them a pointer into the AES's own memory.  That is readable now
-To do: programs from other people; buffers in system calls; then the maps for the JIT (3), and faults for real (6).
+2 January 2027: 33 well-known programs from other people, on the normal desktop, each started, with its dialogs answered,
+typed into and clicked at six places; one instruction at a time in the log.
+- 28 without a fault, among them 1st Word Plus, Calamus, Degas Elite, Protext, Script 3, GFA Desk, Kobold (two versions),
+  LDW Power, Gemini, Mupfel, Everest, Pure C, Campus, Flash.  Some of them end early with a message of their own (STAD, Cubase, Juggler),
+  as without the log, so those say little
+- 5 with faults, and no false alarm among those looked at:
+    Notator      its second program, Creator, works in the memory of the first one: needs "global", a case for MEMPROT.LST
+    GFA-ASM      writes into the VDI arrays that Line-A points to, and those are the AES's then
+    GFA Basic 3  draws its cursor into a screen of 32000 bytes, on a screen with 4096 bytes a line: behind its memory
+    VanTerm      addresses with something in the upper 8 bits, for a 68000
+    UniTerm      reads behind its memory (not looked at any closer)
+  With faults for real these five would end.  In a small workspace with an ST's screen GFA Basic has no reason to do it
+To do: buffers in system calls; then the maps for the JIT (3), and faults for real (6).

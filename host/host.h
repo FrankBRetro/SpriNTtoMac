@@ -68,10 +68,11 @@ void host_disk(int drive, const char *path);
 bool host_disk_new(const char *path, int sectors, int sides);
 /* the arrow keys and Alternate are the joystick in port 1 */
 void host_joystick_keys(bool on);
-/* a real one: port 1, or 0 where the mouse is; left 1, right 2, up 4, down 8, fire 16. For the
-   machine and for the Ataris in its windows.  From any thread */
+/* a real one: port 1, or 0 where the mouse is; left 1, right 2, up 4, down 8, fire 16. From any thread */
 void host_stick(int port, unsigned state);
 const char *host_setting(const char *name);
+/* may programs for this computer's own processor run?  As the setting native=1; from any thread */
+void host_native(bool on);
 
 /* sound: fills n stereo samples, silence where there is none */
 void host_sound(int16_t *out, int n);

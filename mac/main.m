@@ -26,7 +26,6 @@ static NSString *log_file(void)
 #include "clip.h"
 #include "files.h"
 #include "smp.h"
-#include "guest.h"
 #import "settings.h"
 #import "pad.h"
 #include "keys.h"
@@ -641,9 +640,11 @@ static bool key_is_down(int st)
 	NSTimer *timer;
 	int ticks;
 	NSInteger fastram;              /* MB, from the next start */
+	NSInteger text_seen;                    /* the clipboard, when GEM's had the same text */
 	NSInteger files_own, files_read;        /* the clipboard, when our desktop has put files there; when we have looked */
 	NSArray<NSURL *> *files_there;
 	NSString *drive;                /* where drive C is */
+	NSString *called;               /* in the window's title */
 	NSString *disk[2];              /* the images in A and B, or nil */
 	NSInteger cpus;                 /* the same */
 	NSString *screen;               /* 1024x768x32, from the next start */
@@ -1022,7 +1023,7 @@ static NSArray<NSString *> *disk_types(void)
 			[s addObject:t];
 	}
 	/* what was chosen in the menu comes after what is in the file */
-	for (NSString *k in @[ @"fastram", @"screen", @"cpus" ])
+	for (NSString *k in @[ @"fastram", @"screen", @"cpus", @"native" ])
 	{
 		NSString *v = [NSUserDefaults.standardUserDefaults stringForKey:k];
 
@@ -1166,6 +1167,7 @@ static NSArray<NSString *> *disk_types(void)
 	mac_midi_menu(r);
 	i = [self add:m title:@"MIDI" action:NULL key:@""];
 	i.submenu = r;
+	[self add:m title:@"Allow Programs for the Mac’s Processor" action:@selector(allowNative:) key:@""];
 	[m addItem:NSMenuItem.separatorItem];
 	[self add:m title:@"Pause" action:@selector(pauseMachine:) key:@"p"];
 	[self add:m title:@"End the Program That Hangs" action:@selector(stopProgram:) key:@"."];
@@ -1217,7 +1219,10 @@ static NSArray<NSString *> *disk_types(void)
 	                    | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
 	          backing:NSBackingStoreBuffered defer:NO];
 	window.releasedWhenClosed = NO;
-	window.title = @"SpriNTtoMac";
+	/* -drivename "test drive", from run-test.sh: two of them can be on the screen */
+	called = [NSUserDefaults.standardUserDefaults stringForKey:@"drivename"];
+	called = called.length ? [NSString stringWithFormat:@"SpriNTtoMac (%@)", called] : @"SpriNTtoMac";
+	window.title = called;
 	/* -gpu 0: without it */
 	if (![NSUserDefaults.standardUserDefaults objectForKey:@"gpu"] || [NSUserDefaults.standardUserDefaults boolForKey:@"gpu"])
 		metal_start(NSBundle.mainBundle.resourcePath);
@@ -1234,7 +1239,8 @@ static NSArray<NSString *> *disk_types(void)
 	mac_sound_start();
 	mac_midi_start();
 	[self startJoysticks];
-	files_own = files_read = -1;
+	files_own = files_read = text_seen = -1;
+	clip_ask(program_pastes);
 	timer = [NSTimer timerWithTimeInterval:1.0 / 120 target:self selector:@selector(tick:)
 	         userInfo:nil repeats:YES];
 	[NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
@@ -1273,7 +1279,7 @@ static NSArray<NSString *> *disk_types(void)
 		double fps, busy;
 
 		host_speed(&fps, &busy);
-		window.title = [NSString stringWithFormat:@"SpriNTtoMac  %d×%d  %.0f Hz  %.0f%%%@%@",
+		window.title = [NSString stringWithFormat:@"%@  %d×%d  %.0f Hz  %.0f%%%@%@", called,
 		                view.width, view.height, fps, busy * 100,
 		                paused ? @"  paused" : @"", view.captured ? @"  ⌘M frees the mouse" : @""];
 	}
@@ -1400,6 +1406,37 @@ static NSArray<NSString *> *disk_types(void)
 	files_own = b.changeCount;
 }
 
+/*
+ * A program of the machine pastes by itself, with its menu or a key of its own: GEM's clipboard must have what was copied
+ * on the Mac last.  Only now, as macOS may ask the user whenever somebody looks.  The machine's thread waits for it
+ */
+static void program_pastes(void)
+{
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[(App *)NSApp.delegate newText];
+		dispatch_semaphore_signal(done);
+	});
+	dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+}
+
+- (void)newText
+{
+	NSPasteboard *b = NSPasteboard.generalPasteboard;
+	const char *drive = [self driveFolder].fileSystemRepresentation;
+	NSString *t;
+
+	if (b.changeCount == text_seen || b.changeCount == files_own || clip_waiting(drive))
+		return;
+	text_seen = b.changeCount;
+	if (![b.types containsObject:NSPasteboardTypeString] || [b.types containsObject:NSPasteboardTypeFileURL])
+		return;
+	t = [b stringForType:NSPasteboardTypeString];
+	if (t.length)
+		clip_put(drive, t.UTF8String);
+}
+
 /* the Mac's text to GEM's clipboard, and Control-V for the program */
 - (void)pasteText:(id)s
 {
@@ -1416,6 +1453,7 @@ static NSArray<NSString *> *disk_types(void)
 		NSBeep();
 		return;
 	}
+	text_seen = NSPasteboard.generalPasteboard.changeCount;
 	host_keys_up();
 	host_key(0x1d, true);
 	host_key(0x2f, true);
@@ -1448,6 +1486,7 @@ static NSArray<NSString *> *disk_types(void)
 		return;
 	[NSPasteboard.generalPasteboard clearContents];
 	[NSPasteboard.generalPasteboard setString:n forType:NSPasteboardTypeString];
+	text_seen = NSPasteboard.generalPasteboard.changeCount;
 }
 
 - (void)smallToggle:(id)s { (void)s; host_small_toggle(); }
@@ -1510,6 +1549,29 @@ static NSArray<NSString *> *disk_types(void)
 		pad_use(use);
 	});
 	pad_start();
+}
+
+/* native programs (host/native.c): off until the user wants them */
+- (void)allowNative:(id)sender
+{
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	BOOL on = ![d boolForKey:@"native"];
+
+	(void)sender;
+	if (on)
+	{
+		NSAlert *a = [NSAlert new];
+
+		a.messageText = @"Allow programs for the Mac’s own processor?";
+		a.informativeText = @"They are much faster than programs for the 68030. But they run on the Mac itself, not inside SpriNTtoMac, "
+			@"and can do all that you can do there. Only start those that you trust.";
+		[a addButtonWithTitle:@"Allow"];
+		[a addButtonWithTitle:@"Cancel"];
+		if ([a runModal] != NSAlertFirstButtonReturn)
+			return;
+	}
+	[d setObject:on ? @"1" : @"0" forKey:@"native"];
+	host_native(on);
 }
 
 - (void)settings:(id)sender
@@ -1624,6 +1686,8 @@ static NSArray<NSString *> *disk_types(void)
 		i.state = [self bits] ? NSControlStateValueOff : NSControlStateValueOn;
 	if (i.action == @selector(colourText:))
 		i.state = [NSUserDefaults.standardUserDefaults boolForKey:@"greytext"] ? NSControlStateValueOff : NSControlStateValueOn;
+	if (i.action == @selector(allowNative:))
+		i.state = [NSUserDefaults.standardUserDefaults boolForKey:@"native"] ? NSControlStateValueOn : NSControlStateValueOff;
 	if (i.action == @selector(captureMouse:))
 		i.state = view.captured ? NSControlStateValueOn : NSControlStateValueOff;
 	return YES;
@@ -1683,8 +1747,7 @@ static void start_log(void)
 
 int main(int argc, const char **argv)
 {
-	smp_main(argc, argv);           /* another processor does not come back, */
-	guest_main(argc, argv);         /* nor does an Atari in a window */
+	smp_main(argc, argv);           /* another processor does not come back */
 	@autoreleasepool
 	{
 		start_log();

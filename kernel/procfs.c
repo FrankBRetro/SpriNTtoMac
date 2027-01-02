@@ -109,7 +109,7 @@ short procfs_entry(short *cursor, char *name, uchar *attr, long *size)
     }
     proc_fname(p, name);
     *attr = (uchar)proc_attr(p);
-    *size = p->tk->memused;
+    *size = mem_of(p);
     spl(sr);
     return 1;
 }
@@ -140,9 +140,9 @@ void procfs_xattr(struct proc *p, struct xattr *x)
     x->nlink = 1;
     x->uid = p->uid;
     x->gid = p->gid;
-    x->size = p->tk->memused;
+    x->size = mem_of(p);
     x->blksize = 1;
-    x->nblocks = p->tk->memused;
+    x->nblocks = mem_of(p);
     /* CPU seconds, encoded as a DOS time (2 s units) */
     x->mtime = x->atime = x->ctime = (short)(((t / 3600) << 11) |
                                              (((t / 60) % 60) << 5) |

@@ -44,6 +44,7 @@
 #include "smp.h"
 #include "usage.h"
 #include "gemdos.h"
+#include "native.h"
 #include "../kernel/shared.h"
 
 extern char **environ;
@@ -86,6 +87,7 @@ typedef struct
 	atomic_uint code;               /* counts the times that code may have changed ... */
 	struct { uint32_t at, n; } part[PARTS];         /* ... and where.  n is 0: anywhere */
 	atomic_int share;               /* they may do system calls: this is true */
+	uint32_t trap1;                 /* the kernel's own; if a program has put itself before it, it wants to see all calls */
 	uint32_t at[SH_MOST];
 	atomic_uint searches;
 	atomic_uint put, got;           /* FIFOs of the kernel that have changed */
@@ -177,6 +179,12 @@ uint8_t *SprintHost_Memory(void)
 	else
 		shared = p, SprintHost_Lock = &shared->lock, usage = &shared->usage;
 	return base;
+}
+
+int SprintHost_MemoryFile(uint64_t *size)
+{
+	*size = ram;
+	return shared ? memory_fd : -1;
 }
 
 /* ---- the first processor's side ------------------------------------------ */
@@ -304,7 +312,7 @@ static void start_all(void)
 	close(done_pipe[1]);
 }
 
-static bool busy(void)
+static bool others_busy(void)
 {
 	int i;
 
@@ -312,6 +320,11 @@ static bool busy(void)
 		if (atomic_load_explicit(&shared->cpu[i].state, memory_order_relaxed) == RUNNING)
 			return true;
 	return false;
+}
+
+static bool busy(void)
+{
+	return others_busy() || native_busy();
 }
 
 /* has a program come back since the last time? wait: up to 0.1 ms for one */
@@ -325,19 +338,35 @@ bool SprintHost_Poll(bool wait)
 	if (!started || !others)
 		return false;
 	d = atomic_load_explicit(&shared->done, memory_order_acquire);
+	if (native_changed())
+	{
+		native_quiet();
+		seen = d;
+		return true;
+	}
 	if (d == seen && wait && busy())
 	{
 		atomic_store(&shared->first_waits, 1);
 		if (atomic_load(&shared->done) == seen)
 		{
+			if (!others_busy())     /* a native program rings when it wants something */
+				t.tv_usec = 1000;
 			FD_ZERO(&f);
 			FD_SET(done_pipe[0], &f);
-			select(done_pipe[0] + 1, &f, NULL, NULL, &t);
+			if (native_bell() >= 0)
+				FD_SET(native_bell(), &f);
+			select((done_pipe[0] > native_bell() ? done_pipe[0] : native_bell()) + 1, &f, NULL, NULL, &t);
 		}
 		atomic_store(&shared->first_waits, 0);
 		while (read(done_pipe[0], c, sizeof(c)) > 0)
 			;
 		d = atomic_load(&shared->done);
+		if (native_changed())
+		{
+			native_quiet();
+			seen = d;
+			return true;
+		}
 	}
 	if (d == seen)
 		return false;
@@ -889,6 +918,7 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 	*ret = 0;
 	if (what == SMP_COUNT)
 	{
+		native_forget();
 		start_all();
 		smp_stop();
 		SprintHost_OthersBusy = started && others > 0 ? busy : NULL;
@@ -914,6 +944,7 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 		}
 		for (i = 0; *ret && i < SH_MOST; i++)
 			shared->at[i] = STMemory_ReadLong(arg + 4 * i);
+		shared->trap1 = STMemory_ReadLong(0x84);
 		atomic_store(&shared->share, *ret);
 		if (getenv("SPRINT_PROFILE"))
 			prof_begin(), fprintf(stderr, "PROFILE curproc is at %x\n", STMemory_ReadLong(arg));
@@ -1496,7 +1527,7 @@ static bool do_call(CPU *c)
 	int call, h, what;
 	bool ok = true;
 
-	if (!atomic_load(&shared->share) || !in_ram(a, 16) || (int16_t)get2(AT(DEBUG)) >= 3)
+	if (!atomic_load(&shared->share) || get4(0x84) != shared->trap1 || !in_ram(a, 16) || (int16_t)get2(AT(DEBUG)) >= 3)
 		return false;
 	call = get2(a) & 0xffff;
 	p = c->proc;
@@ -1651,6 +1682,16 @@ static bool do_call(CPU *c)
 	atomic_fetch_add_explicit(ok ? &c->calls : &c->back, 1, memory_order_relaxed);
 	if (!ok)
 		return false;
+	if ((call == 0x3f || call == 0x40) && (int32_t)ret > 0)
+	{                                                               /* struct iocount in the kernel's sprint.h */
+		f = tk + AT(IO) + (call == 0x40 ? 8 : 0);
+		old = get4(f + 4);
+		put4(f + 4, old + ret);
+		if (old + ret < old)
+			put4(f, get4(f) + 1);
+		f = tk + AT(IO) + (call == 0x40 ? 36 : 32);
+		put4(f, get4(f) + 1);
+	}
 	u->reg[0] = ret;
 	u->pc += 2;
 	u->exception = 0;

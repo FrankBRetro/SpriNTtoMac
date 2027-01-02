@@ -556,7 +556,7 @@ static long nul_ioctl(struct fdesc *f, short c, void *a)
 }
 static long nul_close(struct fdesc *f, short pid) { (void)f; (void)pid; return 0; }
 static long nul_select(struct fdesc *f, short m) { (void)f; (void)m; return 1; }
-static struct devops nul_ops = {
+struct devops nul_ops = {
     "null", nul_read, nul_write, nul_lseek, nul_ioctl, nul_close,
     nul_select, NULL, 0
 };
@@ -766,6 +766,7 @@ static long open_common(const char *name, short mode, short create, short attr)
         f = abs[6] ? dev_by_name(abs + 7) : NULL;
         if (!f && abs[6]) {
             r = !kstricmp(abs + 7, "AUDIO") ? au_dev_open(&f)
+              : !kstricmp(abs + 7, "NATIVE") ? nv_dev_open(&f)
               : kstricmp(abs + 7, "SOCKET") ? xfs_dev_open(abs + 7, mode, &f)   /* from an .XDD */
                                               : net_dev_open(&f);
             if (r < 0)
@@ -907,6 +908,85 @@ long f_close(short h)
     return E_OK;
 }
 
+/*
+ * What a process has open, as text for U:\KERN\<pid>\fd (lsof): "exe", "cwd" or the
+ * handle, r, w or u (both), what it is, and its name.  Nothing is kept for this: the
+ * names are those that file_in_use() needs.  Each line is copied with interrupts off,
+ * as the process may close the file or end meanwhile.  Without buf: how much it can be.
+ */
+long fd_list(short pid, char *buf, long max)
+{
+    static const char *const devs[] = { "U:\\DEV\\PRN", "U:\\DEV\\AUX", "U:\\DEV\\CON", "U:\\DEV\\MIDI" };
+    char name[PATH_MAX + 8], line[PATH_MAX + 32];
+    const char *what;
+    struct proc *p;
+    struct fdesc *f;
+    long n = 0, l;
+    short i, m, dev;
+    ushort sr;
+
+    if (!buf)
+        return (long)(NHANDLES + 2) * (PATH_MAX + 32);
+    for (i = -2; i < NHANDLES; i++) {
+        name[0] = 0;
+        what = NULL;
+        m = 0;
+        sr = spl7();
+        p = pid2proc(pid);
+        if (!p || p->state == S_ZOMBIE) {
+            spl(sr);
+            break;
+        }
+        if (i == -2) {
+            what = "file";
+            kstrcpy(name, p->fname);
+        } else if (i == -1) {
+            what = "dir";
+            name[0] = 'A' + p->tk->curdrv;
+            name[1] = ':';
+            kstrcpy(name + 2, p->tk->cwd[p->tk->curdrv] ? p->tk->cwd[p->tk->curdrv] : "\\");
+        } else if ((f = p->tk->fd[i]) != NULL) {
+            m = f->flags & O_ACCMODE;
+            what = f->ops->name;
+            if (f->name) {
+                what = "file";
+                kstrcpy(name, f->name);
+            } else if (f->ops == &con_ops) {
+                what = "dev";
+                dev = (short)(long)f->data;
+                kstrcpy(name, dev >= 0 && dev < 4 ? devs[dev] : "U:\\DEV");
+            } else if (f->ops == &nul_ops) {
+                what = "dev";
+                kstrcpy(name, "U:\\DEV\\NULL");
+            } else if (!kstrcmp(what, "native")) {
+                what = "dev";
+                kstrcpy(name, "U:\\DEV\\NATIVE");
+            } else if (!kstrcmp(what, "pipe"))
+                pipe_name(f, name);
+            else if (!kstrcmp(what, "shm"))
+                shm_name(f, name);
+            else if (!kstrcmp(what, "procfs"))
+                kstrcpy(name, "U:\\PROC");
+            else if (!kstrcmp(what, "kernfs"))
+                kstrcpy(name, "U:\\KERN");
+        }
+        spl(sr);
+        if (!what || (i == -2 && !name[0]))
+            continue;
+        if (i < 0)
+            ksprintf(line, "%s r %s %s\n", i == -2 ? "exe" : "cwd", what, name);
+        else
+            ksprintf(line, "%d %c %s %s\n", i + MIN_HANDLE,
+                     m == O_RDONLY ? 'r' : m == O_WRONLY ? 'w' : 'u', what, name);
+        l = kstrlen(line);
+        if (n + l > max)
+            break;
+        kmemcpy(buf + n, line, l);
+        n += l;
+    }
+    return n;
+}
+
 /* kernel internal: open a file through the ROM, return the ROM handle */
 long tos_kopen(const char *abs, short mode)
 {
@@ -935,6 +1015,10 @@ long f_read(short h, long n, char *buf)
     r = f->ops->read(f, buf, n);
     if (f->ops->needs_lock)
         kunlock();
+    if (r > 0) {
+        count_up(&curproc->tk->io.rd, r);
+        curproc->tk->io.reads++;
+    }
     return r;
 }
 
@@ -954,6 +1038,8 @@ long f_write(short h, long n, const char *buf)
 
         curproc->did = 0;
         r = did < n ? f->ops->write(f, buf + did, n - did) : 0;
+        count_up(&curproc->tk->io.wr, r < 0 ? did : did + r);
+        curproc->tk->io.writes++;
         return r < 0 ? did : did + r;
     }
     if (f->ops->needs_lock)
@@ -961,6 +1047,10 @@ long f_write(short h, long n, const char *buf)
     r = f->ops->write(f, buf, n);
     if (f->ops->needs_lock)
         kunlock();
+    if (r > 0) {
+        count_up(&curproc->tk->io.wr, r);
+        curproc->tk->io.writes++;
+    }
     return r;
 }
 
