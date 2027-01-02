@@ -88,6 +88,12 @@ uint32_t layer_shape(uint32_t op);
 bool layer_screen(uint32_t addr, uint32_t *base, int *width, int *height);
 /* everything above the screen itself, into a picture of 0xffRRGGBB */
 void layer_compose(uint32_t base, uint32_t *out, int width, int height);
+/*
+ * Would layer_compose() make the same picture again?  *sum gets a number for all that it shows; false: something
+ * moves by itself, so it would not.  What is missing in that number: the finer letters' own pixels
+ */
+bool layer_sum(uint32_t base, uint64_t *sum);
+uint64_t sum_of(const void *p, size_t n, uint64_t seed);        /* quick: for large pieces of memory */
 const LAYER *layer_window(uint32_t base, int id);
 /* the windows, the lowest first; NULL: no more.  And: layer_compose() leaves them out */
 const LAYER *layer_nth(uint32_t base, int i);

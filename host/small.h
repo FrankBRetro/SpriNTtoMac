@@ -21,6 +21,7 @@ extern bool small_same;
 uint32_t *small_picture(const uint32_t *p, int w, int h, int pitch, uint32_t base, int *width, int *height, int *scale);
 /* the ones that are not in front, as they were left: above the desktop 'd' of the large
  * one, below its windows */
+bool small_there(uint32_t base);         /* is there one of them on that screen? */
 void small_under(uint32_t *d, int width, int height, uint32_t base);
 void small_fresh(void);
 

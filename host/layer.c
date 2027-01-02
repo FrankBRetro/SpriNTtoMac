@@ -1101,7 +1101,9 @@ static uint32_t behind(const uint32_t *a)
 	return 1;
 }
 
-bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
+static unsigned told;                           /* counts what the AES and programs have said about windows */
+
+static bool native(uint32_t what, uint32_t stack, uint32_t *ret)
 {
 	uint32_t a[6];
 	SCREEN *s;
@@ -1274,6 +1276,15 @@ bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
 		}
 		break;
 	}
+	return true;
+}
+
+bool layer_native(uint32_t what, uint32_t stack, uint32_t *ret)
+{
+	if (!native(what, stack, ret))
+		return false;
+	if (what != MV_GPU && what != MV_RUNNING && what != MV_LAYERS && what != MV_BEHIND)
+		told++;
 	return true;
 }
 
@@ -3964,6 +3975,75 @@ static void compare(const char *what, const uint32_t *a, const uint32_t *b, int 
 		fprintf(stderr, "gpu: %d pictures the same, %d not\n", good, bad);
 }
 
+uint64_t sum_of(const void *p, size_t n, uint64_t seed)
+{
+	static const uint64_t k = 0x9e3779b97f4a7c15u;
+	uint64_t a[4] = { seed, seed ^ 0x243f6a8885a308d3u, seed + k, ~seed }, v[4], last = 0;
+	const uint8_t *b = p;
+	int i;
+
+	for (; n >= 32; n -= 32, b += 32)
+	{
+		memcpy(v, b, 32);
+		for (i = 0; i < 4; i++)
+			a[i] = ((a[i] ^ v[i]) * k) ^ (a[i] >> 29);
+	}
+	for (; n >= 8; n -= 8, b += 8)
+	{
+		memcpy(v, b, 8);
+		a[0] = ((a[0] ^ v[0]) * k) ^ (a[0] >> 29);
+	}
+	memcpy(&last, b, n);
+	a[1] = (a[1] ^ last ^ n) * k;
+	for (i = 1; i < 4; i++)
+		a[0] = ((a[0] ^ a[i]) * k) ^ (a[0] >> 31);
+	return a[0];
+}
+
+static bool marked;                             /* the last picture had places for a live one */
+
+static uint64_t layer_one(const LAYER *l, uint64_t n)
+{
+	return l->p && l->bw > 0 && l->h > 0 ? sum_of(l->p, (size_t)l->bw * (l->h < l->bh ? l->h : l->bh) * 4, n) : n;
+}
+
+bool layer_sum(uint32_t base, uint64_t *sum)
+{
+	const SCREEN *s = find(base);
+	uint64_t n = *sum;
+	int i, k;
+
+	if (marked)
+		return false;
+	for (i = 0; i < RINGED; i++)
+		for (k = 0; ringed[i].base == base && k < ringed[i].n; k++)
+			if (ringed[i].t[k] != STILL)
+				return false;
+	n = sum_of(&told, sizeof(told), n);
+	for (i = 0; i < FLIES; i++)
+		if (flies[i].state && flies[i].base == base)
+			return false;
+	for (i = 0; i < WAVED; i++)
+		if (waves[i].base == base)
+			return false;
+	if (!s)
+		return true;
+	for (i = 0; i < s->n; i++)
+		if (s->l[i].moved || s->l[i].still > 0)
+			return false;
+	n = sum_of(s, sizeof(*s), n);
+	for (i = 0; i < s->n; i++)
+		n = layer_one(&s->l[i], n);
+	for (i = 0; i < s->overs; i++)
+		n = layer_one(&s->over[i], n);
+	if (s->stray_used)
+		n = layer_one(&s->stray, n);
+	if (s->lines_used)
+		n = layer_one(&s->lines, n);
+	*sum = n;
+	return true;
+}
+
 void layer_compose(uint32_t base, uint32_t *out, int width, int height)
 {
 	SCREEN *s = find(base);
@@ -3971,7 +4051,7 @@ void layer_compose(uint32_t base, uint32_t *out, int width, int height)
 
 	shown = base;
 	letters = 0;
-	by_gpu = false;
+	by_gpu = marked = false;
 	small_under(out, width, height, base);
 	if (!s)
 		return;
@@ -3991,6 +4071,7 @@ void layer_compose(uint32_t base, uint32_t *out, int width, int height)
 				live = out[i] >> 24 & 15;
 				break;
 			}
+		marked = live >= 0;
 		live_pic = live >= 0 ? live_background(live, width, height, &live_w, &live_h) : NULL;
 		if (!live_pic)
 			for (i = 0; i < n; i++)

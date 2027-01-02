@@ -632,6 +632,16 @@ void small_fresh(void)
 	}
 }
 
+bool small_there(uint32_t base)
+{
+	int i;
+
+	for (i = 0; i < MOST; i++)
+		if (list[i].number && list[i].p && (list[i].base == base || list[i].full || list[i].front))
+			return true;
+	return false;
+}
+
 void small_under(uint32_t *d, int width, int height, uint32_t base)
 {
 	int i;

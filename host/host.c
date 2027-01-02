@@ -300,6 +300,20 @@ bool host_own_picture(void)
 		return false;
 	if (!macvdi_small(&mach_w, &mach_h))
 		mach_w = mach_h = 0;
+	if (macvdi_proof && !macvdi_same)
+	{
+		pthread_mutex_lock(&lock);
+		if (latest && w == pic_w && h == pic_h)
+		{
+			size_t i, n = (size_t)w * h;
+
+			for (i = 0; i < n && !((latest[i] ^ p[i]) & 0xffffff); i++)
+				;
+			macvdi_same = i == n;
+			macvdi_proved(!macvdi_same);
+		}
+		pthread_mutex_unlock(&lock);
+	}
 	if (!macvdi_same || slide_on() || w != pic_w || h != pic_h)
 		video(p, (unsigned)w, (unsigned)h, (size_t)w * 4);
 	else
