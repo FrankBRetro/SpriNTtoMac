@@ -171,7 +171,7 @@ static void tree_back(OBJECT *t, const uint8_t *m)
 static OBJECT *menu;                    /* the one that the AES has, and its copy */
 static uint8_t *menu_at;
 
-enum { NONE, WORDS_IN, MESSAGE, TEXT_IN, TREE, PATH };
+enum { NONE, WORDS_IN, MESSAGE, TEXT_IN, TREE, PATH, REPLY };
 
 static int kind_of(int op, int k)
 {
@@ -197,9 +197,15 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 	uint32_t a[4] = { 0, 0, 0, 0 };
 	size_t want = 1000, bytes = 0;
 
+	int kinds[4], answer = 0;
+
 	(void)addrout;
 	if (na > 4)
 		na = 4;
+	for (k = 0; k < na; k++)
+		kinds[k] = kind_of(op, k);
+	if (op == 121 && in[0] == 0x57 && in[1] == 20 && na > 1 && addr[1])    /* to the AES itself: it answers in the second text, which begins with its size */
+		kinds[1] = REPLY;
 	if (!glob && !(glob = Malloc(32)))
 		return 0;
 	if (op == 105 && na)                    /* a title, or a list of eight words each: both stay with the window */
@@ -229,8 +235,9 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 		tree_to(menu_at, menu);
 	}
 	for (k = 0; k < na; k++)
-		switch (addr[k] && !a[k] ? kind_of(op, k) : NONE)
+		switch (addr[k] && !a[k] ? kinds[k] : NONE)
 		{
+		case REPLY:     answer = *(int32_t *)addr[k]; want += (size_t)answer + 8; break;
 		case WORDS_IN:  bytes = (size_t)in[1]; want += bytes; break;
 		case MESSAGE:   want += 20; break;
 		case TEXT_IN:   want += strlen(addr[k]) + 8; break;
@@ -243,8 +250,12 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 	{
 		if (!addr[k] || a[k])
 			continue;
-		switch (kind_of(op, k))
+		switch (kinds[k])
 		{
+		case REPLY:
+			data[k] = nv_room((size_t)answer + 4);
+			nv_l(data[k], (uint32_t)answer);
+			break;
 		case WORDS_IN:
 			data[k] = nv_room(bytes + 2);
 			for (i = 0; i < (int)bytes / 2; i++)
@@ -307,8 +318,12 @@ static int aes(short *c, short *global, const short *in, short *out, void **addr
 	for (i = 0; i < nout && i < 34; i++)
 		out[i] = nv_gw(o0 + 2 * i);
 	for (k = 0; k < na; k++)
-		switch (addr[k] ? kind_of(op, k) : NONE)
+		switch (addr[k] ? kinds[k] : NONE)
 		{
+		case REPLY:
+			data[k][answer - 1] = 0;
+			strcpy(addr[k], (char *)data[k]);
+			break;
 		case MESSAGE:
 			for (i = 0; i < 8; i++)
 				((short *)addr[k])[i] = nv_gw(data[k] + 2 * i);
@@ -500,7 +515,7 @@ static int vdi(short *c, const short *in, const short *pts, short *out, short *p
 		c[2] = nv_gw(ct + 4);
 		c[4] = nv_gw(ct + 8);
 		c[6] = nv_gw(ct + 12);
-		n = c[4] > 132 || op == 130 ? 132 : c[4] < 5 ? 5 : c[4];
+		n = op == 102 && c[5] == 1 ? 272 : c[4] > 132 || op == 130 ? 132 : c[4] < 5 ? 5 : c[4];
 		for (i = 0; i < n; i++)
 			out[i] = nv_gw(i1 + 2 * i);
 		n = c[2] > 12 ? 12 : c[2] < 5 ? 5 : c[2];
@@ -508,6 +523,43 @@ static int vdi(short *c, const short *in, const short *pts, short *out, short *p
 			ptsout[i] = nv_gw(p1 + 2 * i);
 		if (raster && to)
 			memcpy(t->addr, to, size_of(t));
+	}
+	nv_done();
+	return c[6];
+}
+
+/* v_opnbm(): the MFDB goes along, and comes back with the address of a bitmap that the VDI has made */
+static int bitmap(short *c, const short *in, short *out, short *ptsout)
+{
+	MFDB *f = (MFDB *)_gem_fdb[0];
+	uint8_t *m, *pb, *ct, *i0, *i1, *p1, *b, d[8];
+	uint32_t a = f->addr ? nv_addr(f->addr) : 0;
+	int i;
+
+	nv_begin(1200);
+	m = nv_room(1100);
+	memset(m, 0, 1100);
+	pb = m; ct = m + 20; b = ct + 30; i0 = b + 20; i1 = i0 + 60; p1 = i1 + 800;
+	nv_l(b, a); nv_w(b + 4, f->w); nv_w(b + 6, f->h); nv_w(b + 8, f->wdwidth); nv_w(b + 10, f->stand); nv_w(b + 12, f->nplanes);
+	nv_w(ct, 100); nv_w(ct + 6, c[3]); nv_w(ct + 10, 1); nv_w(ct + 12, c[6]);
+	nv_l(ct + 14, nv_addr(b));
+	for (i = 0; i < c[3]; i++)
+		nv_w(i0 + 2 * i, in[i]);
+	nv_l(pb, nv_addr(ct)); nv_l(pb + 4, nv_addr(i0)); nv_l(pb + 8, nv_addr(p1)); nv_l(pb + 12, nv_addr(i1)); nv_l(pb + 16, nv_addr(p1));
+	nv_l(d, 115);
+	nv_l(d + 4, nv_addr(pb));
+	nv_send(nv_add(2, d, 8));
+	c[6] = nv_gw(ct + 12);
+	for (i = 0; i < 45; i++)
+		out[i] = nv_gw(i1 + 2 * i);
+	for (i = 0; i < 12; i++)
+		ptsout[i] = nv_gw(p1 + 2 * i);
+	if (c[6])
+	{
+		f->addr = nv_ptr(nv_gl(b));
+		f->w = nv_gw(b + 4); f->h = nv_gw(b + 6); f->wdwidth = nv_gw(b + 8); f->stand = nv_gw(b + 10); f->nplanes = nv_gw(b + 12);
+		if (!a && f->addr)
+			nv_writable(f->addr, size_of(f), 1);
 	}
 	nv_done();
 	return c[6];
@@ -522,6 +574,8 @@ int gemtrap(void *block, int which)
 	dprintf(2, "%s %d n %d,%d\n", which == 200 ? "aes" : "vdi", ((short *)p[0])[0], ((short *)p[0])[1], ((short *)p[0])[3]);
 #endif
 
+	if (which != 200 && ((short *)p[0])[0] == 100 && ((short *)p[0])[5] == 1)
+		return bitmap(p[0], p[1], p[3], p[4]);
 	if (which != 200)
 		return vdi(p[0], p[1], p[2], p[3], p[4]);
 	r = ((short *)p[0])[0] == 25 ? multi(p[0], p[1], p[2], p[3], p[4], p[5]) : aes(p[0], p[1], p[2], p[3], p[4], p[5]);

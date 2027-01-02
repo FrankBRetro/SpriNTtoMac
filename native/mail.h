@@ -8,7 +8,7 @@
  * not look at it.  A letter is at NATIVE_LETTER, with the highest byte first, as the 68030 has it:
  *     long count                      how many calls
  *     and for each, from NATIVE_CALLS on:
- *     word trap, word bytes           1, 13, 14: GEMDOS, BIOS, XBIOS.  2: AES and VDI
+ *     word trap, word bytes           1, 13, 14: GEMDOS, BIOS, XBIOS.  2: AES and VDI.  3: nf_call(), 4: nf_id()
  *     long result                     what was in d0 afterwards
  *     char args[bytes]                what belongs on the stack; for trap 2: d0 and d1.  An even number
  * All addresses in there are the machine's.
@@ -40,6 +40,7 @@
 
 #define NATIVE_ARM64     1
 #define NATIVE_X64       2
+#define NATIVE_X86       3              /* with 32 bits */
 #if defined(__aarch64__) || defined(__arm64__)
 #define NATIVE_CPU       NATIVE_ARM64
 #else
@@ -49,7 +50,7 @@
 #define NATIVE_SYSTEM    1              /* a program for macOS */
 #else
 #define NATIVE_SYSTEM    2              /* for Linux */
-#endif
+#endif                                  /* 3: SpriNTtoDOS, whose labels are 0x302 and 0x303 */
 #define NATIVE_MACHINE   (NATIVE_SYSTEM << 8 | NATIVE_CPU)
 
 #ifndef __mc68000__

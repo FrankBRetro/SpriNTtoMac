@@ -30,7 +30,6 @@ long Tgetdate(void)                     { return nv_call(1, "w", 0x2a) & 0xffff;
 long Tgettime(void)                     { return nv_call(1, "w", 0x2c) & 0xffff; }
 long Setexc(int n, void *v)             { (void)n; (void)v; return 0; }
 void *Physbase(void)                    { return NULL; }
-void *Logbase(void)                     { return NULL; }
 long Getrez(void)                       { return 2; }
 long Keytbl(void)                       { return 0; }
 long Blitmode(int a)                    { (void)a; return 0; }
@@ -44,7 +43,8 @@ long Fforce(int s, int h)               { return nv_call(1, "www", 0x46, s, h); 
 long Finstat(int h)                     { return nv_call(1, "ww", 0x105, h); }
 long Prenice(int pid, int by)           { return nv_call(1, "www", 0x127, pid, by); }
 long Psetpgrp(int pid, int group)       { return nv_call(1, "www", 0x10e, pid, group); }
-long Psignal(int s, void (*f)(long))    { return f == (void (*)(long))0 || f == (void (*)(long))1 ? nv_call(1, "wwl", 0x112, s, (uint32_t)(uintptr_t)f) : -32; }
+/* the 68030 cannot call a function of ours: a signal that has one is ignored */
+long Psignal(int s, void (*f)(long))    { return nv_call(1, "wwl", 0x112, s, f ? 1u : 0u); }
 long _ticks200(void)                    { return (uint32_t)nv_long(nv_ptr(0x4ba)); }
 
 long Vsync(void)
@@ -165,6 +165,25 @@ long Fxattr(int link, const char *s, void *to)
 	return r;
 }
 
+/* ---- port.h's, for sources that were written for gemlib and MiNTLib --------------------------- */
+
+long bios_drives(void)                  { return nv_call(13, "w", 10); }
+long xbios_call(int number)             { (void)number; return 0; }
+
+long Getcookie(long cookie, long *value)
+{
+	const uint8_t *p = nv_ptr(nv_gl(nv_ptr(0x5a0)));
+
+	for (; p && nv_gl(p); p += 8)
+		if (nv_gl(p) == (uint32_t)cookie)
+		{
+			if (value)
+				*value = (int32_t)nv_gl(p + 4);
+			return 0;
+		}
+	return -1;
+}
+
 /* ---- Fsfirst() and Fsnext() ---------------------------------------------------------------- */
 
 static uint8_t *dta_there;              /* the machine's, for all: lib/dir.c and others take one after the other */
@@ -214,6 +233,23 @@ static long list(int what, LISTED *to, int most)
 	long r;
 	int i, k;
 
+	if (to && !what)                        /* the ticks of the processors, three numbers for each */
+	{
+		long *v = (long *)to;
+
+		nv_begin(12 * (size_t)most + 8);
+		m = nv_room(12 * (size_t)most);
+		memset(m, 0, 12 * (size_t)most);
+		nv_w(g, 0x1fe);
+		nv_w(g + 2, 0);
+		nv_l(g + 4, nv_addr(m));
+		nv_w(g + 8, most);
+		r = nv_send(nv_add(1, g, 10));
+		for (i = 0; i < 3 * most && i < 3 * r; i++)
+			v[i] = (int32_t)nv_gl(m + 4 * i);
+		nv_done();
+		return r;
+	}
 	if (!to || what != 1)
 		return nv_call(1, "wwlw", 0x1fe, what, 0u, most);
 	nv_begin(44 * (size_t)most + 8);
@@ -237,6 +273,80 @@ static long list(int what, LISTED *to, int most)
 	return r;
 }
 
+long Fpipe(short h[2]);
+
+/* structures of a terminal: n bytes, the first ones are no words */
+static long terminal(long h, void *of, long cmd, int bytes, int n)
+{
+	uint8_t g[10], *m, *b = of;
+	long r;
+	int i;
+
+	nv_begin(24);
+	m = nv_room(16);
+	memcpy(m, b, (size_t)n);
+	for (i = bytes; i < n; i += 2)
+		nv_w(m + i, *(short *)(b + i));
+	nv_w(g, 0x104);
+	nv_w(g + 2, (int)h);
+	nv_l(g + 4, nv_addr(m));
+	nv_w(g + 8, (int)cmd);
+	r = nv_send(nv_add(1, g, 10));
+	memcpy(b, m, (size_t)bytes);
+	for (i = bytes; i < n; i += 2)
+		*(short *)(b + i) = nv_gw(m + i);
+	nv_done();
+	return r;
+}
+
+static long fselect(int ms, long **v)
+{
+	uint8_t g[16], *m;
+	long r;
+	int i;
+
+	nv_begin(16);
+	m = nv_room(12);
+	nv_w(g, 285);
+	nv_w(g + 2, ms);
+	for (i = 0; i < 3; i++)
+	{
+		if (v[i])
+			nv_l(m + 4 * i, (uint32_t)*v[i]);
+		nv_l(g + 4 + 4 * i, v[i] ? nv_addr(m + 4 * i) : 0);
+	}
+	r = nv_send(nv_add(1, g, 16));
+	for (i = 0; i < 3; i++)
+		if (v[i])
+			*v[i] = (long)nv_gl(m + 4 * i);
+	nv_done();
+	return r;
+}
+
+/* While the 68030 waits in one call no other thread gets through: a long wait is many short ones */
+static long wait_for_files(int ms, long **v)
+{
+	long had[3] = { 0, 0, 0 }, r;
+	int i, done = 0, now;
+
+	if (!_nv_threads)
+		return fselect(ms, v);
+	for (i = 0; i < 3; i++)
+		had[i] = v[i] ? *v[i] : 0;
+	for (;;)
+	{
+		now = ms && ms - done < 8 ? ms - done : 8;
+		for (i = 0; i < 3; i++)
+			if (v[i])
+				*v[i] = had[i];
+		r = fselect(now, v);
+		done += now;
+		if (r || (ms && done >= ms))
+			return r;
+		_nv_let_others();
+	}
+}
+
 long gemdos_call(int number, const char *kinds, ...)
 {
 	uint8_t g[40];
@@ -252,9 +362,17 @@ long gemdos_call(int number, const char *kinds, ...)
 	{
 		if (nv_addr((void *)a[1]))
 			a[1] = nv_addr((void *)a[1]);
+		else if (a[2] == ('T' << 8 | 11) || a[2] == ('T' << 8 | 12))    /* the size of a terminal */
+			return terminal(a[0], (void *)a[1], a[2], 0, 8);
+		else if (a[2] >= 'T' << 8 && a[2] <= ('T' << 8 | 2))            /* its speed, two keys, how it is */
+			return terminal(a[0], (void *)a[1], a[2], 4, 6);
 		else
 			return with_longs(0x104, "apb", (long *)a[1], 1, (int)a[0], (int)a[2]);
 	}
+	if (number == 285 && k == 4)
+		return wait_for_files((int)a[0], (long **)&a[1]);
+	if (number == 256 && k == 1)
+		return Fpipe((short *)a[0]);
 	if (number == 0x1fe && k == 3)
 		return list((int)a[0], (LISTED *)a[1], (int)a[2]);
 	nv_w(g, number);

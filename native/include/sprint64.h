@@ -55,6 +55,9 @@ int nv_stick(void);                     /* the joystick in port 1: up 1, down 2,
    front.  1: the user has given the mouse to it alone (Command-M on a Mac), and it went so far since the last call */
 int nv_mouse(int front, int *dx, int *dy);
 
+/* A native feature of SpriNTtoMac: its number, and n longs.  Those that are addresses need nv_addr() */
+int32_t nv_feature(int what, const int32_t *args, int n);
+
 /* the computer's name of a file of SpriNT.  to: as large as PATH_MAX.  NULL: it is not in one of the computer's folders */
 char *nv_path(const char *name, char *to, size_t size);
 

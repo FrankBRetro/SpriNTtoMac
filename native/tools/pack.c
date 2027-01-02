@@ -6,6 +6,7 @@
  *
  * pack STUB.PRG OUT.PRG image...    (what each image is for is seen in it: Mach-O or ELF, ARM or x86)
  * pack -f 68K.PRG STUB.PRG OUT.PRG image...    a whole program for the 68030 with the images behind it
+ *                                   0x302:FILE: an image whose label cannot be seen in it
  * pack -s IN.PRG OUT.PRG            only the program for the 68030, for an Atari
  * pack -t FILE...                   says what is in them; the result is 1 if one has images
  */
@@ -18,9 +19,13 @@ typedef unsigned char uchar;
 
 static uchar *load(const char *name, long *n)
 {
-	FILE *f = fopen(name, "rb");
+	const char *colon = strchr(name, ':');
+	FILE *f;
 	uchar *b = NULL;
 
+	if (!strncmp(name, "0x", 2) && colon)
+		name = colon + 1;
+	f = fopen(name, "rb");
 	if (f && !fseek(f, 0, SEEK_END) && (*n = ftell(f)) > 0 && (b = calloc(1, (size_t)*n + 8)))
 	{
 		rewind(f);
@@ -37,8 +42,11 @@ static uchar *load(const char *name, long *n)
 static long get(const uchar *p) { return (long)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static void put(uchar *p, long v) { p[0] = (uchar)(v >> 24); p[1] = (uchar)(v >> 16); p[2] = (uchar)(v >> 8); p[3] = (uchar)v; }
 
-static int machine(const uchar *b, long n)
+/* what an image is for: as its name says, or as it looks */
+static int machine(const char *name, const uchar *b, long n)
 {
+	if (!strncmp(name, "0x", 2) && strchr(name, ':'))
+		return (int)strtol(name, NULL, 16);
 	if (n > 64 && !memcmp(b, "\xcf\xfa\xed\xfe", 4))        /* Mach-O, 64 bits */
 		return b[7] != 1 ? 0 : b[4] == 12 ? 0x101 : b[4] == 7 ? 0x102 : 0;
 	if (n > 64 && !memcmp(b, "\177ELF\2\1", 6))
@@ -67,7 +75,7 @@ static long length_68k(const uchar *b, long n)
 static const char *what(long m)
 {
 	return m == 0x101 ? "macOS ARM64" : m == 0x102 ? "macOS x86-64" : m == 0x201 ? "Linux ARM64" : m == 0x202 ? "Linux x86-64"
-	       : m == 0x303 ? "DOS x86-32" : "?";
+	       : m == 0x302 ? "DOS x86-64" : m == 0x303 ? "DOS x86-32" : "?";
 }
 
 /* images at the end of it? */
@@ -105,7 +113,7 @@ static int fat(int argc, char **argv)
 		if (i == 4)
 			continue;
 		b = load(argv[i], &k);
-		m = i == 3 ? 0 : machine(b, k);
+		m = i == 3 ? 0 : machine(argv[i], b, k);
 		if (i > 4 && !m)
 			return fprintf(stderr, "pack: %s is no 64-bit program that I know\n", argv[i]), remove(argv[4]), 1;
 		n = 4 - (at & 3);               /* at least one 0: the end of the relocation */
@@ -197,7 +205,7 @@ int main(int argc, char **argv)
 	for (i = 0; i < images; i++)
 	{
 		b = load(argv[3 + i], &k);
-		m = machine(b, k);
+		m = machine(argv[3 + i], b, k);
 		if (!m)
 			return fprintf(stderr, "pack: %s is no 64-bit program that I know\n", argv[3 + i]), remove(argv[2]), 1;
 		put(dir + 12 * i, m);

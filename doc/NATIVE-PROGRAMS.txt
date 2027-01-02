@@ -73,10 +73,14 @@ behind its version for the 68030:
 SPASM is the spasm project, if it is not beside this one (bin/spform and lib are used). A long
 has 64 bits there. What the system or a file has with 32 bits is a NUM32, with BIG32(), BIG16()
 and SYSTEM_ADDRESS() from big.h, and the system's variables are TICKS200 and COOKIE_JAR. A source
-in assembler, F.S, needs a twin in C, F.C64. Programs with GEM's library of ported C (port.h),
-BASIC, and those that draw on the whole screen themselves (full.h) do not work yet.
+in assembler, F.S, needs a twin in C, F.C64. Old C for gemlib
+(port.h) works, too; BASIC, and programs that draw on the whole screen themselves (full.h), do not yet.
 
 KEYS, MOUSE, JOYSTICK
 
 nv_key() tells of each key that goes down or up, nv_stick() how the joystick is, and nv_mouse()
 how far a captured mouse went (Command-M on a Mac): see sprint64.h. apps/atari uses all of them.
+
+NATIVE FEATURES
+
+nv_feature(number, arguments, n) calls SpriNTtoMac itself, as nf_call() does for the 68030: SprGL (apps/sprgl) uses it.

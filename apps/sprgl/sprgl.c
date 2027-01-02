@@ -10,10 +10,26 @@
 #include <gem.h>
 #include <osbind.h>
 #include <math.h>
+#ifdef __SPRINT64__                     /* a native program with SpIDE's library */
+#define g_x x
+#define g_y y
+#define g_w w
+#define g_h h
+#endif
+#ifdef __LP64__
+#include <string.h>
+#include <sprint64.h>
+#endif
 #include "sprgl.h"
 #include "sprglop.h"
 
+#ifdef __LP64__
+typedef unsigned int LONGWORD;
+#define ADDRESS(p) nv_addr(p)
+#else
 typedef unsigned long LONGWORD;
+#define ADDRESS(p) ((LONGWORD)(p))
+#endif
 
 /* the cookie __NF: how a program finds and calls what the Mac's side has */
 typedef struct
@@ -42,6 +58,32 @@ static struct
 
 
 /* ---- the way to the Mac ---- */
+
+#ifdef __LP64__                         /* a native program: SpriNTtoMac's library calls for us */
+static long mac(long what, long a, long b, long c, long d, long e)
+{
+    int32_t v[7] = { (int32_t)what, (int32_t)context, (int32_t)a, (int32_t)b, (int32_t)c, (int32_t)d, (int32_t)e };
+
+    return nv_feature(GL_FEATURE, v, 7);
+}
+
+
+/* the commands go into the machine's memory, highest byte first */
+static void flush(void)
+{
+    static LONGWORD *there;
+    long i;
+
+    if (used && context && (there || (there = Mxalloc(sizeof(buffer), 0x23)) != 0))
+    {
+        for (i = 0; i < used; i++)
+            nv_set_long(there + i, (int32_t)buffer[i]);
+        mac(GLN_RUN, (long)nv_addr(there), used, 0, 0, 0);
+    }
+    used = 0;
+}
+
+#else
 
 static long find_cookie(void)
 {
@@ -88,6 +130,8 @@ static void flush(void)
         mac(GLN_RUN, (long)buffer, used, 0, 0, 0);
     used = 0;
 }
+
+#endif
 
 
 /* room for a command with n longs */
@@ -144,9 +188,13 @@ int sglOpen(void)
 
     if (context)
         return 1;
+#ifndef __LP64__
     feature = 0;
     Supexec(find_cookie);
-    if (!feature || (mac(GLN_THERE, 0, 0, 0, 0, 0) < 1))
+    if (!feature)
+        return 0;
+#endif
+    if ((mac(GLN_THERE, 0, 0, 0, 0, 0) < 1))
         return 0;
     used = 0;
     textures = lists = 1;
@@ -171,7 +219,7 @@ void sglClose(void)
 static void picture(short window, const GRECT *work)
 {
     GRECT r;
-    long screen = (long)Logbase();
+    long screen = (long)ADDRESS(Logbase());
 
     wind_update(BEG_UPDATE);
     wind_get(window, WF_FIRSTXYWH, &r.g_x, &r.g_y, &r.g_w, &r.g_h);
@@ -217,7 +265,20 @@ int sglScene(short window, int scene, double seconds, double day, int quality, d
     p[6] = (LONGWORD)(turn * 1000);
     p[7] = (LONGWORD)(look * 1000);
     p[8] = by_processor;
+#ifdef __LP64__
+    {
+        static LONGWORD *there;
+        int i;
+
+        if (!there && !(there = Mxalloc(sizeof(p), 0x23)))
+            return 0;
+        for (i = 0; i < 9; i++)
+            nv_set_long(there + i, (int32_t)p[i]);
+        is = (int)mac(GLN_SCENE, (long)nv_addr(there), 0, 0, 0, 0);
+    }
+#else
     is = (int)mac(GLN_SCENE, (long)p, 0, 0, 0, 0);
+#endif
     if (is > 1)
         picture(window, &work);
 
@@ -660,7 +721,21 @@ void glTexImage2D(GLenum target, GLint level, GLint inside, GLsizei w, GLsizei h
     p[0] = w;
     p[1] = h;
     p[2] = format == GL_RGBA ? 4 : 3;
-    p[3] = (LONGWORD)pixels;
+#ifdef __LP64__
+    {
+        long n = (long)w * h * p[2];
+        char *copy = Mxalloc(n, 0x23);
+
+        if (copy)
+            memcpy(copy, pixels, n);
+        p[3] = ADDRESS(copy);
+        flush();
+        if (copy)
+            Mfree(copy);
+    }
+    return;
+#endif
+    p[3] = ADDRESS(pixels);
     flush();                            /* the program may do what it wants with them now */
 }
 
@@ -773,6 +848,75 @@ void glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const void *p)
 }
 
 
+#ifdef __LP64__
+/* a native program has its arrays in its own memory, and its numbers the other way round: what is used of them goes over */
+static void arrays(GLenum mode, long first, long count, GLenum type, const void *indices)
+{
+    static const int floats[4] = { 3, 3, 4, 2 };
+    static unsigned char *there;
+    static long room;
+    int size = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : 4;
+    long low = first, high = first + count - 1, i, n, want = 0;
+    LONGWORD *p, v, at[4] = { 0, 0, 0, 0 }, list = 0;
+    unsigned char *to;
+    int k, j;
+
+    if (count < 1)
+        return;
+    for (i = 0; indices && i < count; i++)
+    {
+        n = size == 1 ? ((const unsigned char *)indices)[i] : size == 2 ? ((const unsigned short *)indices)[i] : (long)((const unsigned int *)indices)[i];
+        low = !i || n < low ? n : low;
+        high = !i || n > high ? n : high;
+    }
+    n = high - low + 1;
+    for (k = 0; k < 4; k++)
+        want += array[k].on ? n * floats[k] * 4 : 0;
+    want += indices ? count * 4 : 0;
+    if (want > room)
+    {
+        if (there)
+            Mfree(there);
+        there = Mxalloc(want + 4096, 0x23);
+        room = there ? want + 4096 : 0;
+        if (!there)
+            return;
+    }
+    for (k = 0, to = there; k < 4; k++)
+    {
+        if (!array[k].on)
+            continue;
+        at[k] = nv_addr(to);
+        for (i = low; i <= high; i++)
+            for (j = 0; j < floats[k]; j++, to += 4)
+            {
+                memcpy(&v, (const char *)array[k].p + i * array[k].stride + j * 4, 4);
+                v = __builtin_bswap32(v);
+                memcpy(to, &v, 4);
+            }
+    }
+    if (indices)
+        for (list = nv_addr(to), i = 0; i < count; i++, to += 4)
+        {
+            v = size == 1 ? ((const unsigned char *)indices)[i] : size == 2 ? ((const unsigned short *)indices)[i] : ((const unsigned int *)indices)[i];
+            v = __builtin_bswap32(v - (LONGWORD)low);
+            memcpy(to, &v, 4);
+        }
+    p = command(GLC_ARRAYS, 13);
+    p[0] = mode;
+    p[1] = 0;
+    p[2] = count;
+    p[3] = indices ? GL_UNSIGNED_INT : 0;
+    p[4] = list;
+    for (k = 0; k < 4; k++)
+    {
+        p[5 + k * 2] = at[k];
+        p[6 + k * 2] = floats[k] * 4;
+    }
+    flush();
+}
+
+#else
 static void arrays(GLenum mode, long first, long count, GLenum type, const void *indices)
 {
     LONGWORD *p = command(GLC_ARRAYS, 13);
@@ -782,14 +926,15 @@ static void arrays(GLenum mode, long first, long count, GLenum type, const void 
     p[1] = first;
     p[2] = count;
     p[3] = type;
-    p[4] = (LONGWORD)indices;
+    p[4] = ADDRESS(indices);
     for (i = 0; i < 4; i++)
     {
-        p[5 + i * 2] = array[i].on ? (LONGWORD)array[i].p : 0;
+        p[5 + i * 2] = array[i].on ? ADDRESS(array[i].p) : 0;
         p[6 + i * 2] = array[i].stride;
     }
     flush();                            /* they are read now */
 }
+#endif
 
 
 void glDrawArrays(GLenum mode, GLint first, GLsizei count)

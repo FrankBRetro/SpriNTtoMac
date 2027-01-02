@@ -185,7 +185,7 @@ static int is_me(const APP *a)
 
 static long hz200(void)
 {
-    return *(volatile long *)0x4ba;
+    return TICKS200;
 }
 
 static void look_processes(void)

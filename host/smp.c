@@ -87,6 +87,7 @@ typedef struct
 	atomic_uint code;               /* counts the times that code may have changed ... */
 	struct { uint32_t at, n; } part[PARTS];         /* ... and where.  n is 0: anywhere */
 	atomic_int share;               /* they may do system calls: this is true */
+	uint32_t trap1;                 /* the kernel's own; if a program has put itself before it, it wants to see all calls */
 	uint32_t at[SH_MOST];
 	atomic_uint searches;
 	atomic_uint put, got;           /* FIFOs of the kernel that have changed */
@@ -943,6 +944,7 @@ bool smp_native(uint32_t what, uint32_t arg, uint32_t arg2, uint32_t *ret)
 		}
 		for (i = 0; *ret && i < SH_MOST; i++)
 			shared->at[i] = STMemory_ReadLong(arg + 4 * i);
+		shared->trap1 = STMemory_ReadLong(0x84);
 		atomic_store(&shared->share, *ret);
 		if (getenv("SPRINT_PROFILE"))
 			prof_begin(), fprintf(stderr, "PROFILE curproc is at %x\n", STMemory_ReadLong(arg));
@@ -1525,7 +1527,7 @@ static bool do_call(CPU *c)
 	int call, h, what;
 	bool ok = true;
 
-	if (!atomic_load(&shared->share) || !in_ram(a, 16) || (int16_t)get2(AT(DEBUG)) >= 3)
+	if (!atomic_load(&shared->share) || get4(0x84) != shared->trap1 || !in_ram(a, 16) || (int16_t)get2(AT(DEBUG)) >= 3)
 		return false;
 	call = get2(a) & 0xffff;
 	p = c->proc;

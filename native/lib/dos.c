@@ -239,6 +239,29 @@ long Fpipe(short h[2])
 	return r;
 }
 
+int32_t nv_feature(int what, const int32_t *args, int n)
+{
+	static int32_t base;
+	uint8_t g[64];
+	int i;
+
+	if (!base)
+	{
+		nv_begin(40);
+		nv_l(g, nv_text("SPRINTTOMAC"));
+		base = nv_end(nv_add(4, g, 4));
+	}
+	if (!base)
+		return 0;
+	n = n > 15 ? 15 : n;
+	nv_l(g, (uint32_t)(base + what));
+	for (i = 0; i < n; i++)
+		nv_l(g + 4 + 4 * i, (uint32_t)args[i]);
+	nv_begin(0);
+	return nv_end(nv_add(3, g, 4 + 4 * n));
+}
+
+void *Logbase(void)                     { return nv_ptr((uint32_t)nv_call(14, "w", 3)); }        /* to read, and for native features */
 long Bconstat(short d)                  { return nv_call(13, "ww", 1, d); }
 long Bconin(short d)                    { return nv_call(13, "ww", 2, d); }
 long Bconout(short d, short c)          { return nv_call(13, "www", 3, d, c); }
@@ -267,4 +290,4 @@ long Pexec(short mode, const char *name, const char *tail, const char *env)
 short Sversion(void)                    { return (short)nv_call(1, "w", 0x30); }
 long Kbshift(short v)                   { return nv_call(13, "ww", 11, v); }
 long Random(void)                       { return nv_call(14, "w", 17); }
-unsigned long hz200(void)               { return (uint32_t)nv_long(nv_ptr(0x4ba)); }
+__attribute__((weak)) unsigned long hz200(void)               { return (uint32_t)nv_long(nv_ptr(0x4ba)); }

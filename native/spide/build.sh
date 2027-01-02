@@ -19,11 +19,12 @@ P=$(cd "$(dirname "$PRJ")" && pwd); NAME=$(basename "$PRJ")
 CC=${CC:-cc}; M=$(uname -s)-$(uname -m)
 T=${TMPDIR:-/tmp}/sprint-spide-$(id -u)-$M; B=${BUILD:-$T/$(echo "$P/$NAME" | cksum | cut -d' ' -f1)}
 L=$T/lib; mkdir -p "$L" "$T/include" "$B"
-F="-std=gnu99 -O2 -fsigned-char -fno-strict-aliasing -fwrapv -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D__SPRINT64__ -include $D/prelude.h -I$D/include -I$T/include"
+F="-std=gnu99 -O2 -fsigned-char -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D__SPRINT64__ -include $D/prelude.h -I$D/include -I$T/include"
 W="-Wall -Wno-unused -Wno-parentheses -Wno-misleading-indentation -Wno-missing-braces -Wno-char-subscripts -Wno-pointer-sign -Wno-comment -Wno-sequence-point -Wno-format-truncation -Wno-format-overflow -Wno-stringop-truncation -Wno-stringop-overflow -Wno-maybe-uninitialized"
-[ "$(uname -s)" = Darwin ] && F="$F -mmacosx-version-min=12.0" && W="$W -Wno-unknown-warning-option"
+DEAD=-Wl,--gc-sections          # functions that nobody calls go, and what only they want is not missed
+[ "$(uname -s)" = Darwin ] && DEAD=-Wl,-dead_strip && F="$F -mmacosx-version-min=12.0" && W="$W -Wno-unknown-warning-option"
 # the library: what an Atari has in assembler, or the C library here has anyway, is not in it
-SUM=$(cat "$SPASM"/lib/*.[ch] "$D"/*.[ch] "$D"/include/* | cksum; $CC --version | head -1)
+SUM=$(cat "$SPASM"/lib/*.[ch] "$D"/*.[ch] "$D"/include/* "$D/build.sh" | cksum; $CC --version | head -1)
 if [ "$SUM" != "$(cat "$T/sum" 2>/dev/null)" ]; then
 	rm -f "$T"/include/*.h "$L"/*.o
 	for h in "$SPASM"/lib/*.h; do
@@ -33,16 +34,17 @@ if [ "$SUM" != "$(cat "$T/sum" 2>/dev/null)" ]; then
 		*) cp "$h" "$T/include/" ;;
 		esac
 	done
+	mkdir -p "$T/include/mint"; for h in basepage cookie falcon mintbind osbind; do [ -f "$T/include/$h.h" ] && echo "#include <$h.h>" >"$T/include/mint/$h.h"; done
 	for f in "$SPASM"/lib/*.c; do
 		b=$(basename "$f" .c)
 		case $b in
-		fp|fpconv|math|stdio|stdlib|string|ctype|dbg|full|blit|basfp|basic|basform|basstart|baseasy|portlib|port|portform) continue ;;
+		fp|fpconv|math|stdio|stdlib|string|ctype|dbg|full|blit|basfp|basic|basform|basstart|baseasy|portlib) continue ;;
 		esac
 		$CC $F $W -Dgetenv=_task_getenv -c "$f" -o "$L/$b.o"
 	done
 	for b in gem64 tos64 more; do $CC $F -Wall -Wextra -c "$D/$b.c" -o "$L/$b.o"; done
 	$CC -O2 -Wall -o "$T/forms" "$D/forms.c"
-	rm -f "$T/spide.a"; ar rc "$T/spide.a" "$L"/*.o
+	mv "$L/rxsport.o" "$T/rxsport.o"; rm -f "$T/spide.a" "$T/rxs.a"; ar rc "$T/spide.a" "$L"/*.o; ar rc "$T/rxs.a" "$T/rxsport.o"
 	echo "$SUM" >"$T/sum"
 fi
 # the project, in a folder of its own: forms, then each file
@@ -71,4 +73,6 @@ done
 for j in $J; do wait "$j"; done
 cd - >/dev/null
 set --; for o in $O; do set -- "$@" "$B/$o"; done
-OWNGEM=1 sh "$N/ncc.sh" $KEEP $OLD "$OUT" "$@" "$B/forms64.o" "$B/main64.o" "$T/spide.a" $WITH -rdynamic 2>&1
+# some programs have a port for STREX of their own
+RXS=$T/rxs.a; nm "$@" 2>/dev/null | grep -q " T _*rxs_open$" && RXS=
+OWNGEM=1 sh "$N/ncc.sh" $KEEP $OLD "$OUT" "$@" "$B/forms64.o" "$B/main64.o" $RXS "$T/spide.a" $WITH $DEAD 2>&1
